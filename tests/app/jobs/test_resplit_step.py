@@ -94,3 +94,18 @@ def test_a_resplit_with_a_window_by_timing_is_not_kept_and_the_next_run_asks_for
     report = again.results.resplit_report(work, turkish)
     assert report is not None
     assert (report.by_timing, report.reused) == ((), 1)
+
+
+def test_a_new_resplit_revision_renames_only_the_resplit_result(tmp_path: Path, monkeypatch: Any) -> None:
+    profile = Profile.defaults("Test").with_options("subtitles", replace(OPTIONS, lines=Lines.BY_TIMING))
+    found = stage(tmp_path, None, ai=None)
+    plan = found.plan(item(tmp_path), profile).plan
+    assert isinstance(plan, SubtitlePlan)
+    (finished,) = plan.finished
+    store = found.results
+    kinds = [step.kind for step in finished.steps]
+    before = [store.output(plan, finished, index) for index in range(len(kinds))]
+    monkeypatch.setattr("showrunner.app.jobs.results.RESPLIT_REVISION", -1)
+    after = [store.output(plan, finished, index) for index in range(len(kinds))]
+    unchanged = [old == new for old, new in zip(before, after, strict=True)]
+    assert unchanged == [kind is not StepKind.RESPLIT for kind in kinds]

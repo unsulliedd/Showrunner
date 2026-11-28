@@ -21,6 +21,7 @@ from pathlib import Path
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.resplit import REVISION as RESPLIT_REVISION
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.sync import SyncReport, read_report
@@ -46,7 +47,11 @@ class ResultStore:
         )
         steps = finished.steps[: index + 1]
         # The reference matters to the steps that work against it, so another reference makes another result.
-        return self.root / _digest(made_of) / f"{_digest((repr(steps), _reference_key(plan)))}.{finished.format}"
+        key: tuple[object, ...] = (repr(steps), _reference_key(plan))
+        # Only a re-split's own result takes its revision, so the steps before it stay reused.
+        if steps[-1].kind is StepKind.RESPLIT:
+            key += (RESPLIT_REVISION,)
+        return self.root / _digest(made_of) / f"{_digest(key)}.{finished.format}"
 
     def final(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path:
         """The result that goes into the new file: the last step's."""

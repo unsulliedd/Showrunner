@@ -26,6 +26,8 @@ from showrunner.tools.sync import Setting, SettingKind
 _SPEAKER, _STRONG, _WEAK = 0.5, 0.45, 0.2
 # The pull towards punctuation each choice of its setting gives, as a factor on the three above.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
+# Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
+REVISION = 3
 # The prefix of the timing's settings, which re-split with AI starts from and so uses too, and of the AI way's own.
 TIMING, AI = "timing", "ai"
 # The AI way's own setting: the reference cues the model sees at a time; empty is translation's window in Settings.
@@ -101,6 +103,9 @@ def _number(kind: str, text: str) -> float:
 _OVERRIDE = re.compile(r"\{[^}]*\}")
 _TAG = re.compile(r"\\an(\d)|\\([ibu])(\d)")
 _CLOSING = "\"'»”’)]"  # noqa: RUF001
+# The marks a speaker's line opens with: a hyphen, or an en or em dash as many translations use.
+_DASHES = ("-", "–", "—")  # noqa: RUF001
+_SENTENCE_ENDS = (".", "!", "?", "…")
 
 
 @dataclass(frozen=True, slots=True)
@@ -204,11 +209,13 @@ def by_timing(lines: Sequence[Cue], reference: Sequence[Cue], tuning: Tuning = T
     units: list[Unit] = []
     floor = 0  # the first reference cue a line may still be given; the last one given may be shared
     given = -1  # the last reference cue given words
-    for line in lines:
+    for at, line in enumerate(lines):
         tokens = _tokens(line.text)
         if not tokens:
             continue  # a line of no words, only markup or nothing, has nothing to move
         span = _span(line, refs, tuning.smallest_overlap)
+        if span is not None:
+            span = _yield_edges(span, line, refs, lines[at - 1] if at else None, lines[at + 1 : at + 2])
         # A line said only over cues an earlier line was given past (lines out of order, or overlapping speakers) keeps
         # its own timing rather than taking a cue it is not said over.
         span = (max(span[0], floor), span[1]) if span is not None and span[1] >= floor else None
@@ -256,6 +263,19 @@ def _span(line: Cue, refs: Sequence[Cue], smallest: float) -> tuple[int, int] | 
     return min(said), max(said)
 
 
+def _yield_edges(
+    span: tuple[int, int], line: Cue, refs: Sequence[Cue], before: Cue | None, after: Sequence[Cue]
+) -> tuple[int, int]:
+    """The span without a cue at either edge that the neighbouring line is said over longer: a translated line stays
+    on screen into the next speech, and every cue of a span gets a word, so the end of its sentence would go there."""
+    low, high = span
+    if high > low and after and _overlap(after[0], refs[high]) > _overlap(line, refs[high]):
+        high -= 1
+    if high > low and before is not None and _overlap(before, refs[low]) > _overlap(line, refs[low]):
+        low += 1
+    return low, high
+
+
 def _overlap(a: Cue, b: Cue) -> float:
     return max(0.0, min(a.end, b.end) - max(a.start, b.start))
 
@@ -292,10 +312,10 @@ def _bonus(words: Sequence[str], at: int) -> float:
     """What a cut before word `at` gains from the punctuation around it."""
     if at <= 0 or at >= len(words):
         return 0.0
-    if (following := plain_words(words[at])) and following[0].startswith("-"):
+    if (following := plain_words(words[at])) and following[0].startswith(_DASHES):
         return _SPEAKER
     ending = "".join(plain_words(words[at - 1])).rstrip(_CLOSING)
-    if ending.endswith((".", "!", "?", "…")):
+    if ending.endswith(_SENTENCE_ENDS):
         return _STRONG
     if ending.endswith((",", ";", ":")):
         return _WEAK
@@ -335,11 +355,17 @@ def _lines(words: Sequence[str], wanted: int, tuning: Tuning) -> str:
     """The words on the lines of a reference cue that has `wanted`: one line per speaker where the text starts with a
     speaker's dash, else two balanced lines for a long text on a cue of two, else one."""
     plain = [" ".join(plain_words(word)) for word in words]
-    if len(words) > 1 and plain[0].startswith("-"):
-        starts = [index for index in range(1, len(words)) if plain[index].startswith("-")]
-        if starts:
-            bounds = [0, *starts, len(words)]
-            return "\n".join(" ".join(words[a:b]) for a, b in pairwise(bounds))
+    # A dash opens a speaker's line where the text starts with one or a sentence ends before it: the text can start
+    # mid-sentence, the first speaker's dash left on the cue before.
+    opened = bool(plain) and plain[0].startswith(_DASHES)
+    starts = [
+        index
+        for index in range(1, len(words))
+        if plain[index].startswith(_DASHES) and (opened or plain[index - 1].rstrip(_CLOSING).endswith(_SENTENCE_ENDS))
+    ]
+    if starts:
+        bounds = [0, *starts, len(words)]
+        return "\n".join(" ".join(words[a:b]) for a, b in pairwise(bounds))
     length = sum(len(word) for word in plain) + len(plain) - 1
     if len(words) < 2 or not (length > tuning.longest_line or (wanted > 1 and length > tuning.two_lines_from)):
         return " ".join(words)

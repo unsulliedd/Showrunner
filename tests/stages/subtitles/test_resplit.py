@@ -62,6 +62,43 @@ def test_speakers_each_get_a_line() -> None:
     assert result[0].text == "- Selam.\n- Merhaba."
 
 
+def test_a_cue_the_next_line_is_said_over_longer_goes_to_the_next_line() -> None:
+    # The first line stays on screen 0.4 s into the third cue, which the second line is said over for 1.5 s.
+    reference = [
+        Cue(51.9, 53.6, "And it's 'cause my dad doesn't have one."),
+        Cue(53.8, 55.1, "So I wanna get him one!"),
+        Cue(55.2, 57.1, "Dammit, what is wrong with everybody?"),
+    ]
+    lines = [
+        Cue(51.6, 55.6, "Babamda olmadığı için diyorlar. Ben de almak istiyorum işte."),
+        Cue(55.6, 57.3, "Kahretsin! Herkesin neyi var böyle?"),
+    ]
+    result = by_timing(lines, reference).cues()
+    assert [cue.text.replace("\n", " ") for cue in result] == [
+        "Babamda olmadığı için diyorlar.",
+        "Ben de almak istiyorum işte.",
+        "Kahretsin! Herkesin neyi var böyle?",
+    ]
+
+
+def test_speakers_marked_with_an_em_dash_each_get_a_line() -> None:
+    reference = [Cue(0.0, 2.0, "- What's that? - A hair dryer!")]
+    result = by_timing([Cue(0.0, 2.0, "— Bu ne? — Saç kurutma makinesi!")], reference).cues()
+    assert result[0].text == "— Bu ne?\n— Saç kurutma makinesi!"
+
+
+def test_a_speaker_after_a_sentence_end_gets_a_line_where_the_cue_starts_mid_line() -> None:
+    reference = [Cue(0.0, 2.0, "Got any? - Got what?")]
+    result = by_timing([Cue(0.0, 2.0, "Sizde hiç var mı? — Ne var mı?")], reference).cues()
+    assert result[0].text == "Sizde hiç var mı?\n— Ne var mı?"
+
+
+def test_a_dash_inside_a_sentence_is_not_a_speaker() -> None:
+    reference = [Cue(0.0, 2.0, "Well - fine.")]
+    result = by_timing([Cue(0.0, 2.0, "Peki — tamam.")], reference).cues()
+    assert result[0].text == "Peki — tamam."
+
+
 def test_a_line_over_no_cue_keeps_its_own_timing_and_text() -> None:
     reference = [Cue(0.0, 1.0, "One."), Cue(5.0, 6.0, "Two.")]
     lines = [Cue(0.0, 1.0, "Bir."), Cue(2.0, 3.0, "Şarkı\nsözü"), Cue(5.0, 6.0, "İki.")]
