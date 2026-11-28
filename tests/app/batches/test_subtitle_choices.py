@@ -92,6 +92,17 @@ def test_whole_fields_override_and_as_it_is_is_a_value(batches: Batches) -> None
     assert batches.field_origin(FILE, "subtitles", "sync") == SEASON
 
 
+def test_each_reference_setting_cascades_on_its_own_and_empty_is_the_default(batches: Batches) -> None:
+    edit(batches, SHOW, reference_settings={"longest_move": "2"})
+    edit(batches, SEASON, reference_settings={"starts": "as-they-are"})
+    assert subtitles(batches, FILE).reference_settings == {"longest_move": "2", "starts": "as-they-are"}
+    assert batches.item_origin(FILE, "subtitles", "reference_settings", "longest_move") == SHOW
+    # The episode moves its starts again, still by the show's longest move.
+    edit(batches, FILE, reference_settings={"starts": ""})
+    assert subtitles(batches, FILE).reference_settings == {"longest_move": "2", "starts": ""}
+    assert subtitles(batches, SEASON).reference_settings["starts"] == "as-they-are"
+
+
 def test_discard_removes_every_own_value_and_a_saved_workspace_keeps_them(batches: Batches, tmp_path: Path) -> None:
     edit(batches, SHOW, languages={"tr": WANTED})
     edit(batches, SEASON, languages={"tr": NOT_HERE, "de": WANTED}, sync=SyncEngine.ALASS)

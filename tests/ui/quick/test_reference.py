@@ -10,14 +10,19 @@ from typing import Any
 import pytest
 from pytestqt.qtbot import QtBot
 
+from showrunner.app.dependencies.service import mkvpropedit_from, programs_from
+from showrunner.app.jobs.results import ResultStore
+from showrunner.app.jobs.stages import pipeline
 from showrunner.core.cue import Cue
 from showrunner.core.language import Language
-from showrunner.stages.subtitles import Wanted
+from showrunner.core.track import SubtitleProperties, Track, TrackKind
+from showrunner.stages.subtitles import NoStarts, ReferenceTrack, Step, StepKind, SubtitlePlan, Wanted
 from showrunner.ui.quick import lines as lines_module
-from showrunner.ui.quick.review import unavailable_text
+from showrunner.ui.quick.review import unavailable_text, works_against
 from showrunner.ui.quick.subtitles import unavailable
 from showrunner.ui.quick.window import WindowController
 
+from .conftest import ENGINES, never, program_statuses
 from .test_choices import open_season, settle
 
 CUES = [Cue(1, 2, "(DOOR SLAMS)\nWhere were you?"), Cue(3, 4, "Fine.")]
@@ -82,7 +87,10 @@ def test_a_chosen_paired_file_group_is_the_reference_in_every_file_that_has_one(
     settle(controller, qtbot)
     row = reference_row(controller)
     assert row["text"] == "Turkish SubRip file beside the video"
-    assert (row["found"], row["fallbacks"]) == ("Turkish SubRip file beside the video in 10 files", "")
+    assert (row["found"], row["fallbacks"]) == (
+        "Turkish SubRip file beside the video in 10 files",
+        "",
+    )
 
 
 def test_a_file_that_works_against_the_reference_names_it(
@@ -99,7 +107,7 @@ def test_a_file_that_works_against_the_reference_names_it(
     )
     settle(controller, qtbot)
     first = controller.subtitles["files"][0]
-    assert first["reference"] == "Works against: English SubRip (SDH)"
+    assert first["reference"] == "Works against: English SubRip (SDH), starts at the speech"
     assert [(p["code"], p["steps"]) for p in first["plan"]] == [("DEU", "translate")]
 
 
@@ -177,7 +185,9 @@ def test_review_names_the_reference_a_file_works_against(engines: WindowControll
     )
     settle(controller, qtbot)
     detail = controller.review["rows"][0]["detail"]
-    assert [line["text"] for line in detail if line["label"] == "Reference"] == ["Works against: English SubRip (SDH)."]
+    assert [line["text"] for line in detail if line["label"] == "Reference"] == [
+        "Works against: English SubRip (SDH), starts at the speech."
+    ]
 
 
 def test_reading_work_whose_program_is_missing_says_which_program() -> None:
@@ -190,3 +200,98 @@ def test_reading_work_whose_program_is_missing_says_which_program() -> None:
         "Reading picture subtitles needs Tesseract and its language data, so 3"
     )
     assert unavailable_text("sync", 3).startswith("Sync is not available in this version yet")
+
+
+def test_the_reference_row_sets_how_its_starts_move_by_place(
+    controller: WindowController, library: Any, qtbot: QtBot
+) -> None:
+    open_season(controller, library, qtbot)
+    shown = {f["key"]: f for f in reference_row(controller)["settings"]}
+    assert list(shown) == ["starts", "longest_move", "audio"]
+    # Nothing set: the measured default as the placeholder, the choice on its empty value.
+    assert (shown["longest_move"]["value"], shown["longest_move"]["placeholder"]) == ("", "1.5")
+    assert [c["label"] for c in shown["starts"]["choices"]] == ["At the speech", "As the reference has them"]
+    controller.set_setting("longest_move", "soon")  # no number: not taken
+    controller.set_setting("longest_move", "2,5")  # a decimal comma is a point
+    controller.set_setting("starts", "as-they-are")
+    shown = {f["key"]: f for f in reference_row(controller)["settings"]}
+    assert (shown["longest_move"]["value"], shown["starts"]["current"]) == ("2.5", "as-they-are")
+    options = controller.workspace.batches.profile(controller.workspace.key).for_stage("subtitles")
+    assert options.reference_settings == {"longest_move": "2.5", "starts": "as-they-are"}
+    # The audio has no cues to move.
+    controller.pick_reference("audio")
+    assert reference_row(controller)["settings"] == []
+
+
+def test_review_says_how_many_starts_moved_or_why_they_stay(tmp_path: Path) -> None:
+    track = Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties())
+    store = ResultStore(tmp_path)
+    starts = Step(StepKind.STARTS, settings=(("audio", "0"), ("channels", "6")))
+    plan = SubtitlePlan(tmp_path / "video.mkv", reference=ReferenceTrack(track, starts=starts))
+    assert works_against(plan, store) == "English SubRip, starts at the speech"
+    moved = store.starts(plan)
+    moved.parent.mkdir(parents=True)
+    moved.with_name(moved.name + ".starts.json").write_text('{"moved": 41, "median": 0.4}', encoding="utf-8")
+    assert (
+        works_against(plan, store) == "English SubRip, starts at the speech · moved 41 starts, by 0.40 s at the median"
+    )
+    stays = SubtitlePlan(tmp_path / "video.mkv", reference=ReferenceTrack(track, no_starts=NoStarts.FFMPEG))
+    assert works_against(stays, store) == (
+        "English SubRip · Starts at the speech needs ffmpeg: the starts stay as the reference has them"
+    )
+
+
+def _without_ffmpeg(statuses: Any) -> Any:
+    kinds = [kind for kind in ENGINES if kind is not StepKind.STARTS]
+    return pipeline(programs_from(statuses), mkvpropedit_from(statuses), runners=dict.fromkeys(kinds, never))
+
+
+def test_the_row_says_the_starts_move_only_where_the_plans_move_them(
+    engines: WindowController, qapp: Any, library: Any, qtbot: QtBot
+) -> None:
+    german = {"de": Wanted.WANTED}
+    for controller, found, note in (
+        (engines, "English SubRip (SDH) in 10 files · starts at the speech", ""),
+        (
+            WindowController(statuses=program_statuses, make_pipeline=_without_ffmpeg),
+            "English SubRip (SDH) in 10 files",
+            "Starts at the speech needs ffmpeg: the starts stay as the reference has them",
+        ),
+    ):
+        open_season(controller, library, qtbot)
+        options = controller.workspace.batches.profile(controller.workspace.key).for_stage("subtitles")
+        controller.workspace.set_options("subtitles", replace(options, languages=german))
+        settle(controller, qtbot)
+        assert (reference_row(controller)["found"], reference_row(controller)["note"]) == (found, note)
+        if controller is not engines:
+            controller.deleteLater()
+
+
+def test_the_speech_is_read_from_a_chosen_audio_group_and_a_file_without_it_says_so(
+    engines: WindowController, library: Any, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    options = controller.workspace.batches.profile(controller.workspace.key).for_stage("subtitles")
+    controller.workspace.set_options("subtitles", replace(options, languages={"de": Wanted.WANTED}))
+    settle(controller, qtbot)
+    audio = {f["key"]: f for f in reference_row(controller)["settings"]}["audio"]
+    # The batch's audio groups but the commentary, with Automatic first.
+    assert [c["label"] for c in audio["choices"]] == [
+        "Automatic",
+        "English Dolby Digital Plus 5.1 · 10 files",
+        "Turkish Dolby Digital Plus 5.1 · 9 files",
+        "English AAC 2.0 · 1 file",
+    ]
+    assert (audio["current"], audio["own"]) == ("", False)
+    controller.set_setting("audio", "1")
+    settle(controller, qtbot)
+    audio = {f["key"]: f for f in reference_row(controller)["settings"]}["audio"]
+    assert (audio["current"], audio["own"]) == ("1", True)
+    # Episode Seven has no Turkish audio: Automatic's English is read there, and the row says so.
+    assert reference_row(controller)["fallbacks"] == (
+        "07 has none of the chosen audio: the speech is read from English Dolby Digital Plus 5.1"
+    )
+    controller.set_setting("audio", "")
+    settle(controller, qtbot)
+    assert reference_row(controller)["fallbacks"] == ""

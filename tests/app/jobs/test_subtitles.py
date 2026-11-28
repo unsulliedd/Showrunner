@@ -58,7 +58,7 @@ TRACKS = (
 CLEANUP = CleanupSets({"Hearing impaired": RuleSet("Hearing impaired", (RuleDef(name="rule", patterns=("x",)),))})
 WORK = SubtitlesOptions(cleanup={"Hearing impaired": RuleSetUse.USED}, sync=SyncEngine.FFSUBSYNC)
 # Every kind of work but the wait for approval, which nothing can give yet.
-ENGINES = tuple(kind for kind in StepKind if kind is not StepKind.APPROVAL)
+ENGINES = tuple(kind for kind in StepKind if kind not in (StepKind.APPROVAL, StepKind.STARTS))
 
 
 class Killed(BaseException):
@@ -482,7 +482,7 @@ def test_the_progress_of_a_file_never_goes_back_across_its_subtitles(setup) -> N
                 super().__call__(work, cancel)
 
     both = profile.with_options("subtitles", replace(WORK, languages={"de": Wanted.WANTED}))
-    stage = SubtitlesStage(results, dict.fromkeys(StepKind, Translating()), CLEANUP)
+    stage = SubtitlesStage(results, dict.fromkeys(ENGINES, Translating()), CLEANUP)
     plan = stage.plan(item, both)
     assert isinstance(plan.plan, SubtitlePlan)
     assert len(plan.plan.finished) == 2  # the paired file, synced, and a translation

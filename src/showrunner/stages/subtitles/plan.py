@@ -10,7 +10,7 @@ embedded text track in a wanted language is cleaned.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
@@ -18,9 +18,12 @@ from pathlib import Path
 from showrunner.core.cue import FORMATS
 from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
-from showrunner.core.track import Track, TrackKind
+from showrunner.core.track import ObjectAudio, Track, TrackKind, flags_with_name
 from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name
 from showrunner.stages.subtitles.options import (
+    AS_THEY_ARE,
+    LONGEST_MOVE,
+    STARTS,
     Approval,
     Lines,
     Output,
@@ -30,13 +33,26 @@ from showrunner.stages.subtitles.options import (
     Translate,
 )
 from showrunner.stages.subtitles.prompt import DEFAULT_CONTEXT, DEFAULT_WINDOW
-from showrunner.stages.tracks import KindTest, PlanRefused, TrackMatch, TracksOptions, matches, plan_tracks, stand_in
+from showrunner.stages.tracks import (
+    KindTest,
+    PlannedTrack,
+    PlanRefused,
+    TrackMatch,
+    TracksOptions,
+    matches,
+    plan_tracks,
+    stand_in,
+)
 from showrunner.tools.cleanit import RuleSet
+from showrunner.tools.ffmpeg.audio import CENTRE_FROM
 from showrunner.tools.ocr import tesseract_code
 
 PGS = "S_HDMV/PGS"  # the picture format OCR reads
 # The language Automatic prefers for the reference: translation models translate best from English.
 DEFAULT_REFERENCE_LANGUAGE = "en"
+# The starts step's own settings, besides the place's: which audio track it reads, by its place among the video's audio
+# tracks, and how many channels that track has.
+AUDIO, CHANNELS = "audio", "channels"
 _TEXT_FORMATS = {"S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa", "S_TEXT/WEBVTT": "vtt"}
 
 
@@ -45,6 +61,9 @@ class StepKind(StrEnum):
 
     READ = "read"  # a text track taken out of the video
     OCR = "ocr"  # a picture track read as text, with the OCR fixes
+    # The reference's cues that open in silence moved to their speech; a step of the reference only, after its read and
+    # its sync to the audio.
+    STARTS = "starts"
     # The sound read as speech, which a sync against the audio needs. Not a step of `FinishedSubtitle.steps`: only a
     # kind of work a plan can miss (`missing`), where the program that reads the sound is not there.
     AUDIO = "audio"
@@ -74,6 +93,13 @@ class Cannot(StrEnum):
     # Beside the video: a file of the name it would be written to lies there already, or another finished subtitle of
     # the file is written to it. Never overwritten.
     TARGET_EXISTS = "target-exists"
+
+
+class NoStarts(StrEnum):
+    """Why a text reference keeps its starts as they are where the place moves them to the speech."""
+
+    FFMPEG = "ffmpeg"  # the audio is read with ffmpeg, which is missing
+    NO_AUDIO = "no-audio"  # the video has no audio track to read
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,6 +147,13 @@ class ReferenceTrack:
     paired: SubtitleFile | None = None  # a text subtitle file beside the video, read as it lies
     # For a paired file where the place syncs: the sync that moves it onto the audio before anything works against it.
     sync: Step | None = None
+    # For a text reference: the move of its starts to the speech, after the read and the sync; None where the place
+    # keeps them as they are or they cannot be moved here (`no_starts`).
+    starts: Step | None = None
+    no_starts: NoStarts | None = None
+    # The place chose a group of audio tracks to read the speech from that this file has none of, so Automatic's is
+    # read; the Reference row names such files.
+    audio_fallback: bool = False
 
     @property
     def step(self) -> Step | None:
@@ -331,6 +364,8 @@ def plan_subtitles(
         if sync and StepKind.SYNC in available and (syncs is None or syncs.get(options.sync, False)):
             reference = replace(reference, sync=sync[0])
         found = [left for f in found if (left := _not_against_itself(f, reference)) is not None]
+    if reference is not None and reference.track is not None:
+        reference = _with_starts(reference, item, track_plan.kept, options, available, tracks.flags_from_names)
     for finished in found:
         reasons = _reasons(finished, reference)
         if beside:
@@ -391,6 +426,75 @@ def _not_against_itself(finished: FinishedSubtitle, reference: ReferenceTrack) -
     dropped = (StepKind.RESPLIT,) if reference.sync is not None else (StepKind.SYNC, StepKind.RESPLIT)
     steps = tuple(step for step in finished.steps if step.kind not in dropped)
     return replace(finished, steps=steps) if steps else None
+
+
+def _with_starts(
+    reference: ReferenceTrack,
+    item: MediaItem,
+    kept: Sequence[PlannedTrack],
+    options: SubtitlesOptions,
+    available: Collection[StepKind],
+    flags_from_names: bool = True,
+) -> ReferenceTrack:
+    """The text reference with its starts moved to the speech of one audio track, unless the place keeps them; where
+    the video has no audio or ffmpeg is missing, with the reason they stay."""
+    settings = options.reference_settings
+    if settings.get(STARTS) == AS_THEY_ARE:
+        return reference
+    language = reference.track.language if reference.track is not None else None
+    chosen, fallback = speech_track(item, kept, language, options.speech_audio, flags_from_names)
+    reference = replace(reference, audio_fallback=fallback)
+    audio = item.file.audio_tracks
+    if chosen is None:
+        return replace(reference, no_starts=NoStarts.NO_AUDIO)
+    if StepKind.STARTS not in available:
+        return replace(reference, no_starts=NoStarts.FFMPEG)
+    channels = chosen.audio.channels if chosen.audio is not None and chosen.audio.channels else 0
+    own = (AUDIO, str(audio.index(chosen))), (CHANNELS, str(channels))
+    longest = ((LONGEST_MOVE, value),) if (value := settings.get(LONGEST_MOVE)) else ()
+    return replace(reference, starts=Step(StepKind.STARTS, settings=(*own, *longest)))
+
+
+def speech_track(
+    item: MediaItem,
+    kept: Sequence[PlannedTrack],
+    language: Language | None,
+    chosen: TrackMatch,
+    flags_from_names: bool = True,
+) -> tuple[Track | None, bool]:
+    """The audio track the speech is read from, and whether the place chose a group this file has none of. The chosen
+    group's first track; else Automatic's, among the tracks that are not commentary: in the order the new file keeps
+    them, a track in `language` that is lossy with a centre channel, then any in `language`, then any kept one, then
+    any of the video's. A lossless or object-based track reads as well but takes far longer to decode."""
+    spoken = [track for track in item.file.audio_tracks if not flags_with_name(track).commentary]
+    if chosen != TrackMatch():
+        found = next((t for t in item.file.audio_tracks if matches(chosen, t, flags_from_name=flags_from_names)), None)
+        if found is not None:
+            return found, False
+    kept_audio = [k.track for k in kept if k.external is None and k.track in spoken]
+    in_language = [track for track in kept_audio if _same_language(track.language, language)]
+    light = [track for track in in_language if _light(track)]
+    return next(iter((*light, *in_language, *kept_audio, *spoken)), None), chosen != TrackMatch()
+
+
+# The lossy codecs, which decode in a fraction of a lossless track's time.
+# shortcut: DTS is left out, since Matroska names DTS-HD MA as DTS too; tell its core apart once a track carries its
+# profile.
+_LOSSY = ("A_AC3", "A_EAC3", "A_AAC", "A_OPUS", "A_VORBIS", "A_MPEG/L3")
+
+
+def _light(track: Track) -> bool:
+    audio = track.audio
+    return (
+        track.codec.upper().startswith(_LOSSY)
+        and audio is not None
+        and (audio.channels or 0) >= CENTRE_FROM
+        and audio.object_audio is ObjectAudio.NONE
+    )
+
+
+def _same_language(one: Language | None, other: Language | None) -> bool:
+    return one is not None and other is not None and one.alpha3 == other.alpha3
 
 
 def _target(finished: FinishedSubtitle, video: Path, options: SubtitlesOptions) -> Path:

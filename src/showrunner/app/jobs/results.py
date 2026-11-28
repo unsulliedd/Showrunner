@@ -21,9 +21,13 @@ from pathlib import Path
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
 from showrunner.stages.subtitles.resplit import REVISION as RESPLIT_REVISION
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
+from showrunner.stages.subtitles.starts import MOVE_REVISION, StartsReport
+from showrunner.stages.subtitles.starts import REVISION as SPEECH_REVISION
+from showrunner.stages.subtitles.starts import read_report as read_starts
 from showrunner.stages.subtitles.sync import SyncReport, read_report
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import read_report as read_translation
@@ -48,6 +52,9 @@ class ResultStore:
         steps = finished.steps[: index + 1]
         # The reference matters to the steps that work against it, so another reference makes another result.
         key: tuple[object, ...] = (repr(steps), _reference_key(plan))
+        # As do its starts; a plan that keeps them as they are keeps the results made before starts could move.
+        if plan.reference is not None and plan.reference.starts is not None:
+            key += (repr(plan.reference.starts),)
         # Only a re-split's own result takes its revision, so the steps before it stay reused.
         if steps[-1].kind is StepKind.RESPLIT:
             key += (RESPLIT_REVISION,)
@@ -84,6 +91,28 @@ class ResultStore:
         """Where the file's reference is kept once read, as text. `rules` is the fingerprint of the rules the reading
         applies (the OCR fixes), so a changed rule reads it again."""
         return self.root / _digest((str(plan.video), _reference_key(plan), rules)) / "reference.srt"
+
+    def starts(self, plan: SubtitlePlan) -> Path:
+        """Where the reference is kept with its starts moved to the speech: apart from its read, so a changed setting
+        moves them again without reading it again, and found from the plan alone, so the views read its report."""
+        reference = plan.reference
+        made_of = (str(plan.video), _reference_key(plan), repr(reference.sync if reference else None))
+        moved = (repr(reference.starts if reference else None), MOVE_REVISION)
+        return self.root / _digest((*made_of, *moved)) / "reference.srt"
+
+    def starts_report(self, plan: SubtitlePlan) -> StartsReport | None:
+        """What the move of the reference's starts did, once it ran; None before, or where they are not moved."""
+        if plan.reference is None or plan.reference.starts is None:
+            return None
+        return read_starts(self.starts(plan))
+
+    def speech(self, plan: SubtitlePlan) -> Path:
+        """Where the speech map of the audio track the reference's starts are moved against is kept: made once per
+        video and track, whatever reads it, and made again by another way of making it."""
+        starts = plan.reference.starts if plan.reference is not None else None
+        audio = dict(starts.settings) if starts is not None else {}
+        made_of = (str(plan.video), audio.get(AUDIO), audio.get(CHANNELS), SPEECH_REVISION)
+        return self.root / _digest(made_of) / "speech.map"
 
     def kept(self, output: Path, inputs: Sequence[Path]) -> bool:
         """Whether `output` is there and was made from `inputs` as they are now."""

@@ -1,0 +1,141 @@
+"""The starts step of a job: the speech map is read once per video, the move is kept apart from the read, a changed
+setting moves the starts again without reading the audio or the reference again, and the work after it runs against
+the moved reference. Without ffmpeg the starts stay and the rest goes on."""
+
+from __future__ import annotations
+
+import threading
+from collections import Counter
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from tests.stages.subtitles.test_starts import _pcm
+
+from showrunner.app.jobs.preview import preview
+from showrunner.app.jobs.results import ResultStore
+from showrunner.app.jobs.run import create_job
+from showrunner.app.jobs.stages import CleanupSets, SubtitlesStage, TracksStage, starts_runners, subtitle_phases
+from showrunner.app.jobs.store import JobStore
+from showrunner.app.profiles import registered  # noqa: F401
+from showrunner.app.profiles.profile import Profile
+from showrunner.core.cue import Cue, read_cues, write_cues
+from showrunner.core.language import Language
+from showrunner.core.media import Episode, MediaFile, MediaItem, SubtitleFile
+from showrunner.core.track import AudioProperties, SubtitleProperties, Track, TrackKind, VideoProperties
+from showrunner.stages.subtitles import NoStarts, Output, StepKind, SubtitlePlan, SubtitlesOptions, SyncEngine
+from showrunner.stages.subtitles import starts as starts_module
+from showrunner.stages.subtitles.starts import StartsReport
+from showrunner.stages.subtitles.work import StepWork
+from showrunner.stages.tracks import PairedFile, TracksOptions
+
+TRACKS = (
+    Track(0, TrackKind.VIDEO, "V_MPEGH/ISO/HEVC", video=VideoProperties(1920, 1080)),
+    Track(1, TrackKind.AUDIO, "A_TRUEHD", Language("eng"), audio=AudioProperties(6)),
+    Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties()),
+)
+
+
+class Engines:
+    """Reading writes one cue that comes up 0.4 s before its speech; syncing copies, noting what it worked against."""
+
+    def __init__(self) -> None:
+        self.ran: Counter[StepKind] = Counter()
+        self.against: list[Path | None] = []
+
+    def __call__(self, work: StepWork, cancel: threading.Event | None) -> None:
+        self.ran[work.step.kind] += 1
+        if work.step.kind is StepKind.READ:
+            write_cues(work.output, [Cue(1.0, 3.0, "Hello")])
+        else:
+            assert work.source is not None
+            self.against.append(work.reference)
+            write_cues(work.output, read_cues(work.source))
+
+
+@pytest.fixture
+def setup(tmp_path: Path, monkeypatch) -> tuple[MediaItem, Profile, Engines, SubtitlesStage, list[int]]:
+    video = tmp_path / "Show Name - S01E01.mkv"
+    video.write_bytes(b"matroska")
+    paired = tmp_path / "Show Name - S01E01.tr.srt"
+    write_cues(paired, [Cue(10.0, 12.0, "merhaba")])
+    subtitle = SubtitleFile(paired, Language("tur"))
+    item = MediaItem(Episode("Show Name", 1, 1), MediaFile(video, "matroska", tracks=TRACKS), (subtitle,))
+    profile = (
+        Profile.defaults("Test")
+        .with_options("tracks", TracksOptions(add_paired=[PairedFile.of(subtitle)]))
+        .with_options("subtitles", SubtitlesOptions(sync=SyncEngine.FFSUBSYNC))
+    )
+    reads: list[int] = []
+
+    def read_audio(ffmpeg, video, index, channels, output, *, cancel=None) -> None:
+        reads.append(index)
+        output.write_bytes(_pcm((1.4, 20), (2.0, 8000), (1.0, 20)))
+
+    monkeypatch.setattr(starts_module, "read_audio", read_audio)
+    engines = Engines()
+    runners = {StepKind.READ: engines, StepKind.SYNC: engines, **starts_runners(Path("ffmpeg"))}
+    stage = SubtitlesStage(ResultStore(tmp_path / "results"), runners, CleanupSets())
+    return item, profile, engines, stage, reads
+
+
+def apply(stage: SubtitlesStage, item: MediaItem, profile: Profile) -> SubtitlePlan:
+    plan = stage.plan(item, profile)
+    assert stage.apply(plan, None).ok
+    assert isinstance(plan.plan, SubtitlePlan)
+    return plan.plan
+
+
+def test_the_work_after_it_runs_against_the_moved_reference_and_a_second_run_reuses_all(setup) -> None:
+    item, profile, engines, stage, reads = setup
+    plan = apply(stage, item, profile)
+    assert subtitle_phases(plan) == ("reference", "starts", "sync")
+    moved = stage.results.starts(plan)
+    assert engines.against == [moved]
+    assert [round(cue.start, 2) for cue in read_cues(moved)] == [1.3]
+    assert stage.results.starts_report(plan) == StartsReport(1, pytest.approx(0.3))
+    apply(stage, item, profile)
+    assert (reads, engines.ran) == ([0], Counter({StepKind.READ: 1, StepKind.SYNC: 1}))
+
+
+def test_a_changed_setting_moves_again_without_reading_the_audio_or_the_reference(setup) -> None:
+    item, profile, engines, stage, reads = setup
+    apply(stage, item, profile)
+    options = replace(profile.for_stage("subtitles"), reference_settings={"longest_move": "0.2"})
+    plan = apply(stage, item, profile.with_options("subtitles", options))
+    assert (reads, engines.ran) == ([0], Counter({StepKind.READ: 1, StepKind.SYNC: 2}))
+    assert stage.results.starts_report(plan) == StartsReport(0, 0.0)
+    # Kept as they are: the sync works against the reference as read, and its earlier result is not taken for it.
+    kept = replace(options, reference_settings={"starts": "as-they-are"})
+    plan = apply(stage, item, profile.with_options("subtitles", kept))
+    assert plan.reference is not None
+    assert plan.reference.starts is None
+    assert engines.ran[StepKind.SYNC] == 3
+    assert engines.against[-1] != stage.results.starts(plan)
+
+
+def test_without_ffmpeg_the_starts_stay_and_the_rest_goes_on(setup) -> None:
+    item, profile, engines, stage, reads = setup
+    assert starts_runners(None) == {}
+    plain = SubtitlesStage(stage.results, {StepKind.READ: engines, StepKind.SYNC: engines}, CleanupSets())
+    plan = apply(plain, item, profile)
+    assert plan.reference is not None
+    assert (plan.reference.starts, plan.reference.no_starts) == (None, NoStarts.FFMPEG)
+    assert (reads, engines.ran) == ([], Counter({StepKind.READ: 1, StepKind.SYNC: 1}))
+
+
+def test_a_stored_job_keeps_the_starts_step_and_why_they_stay(setup, tmp_path: Path) -> None:
+    item, profile, engines, stage, _ = setup
+    # Beside the video, where the work reaches the paired file without Tracks adding it: no new file, so the plans are
+    # stored without a remux stage.
+    beside = replace(profile.for_stage("subtitles"), output=Output.NEW_FILE)
+    profile = profile.with_options("subtitles", beside).with_options("tracks", TracksOptions())
+    plain = SubtitlesStage(stage.results, {StepKind.READ: engines, StepKind.SYNC: engines}, CleanupSets())
+    for given in (stage, plain):
+        store = JobStore(tmp_path / f"jobs-{id(given)}.sqlite3")
+        stages = (TracksStage(), given)
+        job = create_job(store, preview([item], profile, stages), profile, stages)
+        (step,) = (s for s in store.load(job).steps if s.plan.stage == "subtitles")
+        assert isinstance(step.plan.plan, SubtitlePlan)
+        assert step.plan.plan.reference == given.plan(item, profile).plan.reference  # type: ignore[union-attr]
+    assert step.plan.plan.reference.no_starts is NoStarts.FFMPEG  # type: ignore[union-attr]

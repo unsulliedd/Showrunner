@@ -43,8 +43,11 @@ from showrunner.stages.subtitles import (
     choose_reference,
     reference_files,
 )
+from showrunner.stages.subtitles.plan import AUDIO
 from showrunner.stages.subtitles.resplit import AI as AI_WAY
 from showrunner.stages.subtitles.resplit import accepts, resplit_settings
+from showrunner.stages.subtitles.starts import starts_settings
+from showrunner.stages.tracks import TrackMatch
 from showrunner.tools.cleanit import RuleBook, RuleSet
 from showrunner.tools.sync import ENGINES, IN_SYNC_BELOW, UNSURE_BELOW, Setting, SettingKind
 from showrunner.ui.i18n.catalog import tr, tr_plural
@@ -52,6 +55,7 @@ from showrunner.ui.quick.languages import LanguagePicker
 from showrunner.ui.quick.review import (
     NEEDS,
     ai_model,
+    audio_text,
     backend_name,
     group_text,
     kept_resplit,
@@ -65,6 +69,7 @@ from showrunner.ui.quick.review import (
     set_label,
     sync_found,
     translation_found,
+    works_against,
     written_earlier,
 )
 from showrunner.ui.quick.tracks import code, item_number
@@ -97,7 +102,7 @@ CHOICES: dict[str, type[StrEnum]] = {
 # The rows whose choices explain themselves in a tooltip; the engines' names and the two Lines choices need none.
 _CHOICE_TIPS = ("translate", "approval", "output")
 # The rows with settings under them, and the field the settings are kept in.
-_SETTINGS = {"sync": "sync_settings", "lines": "lines_settings"}
+_SETTINGS = {"sync": "sync_settings", "lines": "lines_settings", "reference": "reference_settings"}
 # The value that cancels one received item of a per-item field.
 _NOT_HERE: dict[str, StrEnum] = {"languages": Wanted.NOT_HERE, "names": Wanted.NOT_HERE, "cleanup": RuleSetUse.PAUSED}
 # The value that sets or takes back one item of a per-item field.
@@ -105,6 +110,8 @@ _ON: dict[str, StrEnum] = {"languages": Wanted.WANTED, "names": Wanted.WANTED, "
 _PICKER_TARGET = "wanted"
 # The Reference row's menu entries that are no group.
 _AUTOMATIC, _AUDIO = "automatic", "audio"
+# The Reference row's field that chooses the audio the speech is read from, and the options field it sets.
+AUDIO_FIELD, _SPEECH_AUDIO = "audio", "speech_audio"
 # The Jobs phases of the work each row asks for, so a row says when its work is not available and is left out.
 _ROW_WORK: dict[str, tuple[str, ...]] = {
     "wanted": ("translate",),
@@ -199,6 +206,8 @@ class SubtitleSettings(QObject):
             name = dict(ROWS)[row]
             # A row's settings are the row's too, so following the parent there takes them back as well.
             extra = {_SETTINGS[row]: getattr(received, _SETTINGS[row])} if row in _SETTINGS else {}
+            if row == "reference":
+                extra[_SPEECH_AUDIO] = received.speech_audio
             self._set(**{name: getattr(received, name)}, **extra)
 
     def as_it_is(self, row: str) -> None:
@@ -238,6 +247,9 @@ class SubtitleSettings(QObject):
         where it receives nothing."""
         if self._workspace.key is None or self._workspace.locked:
             return
+        if key == AUDIO_FIELD:
+            self._pick_speech_audio(text)
+            return
         text = text.strip()
         declared = self._declared(key)
         if declared is None:
@@ -266,6 +278,9 @@ class SubtitleSettings(QObject):
         lines = dict(resplit_settings())
         if key in lines:
             return "lines_settings", lines[key].kind
+        starts = dict(starts_settings())
+        if key in starts:
+            return "reference_settings", starts[key].kind
         engine, _, name = key.partition(".")
         found = ENGINES.get(engine)
         if found is None:
@@ -274,6 +289,30 @@ class SubtitleSettings(QObject):
             return "sync_settings", SettingKind.NUMBER
         kind = next((s.kind for s in found.settings if s.key == name), None)
         return ("sync_settings", kind) if kind is not None else None
+
+    def _pick_speech_audio(self, key: str) -> None:
+        """A group of the batch's audio tracks chosen to read the speech from; empty gives the place back what it
+        receives there, or Automatic."""
+        groups = self._audio_groups()
+        if key.isdigit() and int(key) < len(groups):
+            self._set(speech_audio=groups[int(key)][0].match())
+        elif not key:
+            received = self._received()
+            self._set(speech_audio=received.speech_audio if received is not None else TrackMatch())
+
+    def _audio_groups(self) -> list[tuple[TrackSignature, Track, int]]:
+        """The groups of the batch's audio tracks that are not commentary, in the order first seen, each with a track
+        of it and how many files have one."""
+        grouping = TrackGroups.of(self._workspace.items, self._flags_from_names())
+        first: dict[TrackSignature, Track] = {}
+        files: Counter[TrackSignature] = Counter()
+        for item in self._workspace.items:
+            seen = {grouping.signature(t): t for t in item.file.audio_tracks}
+            spoken = {signature: t for signature, t in seen.items() if not signature.commentary}
+            files.update(spoken.keys())
+            for signature, track in spoken.items():
+                first.setdefault(signature, track)
+        return [(signature, track, files[signature]) for signature, track in first.items()]
 
     def pick_reference(self, key: str) -> None:
         """A choice of the Reference row's menu: Automatic, the audio, or one group of the batch's subtitle tracks."""
@@ -320,10 +359,26 @@ class SubtitleSettings(QObject):
                 for finished in stage.plan.left_out:
                     for phase in missing_phases(finished):
                         missing.setdefault(phase, ai_model(finished))
+        # The references the plans work against: whether some file's starts move to the speech, and why some file's stay
+        # as they are, though the place moves them.
+        references = [
+            stage.plan.reference
+            for file in self._workspace.current_files()
+            if (stage := file.plan_for(STAGE)) is not None
+            and isinstance(stage.plan, SubtitlePlan)
+            and stage.plan.reference is not None
+        ]
+        kept_starts = next((r.no_starts for r in references if r.no_starts is not None), None)
         rows = [self._row(key, row, name, options) for row, name in ROWS]
         for shown in rows:
             lacking = [phase for phase in _ROW_WORK.get(shown["key"], ()) if phase in missing]
             shown["note"] = unavailable(lacking[0], missing[lacking[0]]) if lacking else ""
+            if shown["key"] != "reference":
+                continue
+            if any(r.starts is not None for r in references) and shown["found"]:
+                shown["found"] += f" {tr('status.separator')} {tr('subtitles.reference.starts_at_speech')}"
+            if not shown["note"] and kept_starts is not None:
+                shown["note"] = tr(f"subtitles.starts.needs.{kept_starts.value}")
         return {
             "title": tr(f"subtitles.box.{key.kind.value}"),
             "rows": rows,
@@ -379,6 +434,7 @@ class SubtitleSettings(QObject):
                 shown["count"] = self._cleanup_count()
         elif row == "reference":
             shown.update(self._reference(value, options))
+            shown["settings"] = self._reference_settings(key, options)
         else:
             shown.update(self._model(value))
         return shown
@@ -426,6 +482,52 @@ class SubtitleSettings(QObject):
                 setting = replace(setting, default=str(load_settings().value.translate_window))
             entries.append((full, setting, f"subtitles.lines.{full}"))
         return self._setting_fields(key, "lines_settings", options.lines_settings, entries)
+
+    def _reference_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
+        """The fields under the Reference row: whether the starts move to the speech, and how far. The audio has no
+        cues to move."""
+        if options.reference.kind is ReferenceKind.AUDIO:
+            return []
+        entries = [(full, setting, f"subtitles.starts.{full}") for full, setting in starts_settings()]
+        fields = self._setting_fields(key, "reference_settings", options.reference_settings, entries)
+        return [*fields, self._audio_field(key, options)]
+
+    def _audio_field(self, key: BatchKey, options: SubtitlesOptions) -> dict[str, Any]:
+        """The Speech from field: Automatic or one group of the batch's audio tracks, marked by where the choice comes
+        from."""
+        batches = self._workspace.batches
+        origin = batches.field_origin(key, STAGE, _SPEECH_AUDIO)
+        above = batches.field_origin(key.parent, STAGE, _SPEECH_AUDIO) if key.parent is not None else None
+        if origin is not None and origin != key:
+            mark = {"from": tr(f"place.from.{origin.kind.value}"), "over": ""}
+        else:
+            mark = {"from": "", "over": tr(f"place.over.{above.kind.value}") if above is not None else ""}
+        groups = self._audio_groups()
+        choices = [{"key": "", "label": tr("subtitles.starts.audio.default")}]
+        choices += [
+            {
+                "key": str(index),
+                "label": tr(
+                    "subtitles.reference.group", track=audio_text(track), files=tr_plural("cleanup.files", count)
+                ),
+            }
+            for index, (_, track, count) in enumerate(groups)
+        ]
+        current = next(
+            (str(index) for index, (signature, _, _) in enumerate(groups) if signature.match() == options.speech_audio),
+            "",
+        )
+        return {
+            "key": AUDIO_FIELD,
+            "label": tr("subtitles.starts.audio"),
+            "number": False,
+            "value": "",
+            "placeholder": "",
+            "own": origin == key,
+            "mark": mark,
+            "choices": choices,
+            "current": current,
+        }
 
     def _setting_fields(
         self, key: BatchKey, field: str, values: dict[str, str], entries: list[tuple[str, Setting, str]]
@@ -524,8 +626,30 @@ class SubtitleSettings(QObject):
             "text": text,
             "pick": pick,
             "found": f" {tr('status.separator')} ".join(found),
-            "fallbacks": self._fallbacks(lacking, chosen, options, flags),
+            "fallbacks": f" {tr('status.separator')} ".join(
+                text for text in (self._fallbacks(lacking, chosen, options, flags), self._audio_fallbacks()) if text
+            ),
         }
+
+    def _audio_fallbacks(self) -> str:
+        """The files the chosen group of audio tracks is missing in, each with the track read for the speech
+        instead."""
+        lacking = []
+        for file in self._workspace.current_files():
+            stage = file.plan_for(STAGE)
+            work = stage.plan if stage is not None and isinstance(stage.plan, SubtitlePlan) else None
+            if work is None or work.reference is None or not work.reference.audio_fallback:
+                continue
+            starts = work.reference.starts
+            audio = file.item.file.audio_tracks
+            index = int(dict(starts.settings)[AUDIO]) if starts is not None else len(audio)
+            other = audio_text(audio[index]) if index < len(audio) else tr("subtitles.starts.audio.default")
+            lacking.append((file.item, other))
+        if len(lacking) > _FALLBACKS_NAMED:
+            return tr_plural("subtitles.starts.audio_fallback_many", len(lacking))
+        return f" {tr('status.separator')} ".join(
+            tr("subtitles.starts.audio_fallback", file=_file_label(item), other=other) for item, other in lacking
+        )
 
     @staticmethod
     def _fallbacks(lacking: list[MediaItem], chosen: Track | None, options: SubtitlesOptions, flags: bool) -> str:
@@ -729,7 +853,7 @@ class SubtitleSettings(QObject):
                     "file": item.file.path.name,
                     "now": now,
                     "plan": plan,
-                    "reference": tr("subtitles.list.reference", reference=reference_text(work.reference))
+                    "reference": tr("subtitles.list.reference", reference=works_against(work))
                     if work is not None and work.reference is not None
                     else "",
                 }

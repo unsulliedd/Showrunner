@@ -35,6 +35,7 @@ from showrunner.stages.subtitles.clean import clean_runner
 from showrunner.stages.subtitles.read import ocr_runner, read_runner
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
+from showrunner.stages.subtitles.starts import starts_runner
 from showrunner.stages.subtitles.sync import sync_runner
 from showrunner.stages.subtitles.translate import read_report, translate_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
@@ -138,7 +139,7 @@ RUNNERS: dict[StepKind, Runner] = {
 }
 # The Jobs phases of a file's subtitle step in the order they run; a file shows the ones its plan holds. "beside"
 # writes the subtitles that go beside the video, once their work is done.
-SUBTITLE_PHASES = ("reference", "ocr", "read", "translate", "clean", "sync", "resplit", "approval", "beside")
+SUBTITLE_PHASES = ("reference", "ocr", "read", "starts", "translate", "clean", "sync", "resplit", "approval", "beside")
 
 
 @dataclass(frozen=True, slots=True)
@@ -172,6 +173,8 @@ def subtitle_phases(plan: SubtitlePlan) -> tuple[str, ...]:
         held.add(reference_phase(plan.reference.step))
     if plan.reference is not None and plan.reference.sync is not None:
         held.add(StepKind.SYNC.value)
+    if plan.reference is not None and plan.reference.starts is not None:
+        held.add(StepKind.STARTS.value)
     if plan.waits:
         held.add(APPROVAL)
     if plan.written:
@@ -220,6 +223,12 @@ def sync_runners(ffmpeg: Path | None) -> tuple[dict[StepKind, Runner], SyncSuppo
         return {}, ()
     support = tuple(sorted(((SyncEngine(name), found.audio) for name, found in adapters.items()), key=repr))
     return {StepKind.SYNC: sync_runner(adapters)}, support
+
+
+def starts_runners(ffmpeg: Path | None) -> dict[StepKind, Runner]:
+    """The engine that moves the reference's starts to the speech, which reads the audio with ffmpeg; none without it,
+    so the plans keep the starts as they are and say why."""
+    return {StepKind.STARTS: starts_runner(ffmpeg)} if ffmpeg is not None else {}
 
 
 def _results() -> ResultStore:
@@ -386,9 +395,9 @@ class MuxStage:
 
 @dataclass(frozen=True, slots=True)
 class SubtitlesStage:
-    """The slow subtitle work of a file (reading the reference, translation, cleanup, sync, re-split), each result kept
-    for a resume. The finished subtitles then go into the new file through Mux, or, where the place's Output says so,
-    are written beside the video by this stage, with no new file for them.
+    """The slow subtitle work of a file (reading the reference and moving its starts to the speech, translation,
+    cleanup, sync, re-split), each result kept for a resume. The finished subtitles then go into the new file through
+    Mux, or, where the place's Output says so, are written beside the video by this stage, with no new file for them.
 
     `runners` carry out the steps, by kind, and say what can run (`available`): a finished subtitle that needs other
     work is left out of the plan, and the file's other changes go on without it."""
@@ -437,6 +446,8 @@ class SubtitlesStage:
             steps_in[reference_phase(work.reference.step)] += 1
         if work.reference is not None and work.reference.sync is not None:
             steps_in[StepKind.SYNC.value] += 1
+        if work.reference is not None and work.reference.starts is not None:
+            steps_in[StepKind.STARTS.value] += 1
         steps_in["beside"] = int(bool(work.written))
         count = {"reused": 0}
         done_in: Counter[str] = Counter()
@@ -493,6 +504,19 @@ class SubtitlesStage:
                 if failed := run(given, [work.video, reference], StepKind.SYNC.value):
                     return StepResult(False, failed)
                 reference = synced
+        if work.reference is not None and (starts := work.reference.starts) is not None and reference is not None:
+            # The speech map is kept by the video's stamp, apart from the move, so it is read from the audio once.
+            speech = store.speech(work)
+            mapped = store.kept(speech, [work.video])
+            if not mapped:
+                speech.unlink(missing_ok=True)
+            moved = store.starts(work)
+            given = StepWork(starts, work.video, reference, speech, language, None, moved)
+            if failed := run(given, [work.video, reference], StepKind.STARTS.value):
+                return StepResult(False, failed)
+            if not mapped and speech.is_file():
+                store.keep(speech, [work.video])
+            reference = moved
         settled: set[int] = set()
         for number, finished in enumerate(work.finished):
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the
@@ -589,13 +613,14 @@ def pipeline(
     of an engine that is missing (`runners`, by default `RUNNERS` and the readers of the programs found) is left out,
     and without mkvmerge its work needs a new file that cannot be written. `cleanup` are the rule sets plans may
     choose from, the user's rule store's by default. `tesseract` is the OCR program, and with it the models it has
-    decide which picture tracks can be read. `ffmpeg` is what syncing against the audio needs. `ai` are the AI models
-    while a server answers; without them AI work is left out."""
+    decide which picture tracks can be read. `ffmpeg` is what syncing against the audio and moving the reference's
+    starts to its speech need. `ai` are the AI models while a server answers; without them AI work is left out."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
     sync, syncs = sync_runners(ffmpeg) if runners is None else ({}, None)
-    engines = {**RUNNERS, **reading_runners(programs.mkvextract, tesseract), **sync} if runners is None else runners
+    reading = reading_runners(programs.mkvextract, tesseract)
+    engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg)} if runners is None else runners
     subtitles = SubtitlesStage(results, engines, cleanup, models, syncs, ai, tesseract=tesseract)
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:

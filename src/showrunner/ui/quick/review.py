@@ -25,7 +25,7 @@ from showrunner.app.profiles.profile import Profile
 from showrunner.app.storage.paths import results_dir
 from showrunner.core.language import Language
 from showrunner.core.media import Episode, MediaItem
-from showrunner.core.naming.names import codec_display
+from showrunner.core.naming.names import channel_layout, codec_display
 from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, flags_with_name
 from showrunner.stages.metadata import MetadataPlan
 from showrunner.stages.metadata.plan import FLAG_FIELDS
@@ -34,6 +34,7 @@ from showrunner.stages.subtitles import FinishedSubtitle, Lines, ReferenceTrack,
 from showrunner.stages.subtitles.beside import reads_as_original
 from showrunner.stages.subtitles.plan import PGS
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
+from showrunner.stages.subtitles.starts import StartsReport
 from showrunner.stages.subtitles.sync import SyncReport
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.tracks import NO_LANGUAGE, TrackPlan, TracksOptions, is_paired
@@ -176,12 +177,44 @@ def track_text(track: Track) -> str:
     return f"{named} ({', '.join(what)})" if what else named
 
 
+def audio_text(track: Track) -> str:
+    """An audio track in words, by language, format, channels and what it is: "English TrueHD Atmos 7.1"."""
+    flags = flags_with_name(track)
+    what = [tr(f"tracks.what.{flag}") for flag in _WHAT if getattr(flags, flag)]
+    language = track.language.name if track.language is not None else tr("tracks.no_language")
+    audio = track.audio
+    codec = codec_display(track.codec, audio.object_audio if audio is not None else ObjectAudio.NONE)
+    named = " ".join(p for p in (language, codec, channel_layout(audio.channels if audio else None)) if p)
+    return f"{named} ({', '.join(what)})" if what else named
+
+
 def reference_text(reference: ReferenceTrack) -> str:
     """What a file works against: the track, read by OCR where it is a picture, a paired file, or the audio."""
     if reference.track is None:
         return tr("subtitles.reference.audio")
     text = group_text(reference.track)
-    return tr("subtitles.reference.ocr_of", track=text) if reference.track.codec == PGS else text
+    text = tr("subtitles.reference.ocr_of", track=text) if reference.track.codec == PGS else text
+    return tr("subtitles.reference.at_speech", reference=text) if reference.starts is not None else text
+
+
+def works_against(plan: SubtitlePlan, store: ResultStore | None = None) -> str:
+    """The plan's reference in words, with what the move of its starts did once it ran, or why they stay as they are;
+    empty for a plan with no reference."""
+    if plan.reference is None:
+        return ""
+    found = [reference_text(plan.reference)]
+    if (report := kept_starts(plan, store)) is not None:
+        found.append(starts_found(report))
+    if plan.reference.no_starts is not None:
+        found.append(tr(f"subtitles.starts.needs.{plan.reference.no_starts.value}"))
+    return f" {tr('status.separator')} ".join(found)
+
+
+def starts_found(report: StartsReport) -> str:
+    """ "moved 41 starts, by 0.40 s at the median", or that none was."""
+    if not report.moved:
+        return tr("subtitles.starts.found.none")
+    return tr_plural("subtitles.starts.found.moved", report.moved, median=f"{report.median:.2f}")
 
 
 def group_text(track: Track) -> str:
@@ -211,6 +244,11 @@ def kept_sync(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore
     """What the sync of the finished subtitle found when it last ran, from the results the data folder keeps; None
     before it has run. A file changed since shows the old report until the step runs again."""
     return (store or ResultStore(results_dir())).sync_report(plan, finished)
+
+
+def kept_starts(plan: SubtitlePlan, store: ResultStore | None = None) -> StartsReport | None:
+    """What the move of the reference's starts did when it last ran; None before, or where they are not moved."""
+    return (store or ResultStore(results_dir())).starts_report(plan)
 
 
 def kept_translation(
@@ -688,7 +726,7 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
         sentence = written_earlier(finished)
         rows.append({**_line("file", "", "", out), "label": label, "text": sentence, "muted": True})
     if work is not None and work.reference is not None:
-        text = tr("review.subtitle.reference", reference=reference_text(work.reference))
+        text = tr("review.subtitle.reference", reference=works_against(work))
         if work.reference.fallback:
             text += " " + tr("subtitles.reference.fallback_short")
         rows.append({**_line("file", "", "", out), "label": tr("review.detail.reference"), "text": text})

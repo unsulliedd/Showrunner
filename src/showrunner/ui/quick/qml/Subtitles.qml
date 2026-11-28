@@ -418,8 +418,9 @@ Item {
                                 elide: Text.ElideNone
                             }
 
-                            // The row's settings (Sync: the engine's; Lines: the chosen way's), each marked by where its
-                            // value comes from; an empty field shows what the place receives, or the engine's default.
+                            // The row's settings (Reference: how its starts move; Sync: the engine's; Lines: the chosen
+                            // way's), each marked by where its value comes from; an empty field shows what the place
+                            // receives, or the default.
                             Flow {
                                 objectName: "syncSettings"
                                 Layout.fillWidth: true

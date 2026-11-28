@@ -94,6 +94,12 @@ class SubtitlesOptions:
     # which is always kept. Read by translations only.
     names: dict[str, Wanted] = field(default_factory=dict)
     reference: Reference = field(default_factory=Reference)
+    # `starts` and `longest_move` -> the value as typed; empty is the measured default: the starts of a text reference's
+    # cues that open in silence move to their speech, by 1.5 s at most. Planned into the reference's starts step.
+    reference_settings: dict[str, str] = field(default_factory=dict)
+    # The group of audio tracks the speech is read from, as Tracks' chips match one; one that matches nothing set is
+    # Automatic: per file, a lossy track with a centre channel in the reference's language among the kept ones.
+    speech_audio: TrackMatch = field(default_factory=TrackMatch)
     # Rule set name -> used or paused. The used sets clean every finished subtitle.
     cleanup: dict[str, RuleSetUse] = field(default_factory=dict)
     # Syncs each paired subtitle file the Tracks tab adds; as it is, they are muxed with their own timing.
@@ -146,8 +152,11 @@ class SubtitlesOptions:
         return tuple(sorted((k, v) for k, v in self.lines_settings.items() if k.startswith("timing.") and v))
 
 
+# The keys of `reference_settings`: `starts` empty moves the starts to the speech, `as-they-are` leaves them.
+STARTS, LONGEST_MOVE = "starts", "longest_move"
+AS_THEY_ARE = "as-they-are"
 # The fields laid over what a place receives item by item rather than replaced whole.
-PER_ITEM_FIELDS = ("languages", "names", "cleanup", "sync_settings", "lines_settings")
+PER_ITEM_FIELDS = ("languages", "names", "cleanup", "sync_settings", "lines_settings", "reference_settings")
 # Characters Windows does not allow in a file name, the path separators among them.
 _FORBIDDEN = set('<>:"/\\|?*')
 

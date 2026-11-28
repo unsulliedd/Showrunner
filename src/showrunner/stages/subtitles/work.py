@@ -19,7 +19,9 @@ class StepWork:
     # The subtitle the step works on: the paired file or the previous step's result. None for a step that reads the
     # video: the reference, an embedded track, or a translation, which starts from the reference.
     source: Path | None
-    reference: Path | None  # the reference as read, for the steps that work against it; None for the audio
+    # The reference as read, for the steps that work against it; None for the audio. For the reference's starts step,
+    # the speech map it moves them against, which it makes first where it is not there.
+    reference: Path | None
     language: (
         Language | None
     )  # of the finished subtitle: the rules to clean it with, the legacy code page it is read in

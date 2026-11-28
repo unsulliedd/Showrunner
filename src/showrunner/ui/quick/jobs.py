@@ -33,11 +33,13 @@ from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.review import (
     backend_name,
     kept_resplit,
+    kept_starts,
     kept_sync,
     kept_translation,
     left_as_it_was,
     resplit_found,
     resplit_step,
+    starts_found,
     sync_found,
     translation_found,
 )
@@ -113,6 +115,12 @@ def beside_text(plan: SubtitlePlan) -> list[str]:
         for finished in plan.finished
         if finished.target is not None
     ]
+
+
+def starts_text(plan: SubtitlePlan) -> list[str]:
+    """What the move of the reference's starts did, from the report the run kept."""
+    report = kept_starts(plan)
+    return [tr("jobs.result.starts", found=starts_found(report))] if report is not None else []
 
 
 def sync_text(plan: SubtitlePlan) -> list[str]:
@@ -427,7 +435,7 @@ class JobProgress:
                 lines.append(edited_text(record.detail))
             elif record.state is StepState.DONE and isinstance(work := step.plan.plan, SubtitlePlan):
                 lines += beside_text(work) if work.written else [tr("jobs.result.done")]
-                lines += sync_text(work) + translate_text(work) + resplit_text(work)
+                lines += starts_text(work) + sync_text(work) + translate_text(work) + resplit_text(work)
             elif record.state is StepState.DONE:
                 lines.append(tr("jobs.result.done"))
             else:
