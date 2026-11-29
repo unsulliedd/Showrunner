@@ -127,6 +127,19 @@ def test_resplit_runs_only_after_a_sync(b: SimpleNamespace) -> None:
     assert [s.kind for s in finished.steps] == [StepKind.CLEAN]
 
 
+def test_kept_sound_descriptions_go_into_every_step_against_the_reference(b: SimpleNamespace) -> None:
+    options = SubtitlesOptions(sync=SyncEngine.ALASS, lines=Lines.BY_TIMING)
+    plan = plan_subtitles(episode(b, b.subtitle(2)), options, ADD_TURKISH)
+    # Left out, the default: no step names them, so plans made before keep their shape.
+    assert all(step.settings == () for step in plan.finished[0].steps)
+    keep = replace(options, reference_settings={"sounds": "keep"})
+    plan = plan_subtitles(episode(b, b.subtitle(2)), keep, ADD_TURKISH)
+    assert [step.settings for step in plan.finished[0].steps] == [(("sounds", "keep"),)] * 2
+    assert plan.reference is not None
+    assert plan.reference.starts is not None
+    assert ("sounds", "keep") in plan.reference.starts.settings
+
+
 def test_the_lines_settings_go_into_the_resplit_step(b: SimpleNamespace) -> None:
     lines_settings = {"timing.longest_line": "37", "timing.punctuation": "", "ai.window": "12"}
     options = SubtitlesOptions(sync=SyncEngine.ALASS, lines=Lines.BY_TIMING, lines_settings=lines_settings)

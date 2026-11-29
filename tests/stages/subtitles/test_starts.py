@@ -61,14 +61,46 @@ def test_a_start_moves_no_further_than_the_longest_move() -> None:
     assert starts([cue], (3.0, 4.0), longest=0) == [1.0]
 
 
-def test_a_cue_keeps_its_shortest_time_on_screen_and_never_passes_its_end() -> None:
-    # Its speech comes late in it: it moves only as far as 0.7 s before its end allows.
-    assert starts([Cue(1.0, 2.0, "")], (1.8, 2.5)) == [pytest.approx(1.3)]
-    # Already shorter than that: it stays.
-    assert starts([Cue(1.0, 1.5, "")], (1.3, 2.5)) == [1.0]
+def test_a_cue_keeps_its_shortest_time_on_screen_and_never_passes_the_next() -> None:
+    # Its speech comes late in it and the next cue leaves no room: it moves only as far as 0.7 s before its end allows.
     moved = move_starts([Cue(1.0, 2.0, ""), Cue(2.1, 3.0, "")], speech((1.8, 2.9)))
+    assert [cue.start for cue in moved] == [pytest.approx(1.3), 2.1]
     assert [cue.end for cue in moved] == [2.0, 3.0]
     assert all(after.start >= before.end for before, after in itertools.pairwise(moved))
+    # Already shorter than that, with no room either: it stays.
+    assert starts([Cue(1.0, 1.5, ""), Cue(1.55, 3.0, "")], (1.3, 2.5)) == [1.0, 1.55]
+
+
+def test_a_cue_early_as_a_block_moves_whole_as_far_as_the_next_allows() -> None:
+    # Its voice begins after its end less 0.7 s: start and end move together, onto the voice.
+    (moved,) = move_starts([Cue(1.0, 2.0, "Hi")], speech((1.8, 2.5)))
+    assert (round(moved.start, 2), round(moved.end, 2)) == (1.7, 2.7)
+    # The next cue stops it 0.12 s before its start.
+    first, _ = move_starts([Cue(1.0, 2.0, "Hi"), Cue(2.5, 4.0, "There")], speech((1.8, 2.3), (3.0, 3.8)))
+    assert (round(first.start, 2), round(first.end, 2)) == (1.38, 2.38)
+
+
+def test_a_sound_description_does_not_stop_a_whole_move_unless_kept() -> None:
+    cues = [Cue(1.0, 2.0, "I hate them."), Cue(2.1, 4.0, "[laughter]"), Cue(5.0, 6.0, "Next")]
+    voice = speech((2.6, 3.5), (5.0, 6.0))
+    line, laugh, _ = move_starts(cues, voice, longest=2.0)
+    assert (round(line.start, 2), round(line.end, 2)) == (2.5, 3.5)
+    # The sound description it runs into starts after it.
+    assert (round(laugh.start, 2), laugh.end, laugh.text) == (3.5, 4.0, "[laughter]")
+    # Kept, the sound description is the next cue, so the line moves by its start only.
+    line, laugh, _ = move_starts(cues, voice, longest=2.0, keep_sounds=True)
+    assert (round(line.start, 2), line.end, laugh.end) == (1.3, 2.0, 4.0)
+
+
+def test_a_sound_description_a_whole_move_covers_is_left_out() -> None:
+    cues = [Cue(1.0, 2.0, "I hate them."), Cue(2.1, 2.6, "(gasps)"), Cue(5.0, 6.0, "Next")]
+    moved = move_starts(cues, speech((2.6, 3.5), (5.0, 6.0)), longest=2.0)
+    assert [cue.text for cue in moved] == ["I hate them.", "Next"]
+
+
+def test_a_sound_description_that_overlapped_before_anything_moved_stays() -> None:
+    cues = [Cue(1.0, 3.0, "Words"), Cue(2.0, 4.0, "[music]")]
+    assert move_starts(cues, speech((1.0, 4.0))) == cues
 
 
 def test_no_speech_within_reach_leaves_the_cue() -> None:

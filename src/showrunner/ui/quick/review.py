@@ -35,7 +35,7 @@ from showrunner.stages.subtitles.beside import reads_as_original
 from showrunner.stages.subtitles.plan import PGS
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.starts import StartsReport
-from showrunner.stages.subtitles.sync import SyncReport
+from showrunner.stages.subtitles.sync import STRETCH, SyncReport
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.tracks import NO_LANGUAGE, TrackPlan, TracksOptions, is_paired
 from showrunner.tools.mkvtoolnix.propedit import Property
@@ -223,6 +223,13 @@ def group_text(track: Track) -> str:
     return tr("subtitles.reference.file_of", track=text) if is_paired(track) else text
 
 
+def clock(seconds: float) -> str:
+    """ "1:58", "1:02:03"."""
+    whole = int(seconds)
+    hours, rest = divmod(whole, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
 # A stretch under this is the rounding of a frame rate, not a change worth saying.
 _STRETCH_SHOWN = 0.0004
 
@@ -235,7 +242,13 @@ def sync_found(report: SyncReport) -> str:
         found = tr("subtitles.sync.found.stretched", offset=f"{report.offset:+.2f}", scale=f"{report.scale:.4f}")
     else:
         found = tr("subtitles.sync.found.moved", offset=f"{report.offset:+.2f}")
-    if report.needs_review:
+    if report.off_speech:
+        stretches = ", ".join(
+            tr("subtitles.sync.found.stretch", start=clock(start), end=clock(start + STRETCH), shift=f"{shift:+.1f}")
+            for start, shift in report.off_speech
+        )
+        found += f" {tr('status.separator')} " + tr("subtitles.sync.found.off_speech", stretches=stretches)
+    elif report.needs_review:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
     return found
 

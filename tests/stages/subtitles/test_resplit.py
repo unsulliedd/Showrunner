@@ -250,3 +250,23 @@ def test_a_stronger_pull_moves_a_cut_further_to_punctuation() -> None:
     strong = by_timing([line], reference, Tuning(punctuation="strong")).cues()
     assert strong[0].text == "Bir iki."
     assert weak[0].text != "Bir iki."
+
+
+def test_left_out_sound_descriptions_take_no_words() -> None:
+    reference = [Cue(1.0, 2.0, "I hate them."), Cue(2.1, 4.0, "[laughter]")]
+    line = [Cue(1.5, 3.5, "Onlardan nefret ediyorum.")]
+    # Kept, the sound cue is a slot like any other and takes the end of the sentence.
+    assert len(by_timing(line, reference).cues()) == 2
+    (whole,) = by_timing(line, reference, keep_sounds=False).cues()
+    assert (whole.start, whole.end, whole.text) == (1.0, 2.0, "Onlardan nefret ediyorum.")
+
+
+def test_a_lines_own_sound_description_keeps_its_timing_when_left_out() -> None:
+    reference = [Cue(1.0, 2.0, "Hello."), Cue(2.5, 4.0, "Bye.")]
+    lines = [Cue(1.0, 2.0, "Merhaba."), Cue(2.2, 2.6, "[kapı]"), Cue(2.7, 4.0, "Hoşça kal.")]
+    cues = by_timing(lines, reference, keep_sounds=False).cues()
+    assert [(c.start, c.end, c.text) for c in cues] == [
+        (1.0, 2.0, "Merhaba."),
+        (2.2, 2.6, "[kapı]"),
+        (2.5, 4.0, "Hoşça kal."),
+    ]

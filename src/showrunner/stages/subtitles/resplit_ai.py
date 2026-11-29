@@ -23,7 +23,7 @@ from typing import ClassVar
 
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
-from showrunner.stages.subtitles.options import Lines
+from showrunner.stages.subtitles.options import KEEP, SOUNDS, Lines
 from showrunner.stages.subtitles.prompt import RETRY_TEMPERATURE, TEMPERATURE, numbered
 from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words
 from showrunner.stages.subtitles.translate import window_settings
@@ -84,8 +84,11 @@ def resplit_runner(backend: Callable[[], Backend]) -> Runner:
         if work.source is None or work.reference is None:
             raise ValueError("re-splitting needs the subtitle and a text reference")
         lines = read_cues(work.source, work.language)
-        tuning = Tuning.read(dict(work.step.settings))
-        layout = by_timing(lines, read_cues(work.reference, work.reference_language), tuning)
+        settings = dict(work.step.settings)
+        keep_sounds = settings.get(SOUNDS) == KEEP
+        layout = by_timing(
+            lines, read_cues(work.reference, work.reference_language), Tuning.read(settings), keep_sounds
+        )
         if work.step.way is Lines.WITH_AI and layout.slots():
             layout = _with_ai(layout, work, _UntilGone(backend()), cancel)
         result = layout.cues()

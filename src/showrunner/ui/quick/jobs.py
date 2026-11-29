@@ -32,6 +32,7 @@ from showrunner.tools.ai import ErrorKind
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.review import (
     backend_name,
+    clock,
     kept_resplit,
     kept_starts,
     kept_sync,
@@ -64,13 +65,6 @@ _FAILED_PHASE = {
     Failure.STALE: "write",
 }
 REFRESH_MS = 1000  # how often the elapsed times of a running job are drawn again
-
-
-def clock(seconds: float) -> str:
-    """ "1:58", "1:02:03"."""
-    whole = int(seconds)
-    hours, rest = divmod(whole, 3600)
-    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
 
 
 def check_text(problem: VerifyProblem) -> str:

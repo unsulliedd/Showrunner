@@ -18,6 +18,7 @@ from dataclasses import dataclass, field, fields, replace
 from itertools import accumulate, pairwise
 
 from showrunner.core.cue import Cue
+from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.tools.sync import Setting, SettingKind
 
 # How much nearer a cut lies to where the timing puts it than a cut at punctuation, as a share of the line's length,
@@ -27,7 +28,7 @@ _SPEAKER, _STRONG, _WEAK = 0.5, 0.45, 0.2
 # The pull towards punctuation each choice of its setting gives, as a factor on the three above.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 3
+REVISION = 4
 # The prefix of the timing's settings, which re-split with AI starts from and so uses too, and of the AI way's own.
 TIMING, AI = "timing", "ai"
 # The AI way's own setting: the reference cues the model sees at a time; empty is translation's window in Settings.
@@ -201,9 +202,13 @@ class Layout:
         return found
 
 
-def by_timing(lines: Sequence[Cue], reference: Sequence[Cue], tuning: Tuning = Tuning()) -> Layout:
-    """The words of `lines` given to the cues of `reference` they are said over."""
-    refs = tuple(sorted((cue for cue in reference if cue.end > cue.start), key=lambda cue: (cue.start, cue.end)))
+def by_timing(
+    lines: Sequence[Cue], reference: Sequence[Cue], tuning: Tuning = Tuning(), keep_sounds: bool = True
+) -> Layout:
+    """The words of `lines` given to the cues of `reference` they are said over. Unless `keep_sounds`, the reference's
+    sound descriptions take no words and a line that is only one keeps its own timing."""
+    spoken = reference if keep_sounds else without_sounds(reference)
+    refs = tuple(sorted((cue for cue in spoken if cue.end > cue.start), key=lambda cue: (cue.start, cue.end)))
     words: list[str] = []
     carry: list[str] = []
     units: list[Unit] = []
@@ -213,7 +218,7 @@ def by_timing(lines: Sequence[Cue], reference: Sequence[Cue], tuning: Tuning = T
         tokens = _tokens(line.text)
         if not tokens:
             continue  # a line of no words, only markup or nothing, has nothing to move
-        span = _span(line, refs, tuning.smallest_overlap)
+        span = None if not keep_sounds and sound_only(line.text) else _span(line, refs, tuning.smallest_overlap)
         if span is not None:
             span = _yield_edges(span, line, refs, lines[at - 1] if at else None, lines[at + 1 : at + 2])
         # A line said only over cues an earlier line was given past (lines out of order, or overlapping speakers) keeps

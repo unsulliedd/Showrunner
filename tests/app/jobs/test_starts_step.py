@@ -42,6 +42,7 @@ class Engines:
     def __init__(self) -> None:
         self.ran: Counter[StepKind] = Counter()
         self.against: list[Path | None] = []
+        self.heard: list[Path | None] = []  # the speech map each sync was given to check its result against
 
     def __call__(self, work: StepWork, cancel: threading.Event | None) -> None:
         self.ran[work.step.kind] += 1
@@ -50,6 +51,7 @@ class Engines:
         else:
             assert work.source is not None
             self.against.append(work.reference)
+            self.heard.append(work.speech)
             write_cues(work.output, read_cues(work.source))
 
 
@@ -92,6 +94,7 @@ def test_the_work_after_it_runs_against_the_moved_reference_and_a_second_run_reu
     assert subtitle_phases(plan) == ("reference", "starts", "sync")
     moved = stage.results.starts(plan)
     assert engines.against == [moved]
+    assert engines.heard == [stage.results.speech(plan)]
     assert [round(cue.start, 2) for cue in read_cues(moved)] == [1.3]
     assert stage.results.starts_report(plan) == StartsReport(1, pytest.approx(0.3))
     apply(stage, item, profile)
@@ -122,6 +125,7 @@ def test_without_ffmpeg_the_starts_stay_and_the_rest_goes_on(setup) -> None:
     assert plan.reference is not None
     assert (plan.reference.starts, plan.reference.no_starts) == (None, NoStarts.FFMPEG)
     assert (reads, engines.ran) == ([], Counter({StepKind.READ: 1, StepKind.SYNC: 1}))
+    assert engines.heard == [None]  # no speech map read, so nothing to check the sync against
 
 
 def test_a_stored_job_keeps_the_starts_step_and_why_they_stay(setup, tmp_path: Path) -> None:

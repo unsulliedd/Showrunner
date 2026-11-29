@@ -49,6 +49,7 @@ from showrunner.stages.subtitles.plan import AUDIO
 from showrunner.stages.subtitles.resplit import AI as AI_WAY
 from showrunner.stages.subtitles.resplit import accepts, resplit_settings
 from showrunner.stages.subtitles.starts import starts_settings
+from showrunner.stages.subtitles.sync import OFF_SPEECH_BEYOND, speech_settings
 from showrunner.stages.tracks import TrackMatch
 from showrunner.tools.cleanit import RuleBook, RuleSet
 from showrunner.tools.sync import ENGINES, IN_SYNC_BELOW, UNSURE_BELOW, Setting, SettingKind
@@ -289,6 +290,8 @@ class SubtitleSettings(QObject):
             return None
         if name in (IN_SYNC_BELOW, UNSURE_BELOW):
             return ("sync_settings", SettingKind.NUMBER) if name in found.defaults else None
+        if name == OFF_SPEECH_BEYOND:
+            return "sync_settings", SettingKind.NUMBER
         kind = next((s.kind for s in found.settings if s.key == name), None)
         return ("sync_settings", kind) if kind is not None else None
 
@@ -474,7 +477,8 @@ class SubtitleSettings(QObject):
                 choice["tip"] = tr("subtitles.sync.not_found", engine=choice["label"])
 
     def _sync_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
-        """The fields under the Sync row: the two thresholds, then the chosen engine's own settings."""
+        """The fields under the Sync row: the two thresholds and the speech check's, then the chosen engine's own
+        settings."""
         engine = ENGINES.get(options.sync.value)
         if engine is None:
             return []
@@ -482,7 +486,7 @@ class SubtitleSettings(QObject):
             Setting(name, SettingKind.NUMBER, engine.defaults[name])
             for name in (IN_SYNC_BELOW, UNSURE_BELOW)
             if name in engine.defaults
-        ]
+        ] + speech_settings()
         entries = [
             (f"{engine.name}.{s.key}", s, f"subtitles.sync.{s.key if s in common else f'{engine.name}.{s.key}'}")
             for s in (*common, *engine.settings)

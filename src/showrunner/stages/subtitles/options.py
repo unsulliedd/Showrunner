@@ -94,8 +94,9 @@ class SubtitlesOptions:
     # which is always kept. Read by translations only.
     names: dict[str, Wanted] = field(default_factory=dict)
     reference: Reference = field(default_factory=Reference)
-    # `starts` and `longest_move` -> the value as typed; empty is the measured default: the starts of a text reference's
-    # cues that open in silence move to their speech, by 1.5 s at most. Planned into the reference's starts step.
+    # `starts`, `longest_move` and `sounds` -> the value as typed; empty is the measured default: the starts of a text
+    # reference's cues that open in silence move to their speech, found within 2 s, and its sound descriptions are left
+    # out of what sync and re-split see. Planned into the reference's starts step, the sync and the re-split.
     reference_settings: dict[str, str] = field(default_factory=dict)
     # The group of audio tracks the speech is read from, as Tracks' chips match one; one that matches nothing set is
     # Automatic: per file, a lossy track with a centre channel in the reference's language among the kept ones.
@@ -152,9 +153,10 @@ class SubtitlesOptions:
         return tuple(sorted((k, v) for k, v in self.lines_settings.items() if k.startswith("timing.") and v))
 
 
-# The keys of `reference_settings`: `starts` empty moves the starts to the speech, `as-they-are` leaves them.
-STARTS, LONGEST_MOVE = "starts", "longest_move"
-AS_THEY_ARE = "as-they-are"
+# The keys of `reference_settings`: `starts` empty moves the starts to the speech, `as-they-are` leaves them; `sounds`
+# empty leaves the reference's sound descriptions out of what sync and re-split see, `keep` keeps them.
+STARTS, LONGEST_MOVE, SOUNDS = "starts", "longest_move", "sounds"
+AS_THEY_ARE, KEEP = "as-they-are", "keep"
 # The fields laid over what a place receives item by item rather than replaced whole.
 PER_ITEM_FIELDS = ("languages", "names", "cleanup", "sync_settings", "lines_settings", "reference_settings")
 # Characters Windows does not allow in a file name, the path separators among them.

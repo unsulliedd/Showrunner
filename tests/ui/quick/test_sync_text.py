@@ -42,6 +42,11 @@ def test_what_a_sync_found_is_told_in_words() -> None:
     assert sync_found(report(offset=0.5, scale=1.001, shift=1.8)) == "moved +0.50 s and stretched by 1.0010"
     assert sync_found(report(offset=0.1, shift=0.1, in_sync=True)) == "already in sync (0.10 s), kept as it is"
     assert sync_found(report(needs_review=True, score=0.05)) == "moved -2.40 s · needs review: score 0.05"
+    off = report(needs_review=True, off_speech=((720.0, 2.5), (840.0, -1.5)))
+    assert (
+        sync_found(off)
+        == "moved -2.40 s · needs review: off the speech at 12:00-14:00 by +2.5 s, 14:00-16:00 by -1.5 s"
+    )
 
 
 def test_a_sync_against_the_audio_without_its_program_lacks_the_audio_and_another_engine_lacks_itself() -> None:

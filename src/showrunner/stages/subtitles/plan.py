@@ -22,7 +22,9 @@ from showrunner.core.track import ObjectAudio, Track, TrackKind, flags_with_name
 from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
+    KEEP,
     LONGEST_MOVE,
+    SOUNDS,
     STARTS,
     Approval,
     Lines,
@@ -263,8 +265,10 @@ def plan_subtitles(
     if isinstance(track_plan, PlanRefused):
         return SubtitlePlan(video)
     chosen = options.rule_sets()
+    # Keeping the reference's sound descriptions changes what each step that works against it sees.
+    sounds = ((SOUNDS, KEEP),) if options.reference_settings.get(SOUNDS) == KEEP else ()
     sync = (
-        (Step(StepKind.SYNC, engine=options.sync, settings=options.engine_settings()),)
+        (Step(StepKind.SYNC, engine=options.sync, settings=tuple(sorted((*options.engine_settings(), *sounds)))),)
         if options.sync is not SyncEngine.AS_IT_IS
         else ()
     )
@@ -275,11 +279,11 @@ def plan_subtitles(
     timing = options.timing_settings()
     if sync and options.lines is Lines.WITH_AI:
         window = options.lines_settings.get("ai.window") or windowing[1][1]
-        settings = tuple(sorted((*timing, ("window", window))))
+        settings = tuple(sorted((*timing, *sounds, ("window", window))))
         resplit = (Step(StepKind.RESPLIT, settings=settings, model=model, way=Lines.WITH_AI),)
     elif sync and options.lines is Lines.BY_TIMING:
         # No model, so a model chosen elsewhere does not run it again.
-        resplit = (Step(StepKind.RESPLIT, settings=timing, way=Lines.BY_TIMING),)
+        resplit = (Step(StepKind.RESPLIT, settings=tuple(sorted((*timing, *sounds))), way=Lines.BY_TIMING),)
     every = options.approval is Approval.EVERY
     beside = options.output is not Output.VIDEO
 
@@ -452,7 +456,8 @@ def _with_starts(
     channels = chosen.audio.channels if chosen.audio is not None and chosen.audio.channels else 0
     own = (AUDIO, str(audio.index(chosen))), (CHANNELS, str(channels))
     longest = ((LONGEST_MOVE, value),) if (value := settings.get(LONGEST_MOVE)) else ()
-    return replace(reference, starts=Step(StepKind.STARTS, settings=(*own, *longest)))
+    sounds = ((SOUNDS, KEEP),) if settings.get(SOUNDS) == KEEP else ()
+    return replace(reference, starts=Step(StepKind.STARTS, settings=(*own, *longest, *sounds)))
 
 
 def speech_track(

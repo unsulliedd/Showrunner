@@ -1,5 +1,7 @@
 """The reference's starts lined up with the speech: a cue that comes up in silence, as a disc's chained cues do after a
-pause, waits for its speech. Its end stays, so the reference keeps its lines and reading time.
+pause, waits for its speech. Its end stays, so the reference keeps its lines and reading time, but for a cue whose
+voice begins too near its end to keep it on screen: a disc's cues can come up early as a block, end and all, and such
+a cue moves whole.
 
 The speech comes from one audio track, read once per video into a speech map: one mark per 10 ms frame, speech or not,
 by the frame's energy over the track's own noise floor. Measured against WebRTC's voice detector on three episodes, the
@@ -20,8 +22,9 @@ from operator import mul
 from pathlib import Path
 
 from showrunner.core.cue import Cue, read_cues, write_cues
-from showrunner.stages.subtitles.options import AS_THEY_ARE, LONGEST_MOVE, STARTS
+from showrunner.stages.subtitles.options import AS_THEY_ARE, KEEP, LONGEST_MOVE, SOUNDS, STARTS
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
+from showrunner.stages.subtitles.sounds import sound_only
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.tools.ffmpeg.audio import SAMPLE_RATE, read_audio
 from showrunner.tools.sync import Setting, SettingKind
@@ -29,7 +32,7 @@ from showrunner.tools.sync import Setting, SettingKind
 # Raised when the speech map is made another way, so maps kept from before are made again.
 REVISION = 1
 # Raised when the move is made another way, so references moved before are moved again; the maps stay.
-MOVE_REVISION = 2
+MOVE_REVISION = 3
 FRAME = 0.01  # seconds a mark of the speech map stands for
 _SAMPLES = round(SAMPLE_RATE * FRAME)
 # Measured on real files: a frame is speech 15 dB over the floor, the level 10 % of the sounding frames stay under; a
@@ -45,7 +48,9 @@ _BEFORE, _AFTER = 0.25, 0.1
 _TAIL, _PAUSE, _OWN = 0.2, 0.25, 0.1
 LEAD = 0.1  # a subtitle reads best when it comes up just before the voice
 SHORTEST = 0.7  # the least a moved cue stays on screen
-LONGEST = 1.5
+# Measured on real files: a voice 1.5 to 2 s into a cue that opens in silence is still its own.
+LONGEST = 2.0
+GAP = 0.12  # what a cue moved whole leaves before the next, as a disc's chained cues do
 _REPORT = ".starts.json"
 
 
@@ -54,6 +59,7 @@ def starts_settings() -> list[tuple[str, Setting]]:
     return [
         (STARTS, Setting(STARTS, SettingKind.CHOICE, "", (AS_THEY_ARE,))),
         (LONGEST_MOVE, Setting(LONGEST_MOVE, SettingKind.NUMBER, str(LONGEST))),
+        (SOUNDS, Setting(SOUNDS, SettingKind.CHOICE, "", (KEEP,))),
     ]
 
 
@@ -118,10 +124,18 @@ def _after_tail(speech: bytes, start: float, longest: float) -> float | None:
     return voice * FRAME if voice >= 0 and voice - ends >= round(_PAUSE / FRAME) else None
 
 
-def move_starts(cues: Sequence[Cue], speech: bytes, longest: float = LONGEST) -> list[Cue]:
+def move_starts(cues: Sequence[Cue], speech: bytes, longest: float = LONGEST, keep_sounds: bool = False) -> list[Cue]:
     """The cues with the starts of the ones that open in silence, or on the last sound of the line before they are
-    chained to, moved to their own first speech within `longest`, less the lead. A cue keeps `SHORTEST` on screen, so
-    a short one moves only as far as that allows, and its end stays."""
+    chained to, moved to their own first speech within `longest`, less the lead. A cue keeps `SHORTEST` on screen: one
+    whose voice begins later than that allows moves whole, its end too, as far as the next cue leaves room, and
+    otherwise only as far as `SHORTEST` allows. Unless `keep_sounds`, the next cue is the next that holds words, and a
+    sound description a cue moved whole runs into starts after it, or is left out where nothing of it is left."""
+    moved = _moves(cues, speech, longest, keep_sounds)
+    return moved if keep_sounds else _after_moved(cues, moved)
+
+
+def _moves(cues: Sequence[Cue], speech: bytes, longest: float, keep_sounds: bool) -> list[Cue]:
+    """`move_starts` but for the sound descriptions in the way: one cue for each cue, each moved or as it was."""
     moved = []
     for index, cue in enumerate(cues):
         start = cue.start
@@ -131,10 +145,38 @@ def move_starts(cues: Sequence[Cue], speech: bytes, longest: float = LONGEST) ->
             heard = _after_tail(speech, cue.start, longest)
         else:
             heard = None
-        if heard is not None:
-            start = max(cue.start, min(heard - LEAD, cue.end - SHORTEST))
+        if heard is not None and (wanted := heard - LEAD) > cue.start:
+            if wanted <= cue.end - SHORTEST:
+                start = wanted
+            else:
+                room = _next_start(cues, index, keep_sounds) - GAP - cue.end
+                shift = min(wanted - cue.start, room)
+                if shift > max(0.0, cue.end - SHORTEST - cue.start):
+                    moved.append(replace(cue, start=cue.start + shift, end=cue.end + shift))
+                    continue
+                start = max(cue.start, cue.end - SHORTEST)
         moved.append(replace(cue, start=start) if start > cue.start else cue)
     return moved
+
+
+def _next_start(cues: Sequence[Cue], index: int, keep_sounds: bool) -> float:
+    later = (cue for cue in cues[index + 1 :] if keep_sounds or not sound_only(cue.text))
+    return next((cue.start for cue in later), math.inf)
+
+
+def _after_moved(cues: Sequence[Cue], placed: Sequence[Cue]) -> list[Cue]:
+    """`placed` with the sound descriptions that a cue moved whole runs into started after it; one with no time left
+    is dropped. A sound description that overlapped a line before anything moved stays as it was."""
+    found: list[Cue] = []
+    end = -math.inf  # the end of the last cue moved whole
+    for before, cue in zip(cues, placed, strict=True):
+        if cue.end != before.end:
+            end = cue.end
+        if not sound_only(cue.text) or cue.start >= end:
+            found.append(cue)
+        elif cue.end > end:
+            found.append(replace(cue, start=end))
+    return found
 
 
 def starts_runner(ffmpeg: Path) -> Runner:
@@ -155,9 +197,10 @@ def starts_runner(ffmpeg: Path) -> Runner:
                 found = speech_map(pcm.read_bytes())
             work.reference.write_bytes(found)
         cues = read_cues(work.source, work.language)
-        moved = move_starts(cues, work.reference.read_bytes(), _longest(settings.get(LONGEST_MOVE, "")))
-        write_cues(work.output, moved, language=work.language)
-        shifts = [after.start - before.start for before, after in zip(cues, moved, strict=True) if after is not before]
+        keep_sounds = settings.get(SOUNDS) == KEEP
+        placed = _moves(cues, work.reference.read_bytes(), _longest(settings.get(LONGEST_MOVE, "")), keep_sounds)
+        write_cues(work.output, placed if keep_sounds else _after_moved(cues, placed), language=work.language)
+        shifts = [after.start - before.start for before, after in zip(cues, placed, strict=True) if after is not before]
         report = StartsReport(len(shifts), statistics.median(shifts) if shifts else 0.0)
         _report_path(work.output).write_text(json.dumps(asdict(report)), encoding="utf-8")
 

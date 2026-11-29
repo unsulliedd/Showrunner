@@ -486,6 +486,8 @@ class SubtitlesStage:
             return ""
 
         reference: Path | None = None
+        # The speech map, where the starts step read one: the results of a sync are checked against it.
+        heard: Path | None = None
         language = work.reference.track.language if work.reference and work.reference.track else None
         if work.reference is not None and (step := work.reference.step) is not None:
             reference = store.reference(work, self._ocr_rules(language) if step.kind is StepKind.OCR else "")
@@ -521,7 +523,7 @@ class SubtitlesStage:
                 return StepResult(False, failed)
             if not mapped and speech.is_file():
                 store.keep(speech, [work.video])
-            reference = moved
+            reference, heard = moved, speech
         settled: set[int] = set()
         for number, finished in enumerate(work.finished):
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the
@@ -534,7 +536,15 @@ class SubtitlesStage:
                 output = store.output(work, finished, index)
                 inputs = [work.video, *([source] if source else []), *([reference] if reference else [])]
                 given = StepWork(
-                    step, work.video, source, reference, finished.language, finished.track, output, language
+                    step,
+                    work.video,
+                    source,
+                    reference,
+                    finished.language,
+                    finished.track,
+                    output,
+                    language,
+                    speech=heard if step.kind is StepKind.SYNC else None,
                 )
                 if failed := run(given, inputs, step.kind.value):
                     return StepResult(False, failed)

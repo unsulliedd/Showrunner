@@ -301,6 +301,7 @@ def test_the_sync_row_shows_the_engines_settings_by_place(
     assert list(shown) == [
         "ffsubsync.in_sync_below",
         "ffsubsync.unsure_below",
+        "ffsubsync.off_speech_beyond",
         "ffsubsync.max_offset",
         "ffsubsync.framerate",
         "ffsubsync.vad",
@@ -339,6 +340,7 @@ def test_the_sync_row_shows_the_engines_settings_by_place(
     controller.set_subtitle_choice("sync", "alass")
     assert list(fields(controller)) == [
         "alass.in_sync_below",
+        "alass.off_speech_beyond",
         "alass.splits",
         "alass.split_penalty",
     ]
@@ -346,6 +348,7 @@ def test_the_sync_row_shows_the_engines_settings_by_place(
     controller.set_subtitle_choice("sync", "lapse")
     assert [f["label"] for f in row(controller, "sync")["settings"]][1:] == [
         "Unsure below (score)",
+        "Off the speech beyond (seconds)",
         "What to fix",
         "Sure from (sigma)",
     ]

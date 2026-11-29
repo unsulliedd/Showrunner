@@ -1,8 +1,9 @@
-"""The sync step: any engine's outcome judged by the same two thresholds, a subtitle in sync kept as it is, and what the
-step found kept beside its result."""
+"""The sync step: any engine's outcome judged by the same two thresholds and the speech, a subtitle in sync kept as it
+is, the reference given without its sound descriptions, and what the step found kept beside its result."""
 
 from __future__ import annotations
 
+import itertools
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -13,7 +14,7 @@ import pytest
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles import Step, StepKind, SyncEngine
-from showrunner.stages.subtitles.sync import judge, read_report, sync_runner, thresholds
+from showrunner.stages.subtitles.sync import STRETCH, judge, off_speech, read_report, sync_runner, thresholds
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, Setting, SyncError, SyncOutcome, SyncRequest
 
@@ -28,9 +29,12 @@ class Engine:
     def __init__(self, outcome: SyncOutcome, audio: bool = True) -> None:
         self.outcome, self.audio = outcome, audio
         self.requests: list[SyncRequest] = []
+        self.references: list[list[Cue]] = []  # the reference each request was given, read while it lies there
 
     def sync(self, request: SyncRequest) -> SyncOutcome:
         self.requests.append(request)
+        if request.reference is not None:
+            self.references.append(read_cues(request.reference))
         cues = read_cues(request.subtitle)
         write_cues(request.output, [replace(c, start=c.start + self.outcome.offset) for c in cues])
         if request.progress is not None:
@@ -104,6 +108,7 @@ def test_the_places_thresholds_replace_the_engines_defaults(tmp_path: Path) -> N
 
 def test_the_step_gives_the_engine_what_it_needs(tmp_path: Path) -> None:
     reference = tmp_path / "reference.srt"
+    write_cues(reference, [Cue(10.0, 12.0, "Hello.")])
     given = work(tmp_path, reference, (("max_offset", "20"),))
     engine = Engine(outcome())
     seen: list[float] = []
@@ -139,3 +144,89 @@ def test_an_engine_with_no_score_has_no_score_threshold(tmp_path: Path, monkeypa
     # A value kept on a place from before is not used.
     assert thresholds(adapter, {UNSURE_BELOW: "0.9"}) == (0.3, 0.0)
     assert not judge(adapter, outcome(score=0.5), {UNSURE_BELOW: "0.9"}).needs_review
+
+
+REFERENCE = [Cue(1.0, 2.0, "I hate them."), Cue(2.1, 3.0, "[laughter]"), Cue(3.1, 4.0, "♪")]
+
+
+def test_the_engine_gets_the_reference_without_its_sound_descriptions(tmp_path: Path) -> None:
+    reference = tmp_path / "reference.srt"
+    write_cues(reference, REFERENCE)
+    engine = Engine(outcome())
+    run(engine, work(tmp_path, reference))
+    assert [cue.text for cue in engine.references[0]] == ["I hate them."]
+    assert engine.requests[0].reference != reference
+    assert read_cues(reference) == REFERENCE
+
+
+def test_kept_sound_descriptions_reach_the_engine_and_not_its_settings(tmp_path: Path) -> None:
+    reference = tmp_path / "reference.srt"
+    write_cues(reference, REFERENCE)
+    engine = Engine(outcome())
+    run(engine, work(tmp_path, reference, (("off_speech_beyond", "2"), ("sounds", "keep"))))
+    (request,) = engine.requests
+    assert request.reference == reference
+    assert dict(request.settings) == {}
+
+
+def speech_map(*spans: tuple[float, float], length: float) -> bytes:
+    marks = bytearray(round(length * 100))
+    for start, end in spans:
+        marks[round(start * 100) : round(end * 100)] = b"" * (round(end * 100) - round(start * 100))
+    return bytes(marks)
+
+
+def lines(length: float) -> list[Cue]:
+    """Lines said where they are shown, at uneven gaps as speech comes, so no shift but the right one fits them."""
+    found, at = [], 1.0
+    for gap, said in itertools.cycle(((1.3, 2.1), (3.7, 1.2), (0.6, 2.9), (2.2, 1.6), (4.9, 2.4))):
+        if at + said > length - 5:
+            return found
+        found.append(Cue(at, at + said, "line"))
+        at += said + gap
+    return found
+
+
+# Four stretches of lines, each said where it is shown.
+LINES = lines(480.0)
+SPEECH = speech_map(*((cue.start, cue.end) for cue in LINES), length=480.0)
+
+
+def moved(cues: list[Cue], by: float, after: float = 0.0) -> list[Cue]:
+    return [replace(c, start=c.start + by, end=c.end + by) if c.start >= after else c for c in cues]
+
+
+def test_stretches_that_lie_off_the_speech_are_found_with_the_shift_back() -> None:
+    assert off_speech(LINES, SPEECH) == []
+    # The second half 2 s late: its two stretches read 2 s back.
+    assert off_speech(moved(LINES, 2.0, after=STRETCH * 2), SPEECH) == [(240.0, -2.0), (360.0, -2.0)]
+    # Under the threshold, or with too little subtitle in a stretch to tell, nothing is said.
+    assert off_speech(moved(LINES, 0.8), SPEECH) == []
+    assert off_speech(moved(LINES, 2.0), SPEECH, beyond=2.5) == []
+    assert off_speech([Cue(10.0, 12.0, "one")], SPEECH) == []
+
+
+def test_a_result_off_the_speech_in_two_stretches_needs_review(tmp_path: Path) -> None:
+    adapter = Engine(outcome())
+    assert not judge(adapter, outcome(), {}, [(0.0, 2.0)]).needs_review
+    report = judge(adapter, outcome(), {}, [(0.0, 2.0), (120.0, 1.5)])
+    assert (report.needs_review, report.off_speech) == (True, ((0.0, 2.0), (120.0, 1.5)))
+
+
+def test_the_step_checks_its_result_on_the_speech_map(tmp_path: Path) -> None:
+    given = work(tmp_path)
+    assert given.source is not None
+    # The engine finds it in sync, so it is kept as it is, 2 s late: that is checked too.
+    write_cues(given.source, moved(LINES, 2.0))
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(SPEECH)
+    run(Engine(outcome(0.0)), replace(given, speech=speech))
+    report = read_report(given.output)
+    assert report is not None
+    assert report.needs_review
+    assert [shift for _, shift in report.off_speech] == [-2.0] * 4
+    # Without a map, nothing is checked.
+    run(Engine(outcome(0.0)), given)
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.needs_review, report.off_speech) == (False, ())

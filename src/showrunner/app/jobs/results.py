@@ -28,6 +28,7 @@ from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.starts import MOVE_REVISION, StartsReport
 from showrunner.stages.subtitles.starts import REVISION as SPEECH_REVISION
 from showrunner.stages.subtitles.starts import read_report as read_starts
+from showrunner.stages.subtitles.sync import REVISION as SYNC_REVISION
 from showrunner.stages.subtitles.sync import SyncReport, read_report
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import read_report as read_translation
@@ -55,9 +56,11 @@ class ResultStore:
         # As do its starts; a plan that keeps them as they are keeps the results made before starts could move.
         if plan.reference is not None and plan.reference.starts is not None:
             key += (repr(plan.reference.starts),)
-        # Only a re-split's own result takes its revision, so the steps before it stay reused.
+        # Only a re-split's or a sync's own result takes its revision, so the steps before it stay reused.
         if steps[-1].kind is StepKind.RESPLIT:
             key += (RESPLIT_REVISION,)
+        elif steps[-1].kind is StepKind.SYNC:
+            key += (SYNC_REVISION,)
         return self.root / _digest(made_of) / f"{_digest(key)}.{finished.format}"
 
     def final(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path:
