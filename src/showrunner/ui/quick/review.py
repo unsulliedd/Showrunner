@@ -30,7 +30,15 @@ from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, fla
 from showrunner.stages.metadata import MetadataPlan
 from showrunner.stages.metadata.plan import FLAG_FIELDS
 from showrunner.stages.mux.options import MuxOptions
-from showrunner.stages.subtitles import FinishedSubtitle, Lines, ReferenceTrack, Step, StepKind, SubtitlePlan
+from showrunner.stages.subtitles import (
+    FinishedSubtitle,
+    Lines,
+    ReferenceTrack,
+    Source,
+    Step,
+    StepKind,
+    SubtitlePlan,
+)
 from showrunner.stages.subtitles.beside import reads_as_original
 from showrunner.stages.subtitles.plan import PGS
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
@@ -701,7 +709,11 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
     rows = []
     for number, finished in enumerate(work.finished if work is not None else ()):
         language = finished.language.name if finished.language is not None else tr("tracks.no_language")
-        if finished.target is None and finished.existing:
+        if finished.source is Source.REFERENCE and finished.target is None:
+            sentence = tr("review.subtitle.kept_into_video", language=language)
+        elif finished.source is Source.REFERENCE and finished.target is not None:
+            sentence = tr("review.subtitle.kept_beside", language=language, file=finished.target.name)
+        elif finished.target is None and finished.existing:
             sentence = tr("review.subtitle.into_video_next", language=language, name=finished.name)
         elif finished.target is None:
             sentence = tr("review.subtitle.into_video", language=language)

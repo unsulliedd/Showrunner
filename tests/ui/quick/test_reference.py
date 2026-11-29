@@ -207,19 +207,26 @@ def test_the_reference_row_sets_how_its_starts_move_by_place(
 ) -> None:
     open_season(controller, library, qtbot)
     shown = {f["key"]: f for f in reference_row(controller)["settings"]}
-    assert list(shown) == ["starts", "longest_move", "sounds", "audio"]
+    assert list(shown) == ["starts", "longest_move", "sounds", "text", "audio"]
     # Nothing set: the measured default as the placeholder, the choice on its empty value.
     assert (shown["longest_move"]["value"], shown["longest_move"]["placeholder"]) == ("", "2.0")
     assert [c["label"] for c in shown["starts"]["choices"]] == ["At the speech", "As the reference has them"]
     assert [c["label"] for c in shown["sounds"]["choices"]] == ["Leave out", "Keep"]
+    assert [c["label"] for c in shown["text"]["choices"]] == ["As it is", "Keep"]
     controller.set_setting("longest_move", "soon")  # no number: not taken
     controller.set_setting("longest_move", "2,5")  # a decimal comma is a point
     controller.set_setting("starts", "as-they-are")
     controller.set_setting("sounds", "keep")
+    controller.set_setting("text", "keep")
     shown = {f["key"]: f for f in reference_row(controller)["settings"]}
     assert (shown["longest_move"]["value"], shown["starts"]["current"]) == ("2.5", "as-they-are")
     options = controller.workspace.batches.profile(controller.workspace.key).for_stage("subtitles")
-    assert options.reference_settings == {"longest_move": "2.5", "starts": "as-they-are", "sounds": "keep"}
+    assert options.reference_settings == {
+        "longest_move": "2.5",
+        "starts": "as-they-are",
+        "sounds": "keep",
+        "text": "keep",
+    }
     # The audio has no cues to move.
     controller.pick_reference("audio")
     assert reference_row(controller)["settings"] == []

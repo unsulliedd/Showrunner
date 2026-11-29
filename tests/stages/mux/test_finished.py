@@ -107,3 +107,26 @@ def test_a_translation_made_always_goes_in_named_next_to_the_existing_track_with
     )
     assert not added.flags.default
     assert module._merge_spec(plan, Path("out.mkv")).tracks[-1].name == "AI translation"
+
+
+def test_a_kept_reference_goes_in_before_a_translation_flagged_as_its_picture_track(b: SimpleNamespace) -> None:
+    from showrunner.core.track import SubtitleProperties, Track, TrackFlags
+
+    picture = Track(
+        2,
+        TrackKind.SUBTITLE,
+        "S_HDMV/PGS",
+        Language("eng"),
+        "English SDH",
+        TrackFlags(default=True, forced=True),
+        subtitle=SubtitleProperties(text_based=False),
+    )
+    video = b.item(b.video(0), b.audio(1), picture)
+    subtitles = SubtitlesOptions(languages={"de": Wanted.WANTED}, reference_settings={"text": "keep"})
+    plan = planned(video, subtitles, TracksOptions())
+    assert plan is not None
+    kept, german = plan.tracks[-2:]
+    assert (kept.language, kept.content, kept.name) == (Language("eng"), RESULTS / "reference.srt", "")
+    assert kept.flags == TrackFlags(hearing_impaired=True)
+    assert german.content == RESULTS / "translation.srt"
+    assert kept.planned.track.id != german.planned.track.id

@@ -94,9 +94,10 @@ class SubtitlesOptions:
     # which is always kept. Read by translations only.
     names: dict[str, Wanted] = field(default_factory=dict)
     reference: Reference = field(default_factory=Reference)
-    # `starts`, `longest_move` and `sounds` -> the value as typed; empty is the measured default: the starts of a text
-    # reference's cues that open in silence move to their speech, found within 2 s, and its sound descriptions are left
-    # out of what sync and re-split see. Planned into the reference's starts step, the sync and the re-split.
+    # `starts`, `longest_move`, `sounds` and `text` -> the value as typed; empty is the measured default: the starts of
+    # a text reference's cues that open in silence move to their speech, found within 2 s, its sound descriptions are
+    # left out of what sync and re-split see, and a picture reference's text is not kept. Planned into the reference's
+    # starts step, the sync, the re-split and the kept reference.
     reference_settings: dict[str, str] = field(default_factory=dict)
     # The group of audio tracks the speech is read from, as Tracks' chips match one; one that matches nothing set is
     # Automatic: per file, a lossy track with a centre channel in the reference's language among the kept ones.
@@ -154,8 +155,9 @@ class SubtitlesOptions:
 
 
 # The keys of `reference_settings`: `starts` empty moves the starts to the speech, `as-they-are` leaves them; `sounds`
-# empty leaves the reference's sound descriptions out of what sync and re-split see, `keep` keeps them.
-STARTS, LONGEST_MOVE, SOUNDS = "starts", "longest_move", "sounds"
+# empty leaves the reference's sound descriptions out of what sync and re-split see, `keep` keeps them; `text` empty
+# keeps no copy of a picture reference's text, `keep` keeps it as a subtitle of its own.
+STARTS, LONGEST_MOVE, SOUNDS, TEXT = "starts", "longest_move", "sounds", "text"
 AS_THEY_ARE, KEEP = "as-they-are", "keep"
 # The fields laid over what a place receives item by item rather than replaced whole.
 PER_ITEM_FIELDS = ("languages", "names", "cleanup", "sync_settings", "lines_settings", "reference_settings")

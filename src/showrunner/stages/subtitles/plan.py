@@ -2,10 +2,11 @@
 the work and its inputs, and nothing is read, run or written until Apply.
 
 A finished subtitle is one subtitle, in one language, that goes into the new file or beside the video, as the place's
-Output asks. It is made in three cases only: a paired file gets the cleanup, sync and re-split the place asks for (into
+Output asks. It is made in four cases only: a paired file gets the cleanup, sync and re-split the place asks for (into
 the video only where the track plan adds it, beside the video whether it does or not); a wanted language is translated
 from the reference where no subtitle of the file has it, or wherever the place asks for a translation always; an
-embedded text track in a wanted language is cleaned.
+embedded text track in a wanted language is cleaned; a picture reference's text is kept where the place asks for it and
+no text subtitle of the file is in its language.
 """
 
 from __future__ import annotations
@@ -18,7 +19,7 @@ from pathlib import Path
 from showrunner.core.cue import FORMATS
 from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
-from showrunner.core.track import ObjectAudio, Track, TrackKind, flags_with_name
+from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, flags_with_name
 from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
@@ -26,6 +27,7 @@ from showrunner.stages.subtitles.options import (
     LONGEST_MOVE,
     SOUNDS,
     STARTS,
+    TEXT,
     Approval,
     Lines,
     Output,
@@ -66,6 +68,8 @@ class StepKind(StrEnum):
     # The reference's cues that open in silence moved to their speech; a step of the reference only, after its read and
     # its sync to the audio.
     STARTS = "starts"
+    # The reference as worked against, taken as a subtitle of its own: the first step of a kept reference.
+    KEEP = "keep"
     # The sound read as speech, which a sync against the audio needs. Not a step of `FinishedSubtitle.steps`: only a
     # kind of work a plan can miss (`missing`), where the program that reads the sound is not there.
     AUDIO = "audio"
@@ -85,6 +89,8 @@ class Source(StrEnum):
     PAIRED = "paired"  # a subtitle file beside the video that the track plan adds
     EMBEDDED = "embedded"  # a text track of the video, replaced in the new file by its cleaned text
     TRANSLATION = "translation"  # made from the reference, for a wanted language the file lacks or for every one
+    # A picture reference's text, read by OCR and moved to the speech; `track` is the picture track.
+    REFERENCE = "reference"
 
 
 class Cannot(StrEnum):
@@ -173,7 +179,7 @@ class FinishedSubtitle:
     steps: tuple[Step, ...]
     format: str  # the extension of the result, without the dot: srt, ass, ssa or vtt
     paired: SubtitleFile | None = None  # PAIRED
-    track: Track | None = None  # EMBEDDED
+    track: Track | None = None  # EMBEDDED, REFERENCE
     # The file's mux waits until the user approves it.
     waits: bool = False
     cannot: tuple[Cannot, ...] = ()
@@ -193,7 +199,8 @@ class FinishedSubtitle:
 
     @property
     def uses_reference(self) -> bool:
-        return any(step.kind in (StepKind.TRANSLATE, StepKind.SYNC, StepKind.RESPLIT) for step in self.steps)
+        kinds = (StepKind.KEEP, StepKind.TRANSLATE, StepKind.SYNC, StepKind.RESPLIT)
+        return any(step.kind in kinds for step in self.steps)
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,7 +333,15 @@ def plan_subtitles(
     # A translation takes the reference's timing, so it is not synced either.
     always = options.translate is Translate.ALWAYS
     translated = [tag for tag in options.wanted() if always or not _present(item, tag)]
-    reference = choose_reference(item, options, prefer, tracks.flags_from_names) if translated or sync else None
+    keep = options.reference_settings.get(TEXT) == KEEP
+    chosen_reference = translated or sync or keep
+    reference = choose_reference(item, options, prefer, tracks.flags_from_names) if chosen_reference else None
+    if (
+        keep
+        and reference is not None
+        and (kept_reference := _kept(item, reference, chosen, rule_sets, every, tracks.flags_from_names))
+    ):
+        found.append(kept_reference)
     earlier: list[FinishedSubtitle] = []
     for tag in translated:
         # The reference's own language is never translated from itself.
@@ -373,7 +388,7 @@ def plan_subtitles(
     for finished in found:
         reasons = _reasons(finished, reference)
         if beside:
-            finished = replace(finished, target=_target(finished, video, options))
+            finished = replace(finished, target=_target(finished, video, options, tracks.flags_from_names))
             key = str(finished.target).casefold()
             # Named with the new-file text after its own paired file, or with the AI text after the video, so it is the
             # result of an earlier run.
@@ -419,6 +434,42 @@ def _covering(
 def _clean(chosen: tuple[str, ...], rule_sets: Mapping[str, RuleSet], language: Language | None) -> tuple[Step, ...]:
     names, rules = _covering(chosen, rule_sets, language)
     return (Step(StepKind.CLEAN, names, rules),) if names else ()
+
+
+def _kept(
+    item: MediaItem,
+    reference: ReferenceTrack,
+    chosen: tuple[str, ...],
+    rule_sets: Mapping[str, RuleSet],
+    waits: bool,
+    flags_from_names: bool = True,
+) -> FinishedSubtitle | None:
+    """The picture reference's text as a subtitle of its own, cleaned like any; None for a text reference, which is text
+    already, and where the file holds a text subtitle like the one it would make (its language, not forced, hearing
+    impaired alike), which is what a second run would otherwise add again."""
+    track = reference.track
+    if track is None or reference.paired is not None or track.codec != PGS:
+        return None
+    wanted = kept_flags(track, flags_from_names).hearing_impaired
+
+    def like(text: Track) -> bool:
+        flags = flags_with_name(text) if flags_from_names else text.flags
+        language = text.language.alpha3 if text.language is not None else None
+        same = language == (track.language.alpha3 if track.language is not None else None)
+        return _text(text) and same and not flags.forced and flags.hearing_impaired == wanted
+
+    files = (stand_in(subtitle, index) for index, subtitle in enumerate(item.subtitles))
+    if any(like(t) for t in (*item.file.subtitle_tracks, *files)):
+        return None
+    steps = (Step(StepKind.KEEP), *_clean(chosen, rule_sets, track.language))
+    return FinishedSubtitle(Source.REFERENCE, track.language, steps, "srt", track=track, waits=waits)
+
+
+def kept_flags(track: Track, flags_from_names: bool = True) -> TrackFlags:
+    """The flags of a kept reference: default and forced off, hearing impaired as the picture track has it, from its
+    name too where the place reads flags from names."""
+    flags = flags_with_name(track) if flags_from_names else track.flags
+    return TrackFlags(hearing_impaired=flags.hearing_impaired)
 
 
 def _not_against_itself(finished: FinishedSubtitle, reference: ReferenceTrack) -> FinishedSubtitle | None:
@@ -502,11 +553,13 @@ def _same_language(one: Language | None, other: Language | None) -> bool:
     return one is not None and other is not None and one.alpha3 == other.alpha3
 
 
-def _target(finished: FinishedSubtitle, video: Path, options: SubtitlesOptions) -> Path:
+def _target(finished: FinishedSubtitle, video: Path, options: SubtitlesOptions, flags_from_names: bool = True) -> Path:
     """Where a finished subtitle is written beside the video: in place of its paired file, beside it named with the
     new-file text, or, for one with no file of its own, named by its language."""
     if finished.paired is None:
         flags = finished.track.flags if finished.track is not None else None
+        if finished.source is Source.REFERENCE and finished.track is not None:
+            flags = kept_flags(finished.track, flags_from_names)
         forced, sdh = (flags.forced, flags.hearing_impaired) if flags is not None else (False, False)
         always = finished.source is Source.TRANSLATION and options.translate is Translate.ALWAYS
         stem = video.stem + options.ai_file_text if always else video.stem

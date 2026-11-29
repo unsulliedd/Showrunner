@@ -22,7 +22,7 @@ from operator import mul
 from pathlib import Path
 
 from showrunner.core.cue import Cue, read_cues, write_cues
-from showrunner.stages.subtitles.options import AS_THEY_ARE, KEEP, LONGEST_MOVE, SOUNDS, STARTS
+from showrunner.stages.subtitles.options import AS_THEY_ARE, KEEP, LONGEST_MOVE, SOUNDS, STARTS, TEXT
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
 from showrunner.stages.subtitles.sounds import sound_only
 from showrunner.stages.subtitles.work import Runner, StepWork
@@ -60,6 +60,7 @@ def starts_settings() -> list[tuple[str, Setting]]:
         (STARTS, Setting(STARTS, SettingKind.CHOICE, "", (AS_THEY_ARE,))),
         (LONGEST_MOVE, Setting(LONGEST_MOVE, SettingKind.NUMBER, str(LONGEST))),
         (SOUNDS, Setting(SOUNDS, SettingKind.CHOICE, "", (KEEP,))),
+        (TEXT, Setting(TEXT, SettingKind.CHOICE, "", (KEEP,))),
     ]
 
 

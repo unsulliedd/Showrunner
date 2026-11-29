@@ -69,6 +69,14 @@ def ocr_runner(mkvextract: Path, tesseract: Path, book: Callable[[], RuleBook]) 
     return run
 
 
+def keep_runner(work: StepWork, cancel: threading.Event | None) -> None:
+    """The runner of the keep step: the reference as worked against (`source`) written again as the result. A copy is
+    a matter of milliseconds, so it is not interrupted by a cancel."""
+    if work.source is None:
+        raise ValueError("keeping the reference needs the reference")
+    write_cues(work.output, read_cues(work.source, work.language), like=work.source, language=work.language)
+
+
 def track_cues(
     mkvextract: Path, video: Path, track: Track, language: Language | None, cancel: threading.Event | None = None
 ) -> list[Cue]:

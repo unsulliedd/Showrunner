@@ -23,7 +23,7 @@ from showrunner.core.language import Language
 from showrunner.core.media import MediaItem
 from showrunner.stages.metadata import MetadataPlan, MetadataRefused, apply_metadata, plan_metadata
 from showrunner.stages.mux import Failure, MuxPlan, MuxRefused, MuxResult, apply_mux, plan_mux, resume_mux
-from showrunner.stages.subtitles import AiModels, Step, StepKind, SubtitlePlan, SyncEngine, plan_subtitles
+from showrunner.stages.subtitles import AiModels, Source, Step, StepKind, SubtitlePlan, SyncEngine, plan_subtitles
 from showrunner.stages.subtitles.beside import (
     BesideError,
     BesideFailure,
@@ -32,7 +32,7 @@ from showrunner.stages.subtitles.beside import (
     write_beside,
 )
 from showrunner.stages.subtitles.clean import clean_runner
-from showrunner.stages.subtitles.read import ocr_runner, read_runner
+from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runner
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
@@ -133,13 +133,26 @@ APPROVAL = StepKind.APPROVAL.value
 # Translation and re-split with AI need no program but a server that answers, which the plans check as the `AI` kind of
 # work; re-split by timing needs nothing.
 RUNNERS: dict[StepKind, Runner] = {
+    StepKind.KEEP: keep_runner,
     StepKind.CLEAN: clean_runner(RULES.book),
     StepKind.TRANSLATE: translate_runner(lambda: AI.backend, RULES.book),
     StepKind.RESPLIT: resplit_runner(lambda: AI.backend),
 }
 # The Jobs phases of a file's subtitle step in the order they run; a file shows the ones its plan holds. "beside"
 # writes the subtitles that go beside the video, once their work is done.
-SUBTITLE_PHASES = ("reference", "ocr", "read", "starts", "translate", "clean", "sync", "resplit", "approval", "beside")
+SUBTITLE_PHASES = (
+    "reference",
+    "ocr",
+    "read",
+    "starts",
+    "keep",
+    "translate",
+    "clean",
+    "sync",
+    "resplit",
+    "approval",
+    "beside",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -532,6 +545,8 @@ class SubtitlesStage:
                 settled.add(number)
                 continue
             source = finished.paired.path if finished.paired is not None else None
+            if finished.source is Source.REFERENCE:
+                source = reference
             for index, step in enumerate(finished.steps):
                 output = store.output(work, finished, index)
                 inputs = [work.video, *([source] if source else []), *([reference] if reference else [])]

@@ -21,6 +21,7 @@ from showrunner.stages.metadata import MetadataOptions, MetadataPlan, plan_metad
 from showrunner.stages.metadata.plan import FLAG_FIELDS
 from showrunner.stages.mux.options import MuxOptions, Original
 from showrunner.stages.subtitles import FinishedSubtitle, Source
+from showrunner.stages.subtitles.plan import kept_flags
 from showrunner.stages.tracks import PlannedTrack, PlanRefused, TracksOptions, plan_tracks
 from showrunner.tools.mkvtoolnix.propedit import Property
 
@@ -105,7 +106,7 @@ def plan_mux(
 ) -> MuxPlan | MuxRefused | None:
     """The new file for the item, the reason it cannot be written, or None when neither the track plan nor a finished
     subtitle needs one. `finished` are the subtitle stage's results for the file: each takes the place of the paired
-    file or embedded track it was made of, and a translation goes after the file's tracks.
+    file or embedded track it was made of, and a kept reference and a translation go after the file's tracks.
 
     With Metadata refusing the file, names, languages and the title stay as they are; the track plan's flags are
     written all the same, since the remux carries out the whole track plan.
@@ -135,10 +136,14 @@ def plan_mux(
         planned_tracks.append(MuxTrack(planned, name, language, flags, _content(planned, finished)))
     # Below every paired file's stand-in, so no two tracks of the plan share an id.
     lowest = -len(item.subtitles)
-    translations = [(f, path) for f, path in finished if f.source is Source.TRANSLATION]
-    for n, (translation, path) in enumerate(translations, 1):
-        track = Track(lowest - n, TrackKind.SUBTITLE, language=translation.language)
-        planned_tracks.append(MuxTrack(PlannedTrack(track), translation.name, translation.language, track.flags, path))
+    # A kept reference, then the translations, each a track of its own.
+    extra = [(f, path) for f, path in finished if f.source is Source.REFERENCE]
+    extra += [(f, path) for f, path in finished if f.source is Source.TRANSLATION]
+    for n, (subtitle, path) in enumerate(extra, 1):
+        kept = subtitle.track if subtitle.source is Source.REFERENCE else None
+        flags = kept_flags(kept, tracks.flags_from_names) if kept is not None else TrackFlags()
+        track = Track(lowest - n, TrackKind.SUBTITLE, language=subtitle.language, flags=flags)
+        planned_tracks.append(MuxTrack(PlannedTrack(track), subtitle.name, subtitle.language, track.flags, path))
     return MuxPlan(
         file.path,
         output_path(file.path, options.suffix),
