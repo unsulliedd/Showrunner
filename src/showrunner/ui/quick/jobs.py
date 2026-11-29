@@ -31,6 +31,7 @@ from showrunner.stages.subtitles.translate import NOT_TRANSLATED
 from showrunner.tools.ai import ErrorKind
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.review import (
+    accept_sync,
     backend_name,
     clock,
     kept_resplit,
@@ -42,6 +43,8 @@ from showrunner.ui.quick.review import (
     resplit_step,
     starts_found,
     sync_found,
+    sync_looks,
+    synced_file,
     translation_found,
 )
 
@@ -353,7 +356,33 @@ class JobProgress:
             "phases": phases,
             "time": time_text,
             "result": self._result_lines(file, state),
+            "looks": self._looks(file) if state == "done" and not self.running else [],
         }
+
+    def subtitle_work(self, position: int) -> SubtitlePlan | None:
+        """The subtitle plan of the job's step at `position`, once it is done; None for another step."""
+        if not 0 <= position < len(self.job.steps) or self.states.get(position) is not StepState.DONE:
+            return None
+        work = self.job.steps[position].plan.plan
+        return work if isinstance(work, SubtitlePlan) else None
+
+    def looks(self) -> set[Path]:
+        """The files whose finished subtitle work holds a sync that needs a look, once the job has ended."""
+        if self.running:
+            return set()
+        return {file.path for file in self.files if self._file_state(file) == "done" and self._looks(file)}
+
+    def _looks(self, file: FileRun) -> list[dict[str, Any]]:
+        """The syncs of the file that need a look: its subtitle step by position and the finished subtitle by number,
+        for Accept and Open."""
+        found = []
+        for position in file.steps:
+            work = self.subtitle_work(position)
+            for number in sync_looks(work) if work is not None else ():
+                language = work.finished[number].language
+                name = language.name if language is not None else tr("tracks.no_language")
+                found.append({"position": position, "number": number, "language": name})
+        return found
 
     def _phases(self, position: int) -> list[dict[str, Any]]:
         step = self.job.steps[position]
@@ -446,6 +475,8 @@ class Jobs(QObject):
     again and unlock the batch."""
 
     changed = Signal()
+    # The syncs that need a look changed: a job ended, was taken off or one was accepted.
+    looks_changed = Signal()
     offer_changed = Signal()
     started = Signal()
     ended = Signal(object)
@@ -524,6 +555,7 @@ class Jobs(QObject):
         self._timer.start()
         self.started.emit()
         self._changed()
+        self.looks_changed.emit()
 
     @Slot()
     def cancel(self) -> None:
@@ -569,6 +601,7 @@ class Jobs(QObject):
         self._timer.stop()
         self._changed()
         self.ended.emit(result)
+        self.looks_changed.emit()
 
     @Slot()
     def clear(self) -> None:
@@ -576,6 +609,31 @@ class Jobs(QObject):
         if self._runner is None:
             self._progress = None
             self._changed()
+            self.looks_changed.emit()
+
+    def looks(self) -> set[Path]:
+        """The files of the finished job whose sync needs a look."""
+        return self._progress.looks() if self._progress is not None else set()
+
+    @Slot(int, int)
+    def accept_sync(self, position: int, number: int) -> None:
+        """Take the sync of finished subtitle `number` of the job's step at `position` as it is."""
+        work = self._progress.subtitle_work(position) if self._progress is not None else None
+        if work is not None and accept_sync(work, number):
+            self.sync_accepted()
+
+    def sync_accepted(self) -> None:
+        """A sync was accepted, here or in Review: the drawer and the marks say so."""
+        self._changed()
+        self.looks_changed.emit()
+
+    @Slot(int, int, result=str)
+    def sync_file(self, position: int, number: int) -> str:
+        """The synced subtitle of finished subtitle `number` of the job's step at `position`; empty where none is
+        kept."""
+        work = self._progress.subtitle_work(position) if self._progress is not None else None
+        synced = synced_file(work, number) if work is not None else None
+        return str(synced) if synced is not None else ""
 
     @Property(bool, notify=changed)
     def running(self) -> bool:

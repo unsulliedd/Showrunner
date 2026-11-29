@@ -14,7 +14,17 @@ import pytest
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles import Step, StepKind, SyncEngine
-from showrunner.stages.subtitles.sync import STRETCH, judge, off_speech, read_report, sync_runner, thresholds
+from showrunner.stages.subtitles.sync import (
+    STRETCH,
+    SyncFound,
+    accept,
+    judge,
+    read_report,
+    settle,
+    stretches,
+    sync_runner,
+    thresholds,
+)
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, Setting, SyncError, SyncOutcome, SyncRequest
 
@@ -53,6 +63,13 @@ def work(tmp_path: Path, reference: Path | None = None, settings: tuple[tuple[st
     return StepWork(step, tmp_path / "v.mkv", source, reference, Language("tur"), None, tmp_path / "result" / "out.srt")
 
 
+def found(given: SyncOutcome, defaults: dict[str, str] | None = None, **read: object) -> SyncFound:
+    """What an engine found, as the step keeps it."""
+    defaults = Engine.defaults if defaults is None else defaults
+    o = given
+    return SyncFound("ffsubsync", o.offset, o.scale, o.score, o.unsure, o.length, defaults, **read)  # type: ignore[arg-type]
+
+
 def run(engine: Engine, given: StepWork, cancel: threading.Event | None = None) -> None:
     given.output.parent.mkdir(parents=True, exist_ok=True)
     sync_runner({"ffsubsync": engine})(given, cancel)
@@ -84,37 +101,37 @@ def test_a_subtitle_already_in_sync_is_kept_byte_for_byte(tmp_path: Path) -> Non
 
 def test_a_stretch_counts_towards_being_in_sync(tmp_path: Path) -> None:
     # No offset, but a frame rate change moves the last line of a 100 s subtitle by 0.1 s, and of a 1000 s one by 1 s.
-    adapter = Engine(outcome(0.0))
-    assert judge(adapter, SyncOutcome(0.0, scale=1.001, length=100.0), {}).in_sync
-    assert not judge(adapter, SyncOutcome(0.0, scale=1.001, length=1000.0), {}).in_sync
+    assert judge(found(SyncOutcome(0.0, scale=1.001, length=100.0)), {}).in_sync
+    assert not judge(found(SyncOutcome(0.0, scale=1.001, length=1000.0)), {}).in_sync
 
 
 def test_a_low_score_or_the_engines_doubt_needs_review(tmp_path: Path) -> None:
-    adapter = Engine(outcome())
-    assert not judge(adapter, outcome(score=0.1), {}).needs_review
-    assert judge(adapter, outcome(score=0.09), {}).needs_review
-    assert judge(adapter, outcome(score=0.9, unsure=True), {}).needs_review
+    assert not judge(found(outcome(score=0.1)), {}).needs_review
+    assert judge(found(outcome(score=0.09)), {}).needs_review
+    assert judge(found(outcome(score=0.9, unsure=True)), {}).needs_review
 
 
 def test_the_places_thresholds_replace_the_engines_defaults(tmp_path: Path) -> None:
-    adapter = Engine(outcome())
     settings = {IN_SYNC_BELOW: "3", UNSURE_BELOW: "0.7"}
-    assert thresholds(adapter, settings) == (3.0, 0.7)
-    report = judge(adapter, outcome(2.0, 0.6), settings)
+    assert thresholds(Engine.defaults, settings) == (3.0, 0.7)
+    report = judge(found(outcome(2.0, 0.6)), settings)
     assert (report.in_sync, report.needs_review) == (True, True)
     # A value that is no number, or below zero, is the default.
-    assert thresholds(adapter, {IN_SYNC_BELOW: "soon", UNSURE_BELOW: "-1"}) == (0.3, 0.1)
+    assert thresholds(Engine.defaults, {IN_SYNC_BELOW: "soon", UNSURE_BELOW: "-1"}) == (0.3, 0.1)
 
 
 def test_the_step_gives_the_engine_what_it_needs(tmp_path: Path) -> None:
     reference = tmp_path / "reference.srt"
     write_cues(reference, [Cue(10.0, 12.0, "Hello.")])
-    given = work(tmp_path, reference, (("max_offset", "20"),))
+    given = work(tmp_path, reference, (("max_offset", "20"), (IN_SYNC_BELOW, "0.5")))
     engine = Engine(outcome())
     seen: list[float] = []
     run(engine, replace(given, progress=seen.append))
     (request,) = engine.requests
-    assert (request.subtitle, request.reference, request.output) == (given.source, reference, given.output)
+    # The engine writes its own result beside the step's, and gets none of the settings that only judge it.
+    assert (request.subtitle, request.reference) == (given.source, reference)
+    assert request.output.parent == given.output.parent
+    assert request.output != given.output
     assert dict(request.settings) == {"max_offset": "20"}
     assert request.language == Language("tur")
     assert seen == [1.0]
@@ -138,12 +155,11 @@ def test_a_step_that_has_not_run_has_no_report(tmp_path: Path) -> None:
     assert read_report(tmp_path / "bad.srt") is None
 
 
-def test_an_engine_with_no_score_has_no_score_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    adapter = Engine(outcome())
-    monkeypatch.setattr(adapter, "defaults", {IN_SYNC_BELOW: "0.3"})
+def test_an_engine_with_no_score_has_no_score_threshold() -> None:
+    defaults = {IN_SYNC_BELOW: "0.3"}
     # A value kept on a place from before is not used.
-    assert thresholds(adapter, {UNSURE_BELOW: "0.9"}) == (0.3, 0.0)
-    assert not judge(adapter, outcome(score=0.5), {UNSURE_BELOW: "0.9"}).needs_review
+    assert thresholds(defaults, {UNSURE_BELOW: "0.9"}) == (0.3, 0.0)
+    assert not judge(found(outcome(score=0.5), defaults), {UNSURE_BELOW: "0.9"}).needs_review
 
 
 REFERENCE = [Cue(1.0, 2.0, "I hate them."), Cue(2.1, 3.0, "[laughter]"), Cue(3.1, 4.0, "♪")]
@@ -196,21 +212,24 @@ def moved(cues: list[Cue], by: float, after: float = 0.0) -> list[Cue]:
     return [replace(c, start=c.start + by, end=c.end + by) if c.start >= after else c for c in cues]
 
 
-def test_stretches_that_lie_off_the_speech_are_found_with_the_shift_back() -> None:
-    assert off_speech(LINES, SPEECH) == []
+def test_every_stretch_is_read_with_the_shift_back() -> None:
+    assert stretches(LINES, SPEECH) == ((0.0, 0.0), (120.0, 0.0), (240.0, 0.0), (360.0, 0.0))
     # The second half 2 s late: its two stretches read 2 s back.
-    assert off_speech(moved(LINES, 2.0, after=STRETCH * 2), SPEECH) == [(240.0, -2.0), (360.0, -2.0)]
-    # Under the threshold, or with too little subtitle in a stretch to tell, nothing is said.
-    assert off_speech(moved(LINES, 0.8), SPEECH) == []
-    assert off_speech(moved(LINES, 2.0), SPEECH, beyond=2.5) == []
-    assert off_speech([Cue(10.0, 12.0, "one")], SPEECH) == []
+    assert stretches(moved(LINES, 2.0, after=STRETCH * 2), SPEECH)[2:] == ((240.0, -2.0), (360.0, -2.0))
+    assert {shift for _, shift in stretches(moved(LINES, 0.8), SPEECH)} == {-0.8}
+    # Too little subtitle in a stretch to tell: it is passed over.
+    assert stretches([Cue(10.0, 12.0, "one")], SPEECH) == ()
 
 
-def test_a_result_off_the_speech_in_two_stretches_needs_review(tmp_path: Path) -> None:
-    adapter = Engine(outcome())
-    assert not judge(adapter, outcome(), {}, [(0.0, 2.0)]).needs_review
-    report = judge(adapter, outcome(), {}, [(0.0, 2.0), (120.0, 1.5)])
-    assert (report.needs_review, report.off_speech) == (True, ((0.0, 2.0), (120.0, 1.5)))
+def test_a_result_off_the_speech_in_two_stretches_beyond_the_threshold_needs_review() -> None:
+    assert not judge(found(outcome(), moved=((0.0, 2.0), (120.0, 0.5))), {}).needs_review
+    off = ((0.0, 2.0), (120.0, 1.5))
+    report = judge(found(outcome(), moved=off), {})
+    assert (report.needs_review, report.off_speech) == (True, off)
+    assert not judge(found(outcome(), moved=off), {"off_speech_beyond": "1.6"}).needs_review
+    # A subtitle in sync is kept as it was, so it is checked as it was.
+    report = judge(found(outcome(0.1), moved=off, kept=((0.0, 0.0), (120.0, 0.0))), {})
+    assert (report.in_sync, report.needs_review) == (True, False)
 
 
 def test_the_step_checks_its_result_on_the_speech_map(tmp_path: Path) -> None:
@@ -230,3 +249,39 @@ def test_the_step_checks_its_result_on_the_speech_map(tmp_path: Path) -> None:
     report = read_report(given.output)
     assert report is not None
     assert (report.needs_review, report.off_speech) == (False, ())
+
+
+def test_a_changed_threshold_judges_the_kept_result_again_and_settles_the_file(tmp_path: Path) -> None:
+    given = work(tmp_path)
+    assert given.source is not None
+    run(Engine(outcome(0.4)), given)
+    assert [cue.start for cue in read_cues(given.output)] == [10.4]
+    loose = {IN_SYNC_BELOW: "0.5"}
+    report = read_report(given.output, loose)
+    assert report is not None
+    assert report.in_sync
+    settle(given.output, given.source, loose)
+    assert given.output.read_bytes() == given.source.read_bytes()
+    # Back to the default: the engine's result again; settled twice, the file is not written again.
+    settle(given.output, given.source, {})
+    assert [cue.start for cue in read_cues(given.output)] == [10.4]
+    stamp = given.output.stat().st_mtime_ns
+    settle(given.output, given.source, {})
+    assert given.output.stat().st_mtime_ns == stamp
+
+
+def test_an_accept_is_kept_with_the_result_until_the_engine_runs_again(tmp_path: Path) -> None:
+    given = work(tmp_path)
+    assert not accept(given.output)
+    run(Engine(outcome(score=0.05)), given)
+    report = read_report(given.output)
+    assert report is not None
+    assert report.needs_look
+    assert accept(given.output)
+    report = read_report(given.output, {UNSURE_BELOW: "0.2"})
+    assert report is not None
+    assert (report.needs_review, report.accepted, report.needs_look) == (True, True, False)
+    run(Engine(outcome(score=0.05)), given)
+    report = read_report(given.output)
+    assert report is not None
+    assert report.needs_look

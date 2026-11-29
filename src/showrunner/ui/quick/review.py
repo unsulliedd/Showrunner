@@ -259,6 +259,8 @@ def sync_found(report: SyncReport) -> str:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.off_speech", stretches=stretches)
     elif report.needs_review:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
+    if report.needs_review and report.accepted:
+        found += f" {tr('status.separator')} " + tr("subtitles.sync.found.accepted")
     return found
 
 
@@ -275,6 +277,35 @@ def kept_sync(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore
     """What the sync of the finished subtitle found when it last ran, from the results the data folder keeps; None
     before it has run. A file changed since shows the old report until the step runs again."""
     return (store or ResultStore(results_dir())).sync_report(plan, finished)
+
+
+def sync_looks(plan: SubtitlePlan, store: ResultStore | None = None) -> list[int]:
+    """The finished subtitles, by number, whose kept sync needs review and was not accepted."""
+    store = store or ResultStore(results_dir())
+    return [
+        number
+        for number, finished in enumerate(plan.finished)
+        if (report := store.sync_report(plan, finished)) is not None and report.needs_look
+    ]
+
+
+def accept_sync(plan: SubtitlePlan, number: int, store: ResultStore | None = None) -> bool:
+    """Take the kept sync of the plan's finished subtitle `number` as it is; False where there is none."""
+    if not 0 <= number < len(plan.finished):
+        return False
+    return (store or ResultStore(results_dir())).accept_sync(plan, plan.finished[number])
+
+
+def synced_file(plan: SubtitlePlan, number: int, store: ResultStore | None = None) -> Path | None:
+    """The kept result of the sync of the plan's finished subtitle `number`; None where there is none."""
+    if not 0 <= number < len(plan.finished):
+        return None
+    return (store or ResultStore(results_dir())).synced(plan, plan.finished[number])
+
+
+def subtitle_work(file: FilePreview | None) -> SubtitlePlan | None:
+    stage = file.plan_for("subtitles") if file is not None else None
+    return stage.plan if stage is not None and isinstance(stage.plan, SubtitlePlan) else None
 
 
 def kept_starts(plan: SubtitlePlan, store: ResultStore | None = None) -> StartsReport | None:
@@ -587,7 +618,7 @@ def _row(
         state = "excluded"
     elif path in given.files_out:
         state = "out"
-    elif warning or (run_file is not None and run_file.outcome in _LOOK):
+    elif warning or (run_file is not None and (run_file.outcome in _LOOK or bool(sync_looks_of(run_file)))):
         state = "look"
     else:
         state = "in"
@@ -712,10 +743,16 @@ def _detail(
     return rows
 
 
+def sync_looks_of(file: FilePreview | None) -> list[int]:
+    """The finished subtitles of a file's plan, by number, whose kept sync needs a look."""
+    work = subtitle_work(file)
+    return sync_looks(work) if work is not None else []
+
+
 def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, object]]:
-    """One sentence per finished subtitle: where it goes, naming the file it is written to beside the video."""
-    stage = file.plan_for("subtitles") if file is not None else None
-    work = stage.plan if stage is not None and isinstance(stage.plan, SubtitlePlan) else None
+    """One sentence per finished subtitle: where it goes, naming the file it is written to beside the video. A sync
+    that needs a look offers Accept and Open."""
+    work = subtitle_work(file)
     rows = []
     for number, finished in enumerate(work.finished if work is not None else ()):
         language = finished.language.name if finished.language is not None else tr("tracks.no_language")
@@ -735,7 +772,7 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
             sentence = tr(key, language=language, file=finished.target.name)
         label = tr("review.detail.subtitle_files") if number == 0 else ""
         rows.append({**_line("file", "", "", out), "label": label, "text": sentence})
-    for finished in work.finished if work is not None else ():
+    for number, finished in enumerate(work.finished if work is not None else ()):
         if work is not None and (model := translate_model(finished)):
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
             sentence = tr("review.subtitle.translate", language=language, model=model)
@@ -752,7 +789,9 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
                 sentence += f" {tr('status.separator')} {sync_found(report)}"
             if unchecked := speech_unchecked(work):
                 sentence += f" {tr('status.separator')} {unchecked}"
-            rows.append({**_line("file", "", "", out), "label": tr("review.detail.sync"), "text": sentence})
+            look = report is not None and report.needs_look
+            line = {**_line("file", "", "", out), "label": tr("review.detail.sync"), "text": sentence}
+            rows.append({**line, "accept": number if look else -1})
         if work is not None and (resplit := resplit_step(finished)) is not None:
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
             found = resplit_found(resplit, kept_resplit(work, finished))
@@ -847,6 +886,7 @@ def _line(
         "mono": mono,
         "text": "",  # a sentence in place of before and after
         "muted": False,  # a sentence about what an earlier run did, drawn faint
+        "accept": -1,  # a sync line that needs a look: the number of its finished subtitle, for Accept and Open
     }
 
 

@@ -208,6 +208,42 @@ Item {
                     wrapMode: Text.WordWrap
                 }
 
+                // A sync that needs a look: take it as it is, or open it to look.
+                Row {
+                    Layout.alignment: Qt.AlignTop
+                    visible: (modelData.accept ?? -1) >= 0
+                    spacing: Theme.space_sm
+
+                    ActionButton {
+                        objectName: "acceptSync"
+                        kind: "outline"
+                        size: Theme.row_sm
+                        enabled: !card.locked
+                        text: Strings.t("review.sync.accept")
+                        Accessible.description: Strings.t("review.sync.accept_tip")
+                        onClicked: app.accept_sync(card.file.path, modelData.accept)
+
+                        Tip {
+                            visible: parent.hovered
+                            text: Strings.t("review.sync.accept_tip")
+                        }
+                    }
+
+                    ActionButton {
+                        objectName: "openSync"
+                        kind: "outline"
+                        size: Theme.row_sm
+                        text: Strings.t("file.open")
+                        Accessible.description: Strings.t("review.sync.open_tip")
+                        onClicked: app.open_sync(card.file.path, modelData.accept)
+
+                        Tip {
+                            visible: parent.hovered
+                            text: Strings.t("review.sync.open_tip")
+                        }
+                    }
+                }
+
                 Loader {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1

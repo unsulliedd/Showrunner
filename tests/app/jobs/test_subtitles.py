@@ -45,10 +45,12 @@ from showrunner.stages.subtitles import (
     SyncEngine,
     Wanted,
 )
+from showrunner.stages.subtitles.sync import sync_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.stages.tracks import PairedFile, TracksOptions
 from showrunner.tools.cleanit import RuleDef, RuleSet
 from showrunner.tools.probe import Programs
+from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, SyncOutcome, SyncRequest
 
 TRACKS = (
     Track(0, TrackKind.VIDEO, "V_MPEGH/ISO/HEVC", video=VideoProperties(1920, 1080)),
@@ -522,7 +524,7 @@ def test_a_paired_file_reference_is_read_as_it_lies_synced_to_the_audio_and_read
     assert subtitle_phases(work) == ("clean", "sync")
     assert stage.apply(plan, None).ok
     # The reference is the file moved onto the audio; the Turkish file is synced to it.
-    synced = results.reference(work, repr(work.reference.sync))
+    synced = results.synced_reference(work)
     assert read_cues(synced) == [Cue(2.0, 3.0, "hello")]
     assert engines.ran == {StepKind.CLEAN: 1, StepKind.SYNC: 2}
     assert stage.apply(plan, None).ok
@@ -536,4 +538,50 @@ def test_a_paired_file_reference_is_read_as_it_lies_synced_to_the_audio_and_read
     alass = SubtitlesStage(results, dict.fromkeys(ENGINES, engines), CLEANUP)
     other = alass.plan(item, profile.with_options("subtitles", replace(WORK, sync=SyncEngine.ALASS)))
     assert isinstance(other.plan, SubtitlePlan)
-    assert results.reference(other.plan, repr(other.plan.reference.sync)) != synced
+    assert results.synced_reference(other.plan) != synced
+
+
+class Listening:
+    """Stands in for ffsubsync: moves every cue 0.4 s later, and counts the syncs against the audio."""
+
+    name = "ffsubsync"
+    settings = ()
+    defaults: ClassVar[dict[str, str]] = {IN_SYNC_BELOW: "0.3", UNSURE_BELOW: "0.1"}
+    audio = True
+
+    def __init__(self) -> None:
+        self.to_audio = 0
+
+    def sync(self, request: SyncRequest) -> SyncOutcome:
+        self.to_audio += request.reference is None
+        moved = [replace(c, start=c.start + 0.4, end=c.end + 0.4) for c in read_cues(request.subtitle)]
+        write_cues(request.output, moved)
+        return SyncOutcome(0.4, length=100.0)
+
+
+def test_a_changed_threshold_judges_a_paired_references_sync_to_the_audio_again(setup, tmp_path: Path) -> None:
+    item, profile, engines, results = setup
+    english = tmp_path / "Show Name - S01E01.en.srt"
+    english.write_text("1\n00:00:01,000 --> 00:00:02,000\nhello\n", encoding="utf-8")
+    picture = Track(2, TrackKind.SUBTITLE, "S_HDMV/PGS", Language("eng"), subtitle=SubtitleProperties(False))
+    item = replace(
+        item,
+        file=replace(item.file, tracks=(*TRACKS[:2], picture)),
+        subtitles=(*item.subtitles, SubtitleFile(english, Language("eng"))),
+    )
+    engine = Listening()
+    stage = SubtitlesStage(
+        results, {**dict.fromkeys(ENGINES, engines), StepKind.SYNC: sync_runner({"ffsubsync": engine})}, CLEANUP
+    )
+
+    def apply(sync_settings: dict[str, str]) -> Path:
+        plan = stage.plan(item, profile.with_options("subtitles", replace(WORK, sync_settings=sync_settings)))
+        assert isinstance(plan.plan, SubtitlePlan)
+        assert stage.apply(plan, None).ok
+        return results.synced_reference(plan.plan)
+
+    assert [cue.start for cue in read_cues(apply({}))] == [1.4]
+    # Under 0.5 s the reference is in sync, so it is kept as it was; the engine does not run again.
+    assert [cue.start for cue in read_cues(apply({"ffsubsync.in_sync_below": "0.5"}))] == [1.0]
+    assert [cue.start for cue in read_cues(apply({}))] == [1.4]
+    assert engine.to_audio == 1

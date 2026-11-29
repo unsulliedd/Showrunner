@@ -68,6 +68,7 @@ class LibraryModel(QStandardItemModel):
         self._videos: dict[Path, QStandardItem] = {}
         self._order: list[Path] = []  # the videos in tree order
         self._plan: dict[Path, str] = {}  # video -> dot color role from the last preview
+        self._looks: frozenset[Path] = frozenset()  # videos whose finished job holds a sync that needs a look
         self._excluded: frozenset[Path] = frozenset()  # videos out of every run: they carry no dot and need no look
 
     @property
@@ -98,7 +99,9 @@ class LibraryModel(QStandardItemModel):
     def dot(self, path: Path) -> str | None:
         if path in self._excluded:
             return None
-        return _LIBRARY_DOTS.get(self._library.mark(path)) or self._plan.get(path)
+        if (dot := _LIBRARY_DOTS.get(self._library.mark(path))) is not None:
+            return dot
+        return "needs_look" if path in self._looks else self._plan.get(path)
 
     def needs_look_count(self) -> int:
         """Videos that need a decision: the library's marks plus the refused plans of the last preview."""
@@ -111,6 +114,19 @@ class LibraryModel(QStandardItemModel):
             self._refresh_dot(path, bubble=False)
         self._bubble_all(self._videos[path] for path in self._order)
         self.marks_changed.emit()
+
+    def set_job_looks(self, paths: Iterable[Path]) -> None:
+        """The videos whose finished job holds a sync that needs a look: they need one whatever the plan says now,
+        since a subtitle muxed into the video leaves no sync in its next plan."""
+        paths = frozenset(paths)
+        changed = self._looks ^ paths
+        self._looks = paths
+        shown = changed & self._videos.keys()
+        for path in shown:
+            self._refresh_dot(path, bubble=False)
+        self._bubble_all(self._videos[path] for path in shown)
+        if changed:
+            self.marks_changed.emit()
 
     def set_excluded(self, paths: Iterable[Path]) -> None:
         """The videos that are excluded: their dots go, and come back when they are included again."""

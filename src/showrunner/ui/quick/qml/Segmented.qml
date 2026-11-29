@@ -5,7 +5,8 @@ import Showrunner
 
 // A choice of a few values as one row of segments; each entry of `model` has a `key`, a `label` and, when the label
 // does not explain itself, a `tip` shown on hover. An entry with `enabled` false is drawn greyed and cannot be picked,
-// but stays hoverable so its tip says why; it still shows as chosen when it is the current value. Left and Right move
+// but stays hoverable so its tip says why; it still shows as chosen when it is the current value; one with a `get`
+// (a program's id) asks for that program when clicked. Left and Right move
 // the choice while a segment has focus, past greyed entries. `name` names the group for screen readers.
 Rectangle {
     id: group
@@ -15,6 +16,7 @@ Rectangle {
     property string name: ""
 
     signal picked(string key)
+    signal getAsked(string program)
 
     // Segments share the width evenly, so every one gets room for the longest label; without this a group that
     // does not fill its row has no width and its segments draw over one another.
@@ -62,6 +64,7 @@ Rectangle {
                 // Not `enabled`: a disabled item gets no hover, so its tip could not say why it is greyed.
                 readonly property bool available: modelData.enabled ?? true
 
+                objectName: "segment_" + modelData.key
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 // Equal preferred widths split the row evenly, whatever each label's length.
@@ -75,7 +78,12 @@ Rectangle {
                 Accessible.name: text
                 Accessible.checked: chosen
                 Accessible.description: modelData.tip ?? ""
-                onClicked: if (available) group.picked(modelData.key)
+                onClicked: {
+                    if (available)
+                        group.picked(modelData.key)
+                    else if (modelData.get)
+                        group.getAsked(modelData.get)
+                }
                 Keys.onLeftPressed: group.step(-1)
                 Keys.onRightPressed: group.step(1)
 

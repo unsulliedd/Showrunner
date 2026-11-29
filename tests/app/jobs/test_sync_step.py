@@ -94,18 +94,25 @@ def test_what_the_step_found_is_kept_and_a_second_run_reuses_it(setup) -> None:
     assert stage.results.sync_report(plan, finished) == report
 
 
-def test_a_changed_engine_setting_or_threshold_syncs_again(setup) -> None:
+def test_a_changed_engine_setting_syncs_again_and_a_changed_threshold_judges_again(setup) -> None:
     item, profile, engine, stage = setup
     apply(stage, item, profile)
     options = profile.for_stage("subtitles")
-    for settings in ({"ffsubsync.max_offset": "30"}, {"ffsubsync.max_offset": "30", "ffsubsync.unsure_below": "0.7"}):
-        apply(stage, item, profile.with_options("subtitles", replace(options, sync_settings=settings)))
-    assert engine.calls == 3
-    plan = apply(stage, item, profile.with_options("subtitles", replace(options, sync_settings=settings)))
-    report = stage.results.sync_report(plan, plan.finished[0])
+    engine_set = {"ffsubsync.max_offset": "30"}
+    apply(stage, item, profile.with_options("subtitles", replace(options, sync_settings=engine_set)))
+    assert engine.calls == 2
+    judged = {**engine_set, "ffsubsync.unsure_below": "0.7", "ffsubsync.in_sync_below": "3"}
+    plan = apply(stage, item, profile.with_options("subtitles", replace(options, sync_settings=judged)))
+    assert engine.calls == 2
+    (finished,) = plan.finished
+    report = stage.results.sync_report(plan, finished)
     assert report is not None
-    assert report.needs_review  # 0.5 is under the 0.7 this place asks for
-    assert engine.calls == 3
+    # 0.5 is under the 0.7 this place asks for, and a 2 s move under its 3 s keeps the subtitle as it was.
+    assert (report.needs_review, report.in_sync) == (True, True)
+    assert stage.results.final(plan, finished).read_bytes() == item.subtitles[0].path.read_bytes()
+    plan = apply(stage, item, profile.with_options("subtitles", replace(options, sync_settings=engine_set)))
+    assert read_cues(stage.results.final(plan, plan.finished[0])) == [Cue(12.0, 14.0, "merhaba")]
+    assert engine.calls == 2
 
 
 def test_a_subtitle_in_sync_stays_as_it_is_and_says_so(setup) -> None:

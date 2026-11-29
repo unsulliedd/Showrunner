@@ -356,6 +356,8 @@ class WindowController(QObject):
     place_action = _slot("places", "place_action", str)
     open_file = _slot("places", "open_file", str)
     show_file = _slot("places", "show_file", str)
+    accept_sync = _slot("places", "accept_sync", str, int)
+    open_sync = _slot("places", "open_sync", str, int)
     keep_place = _slot("places", "keep_place")
     exclude_place = _slot("places", "exclude_place", bool)
     exclude_file = _slot("places", "exclude_file", str, bool)

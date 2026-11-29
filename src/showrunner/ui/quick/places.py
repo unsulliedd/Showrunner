@@ -15,11 +15,13 @@ from showrunner.app.batches.batch import BatchKey, BatchKind, Media
 from showrunner.app.jobs.groups import TITLE_TEMPLATE, TRACK_TEMPLATES
 from showrunner.app.profiles.errors import ProfileError, ProfileExistsError
 from showrunner.app.profiles.store import DEFAULT_PROFILE_NAME
+from showrunner.stages.subtitles import SubtitlePlan
 from showrunner.tools.process import ProcessError
 from showrunner.tools.shell import show_in_folder
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.facts import heading
 from showrunner.ui.quick.folders import Folders
+from showrunner.ui.quick.review import accept_sync, subtitle_work, synced_file
 from showrunner.ui.quick.run import Run
 from showrunner.ui.quick.workspace import Workspace
 
@@ -237,6 +239,24 @@ class Places(QObject):
         """Open the file in the program the system opens its type with."""
         if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
             _log.error("No program opened %s", path)
+
+    # A sync that needs a look
+
+    def accept_sync(self, path: str, number: int) -> None:
+        """Take the sync of the file's finished subtitle `number` as it is: the file no longer needs a look for it."""
+        work = self._sync_work(path)
+        if work is not None and not self._workspace.locked and accept_sync(work, number):
+            self._run.sync_accepted()
+
+    def open_sync(self, path: str, number: int) -> None:
+        """Open the synced subtitle of the file's finished subtitle `number`."""
+        work = self._sync_work(path)
+        if work is not None and (synced := synced_file(work, number)) is not None:
+            self.open_file(str(synced))
+
+    def _sync_work(self, path: str) -> SubtitlePlan | None:
+        file = next((f for f in self._workspace.current_files() if str(f.item.file.path) == path), None)
+        return subtitle_work(file)
 
     def show_file(self, path: str) -> None:
         """Open the file's folder with the file selected; where the system cannot select it, the folder alone."""

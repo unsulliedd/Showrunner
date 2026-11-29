@@ -130,6 +130,7 @@ Item {
                                     current: row.modelData.value ?? ""
                                     name: row.modelData.label
                                     onPicked: key => app.set_subtitle_choice(row.modelData.key, key)
+                                    onGetAsked: program => app.get_program(program)
                                 }
 
                                 Flow {

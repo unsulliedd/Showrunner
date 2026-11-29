@@ -29,7 +29,7 @@ from showrunner.stages.subtitles.starts import MOVE_REVISION, StartsReport
 from showrunner.stages.subtitles.starts import REVISION as SPEECH_REVISION
 from showrunner.stages.subtitles.starts import read_report as read_starts
 from showrunner.stages.subtitles.sync import REVISION as SYNC_REVISION
-from showrunner.stages.subtitles.sync import SyncReport, read_report
+from showrunner.stages.subtitles.sync import SyncReport, accept, engine_step, read_report
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import read_report as read_translation
 
@@ -50,7 +50,8 @@ class ResultStore:
             str(finished.paired.path) if finished.paired else "",
             finished.track.id if finished.track else None,
         )
-        steps = finished.steps[: index + 1]
+        # A sync's thresholds only judge its result, so they are left out: a changed one judges the kept result again.
+        steps = tuple(engine_step(step) for step in finished.steps[: index + 1])
         # The reference matters to the steps that work against it, so another reference, or one cleaned with other
         # rules, makes another result.
         key: tuple[object, ...] = (repr(steps), _reference_key(plan), *_cleaning(plan))
@@ -72,8 +73,20 @@ class ResultStore:
         """What the finished subtitle's sync step found, once it has run; None before, or for one with no sync."""
         for index, step in enumerate(finished.steps):
             if step.kind is StepKind.SYNC:
-                return read_report(self.output(plan, finished, index))
+                return read_report(self.output(plan, finished, index), dict(step.settings))
         return None
+
+    def synced(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path | None:
+        """The result of the finished subtitle's sync step, once it has run; None before, or for one with no sync."""
+        for index, step in enumerate(finished.steps):
+            if step.kind is StepKind.SYNC:
+                output = self.output(plan, finished, index)
+                return output if output.is_file() else None
+        return None
+
+    def accept_sync(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> bool:
+        """Take the finished subtitle's sync as it is, kept with its result; False where it has not run."""
+        return (output := self.synced(plan, finished)) is not None and accept(output)
 
     def translate_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> TranslateReport | None:
         """What the finished subtitle's translation did, or has done so far while it runs; None before it ran, or for
@@ -96,6 +109,14 @@ class ResultStore:
         applies (the OCR fixes), so a changed rule reads it again."""
         return self.root / _digest((str(plan.video), _reference_key(plan), rules)) / "reference.srt"
 
+    def synced_reference(self, plan: SubtitlePlan) -> Path:
+        """Where a paired reference is kept synced to the audio: kept apart by its cleaning, the sync's engine and the
+        settings that make its result, and the sync's revision."""
+        reference = plan.reference
+        sync = engine_step(reference.sync) if reference is not None and reference.sync is not None else None
+        cleaned = repr(reference.clean) if reference is not None and reference.clean is not None else ""
+        return self.reference(plan, f"{sync!r}{cleaned}{SYNC_REVISION}")
+
     def cleaned(self, plan: SubtitlePlan) -> Path:
         """Where the reference is kept cleaned with the place's sets: apart from its read, so a changed rule cleans it
         again without reading it again."""
@@ -105,7 +126,8 @@ class ResultStore:
         """Where the reference is kept with its starts moved to the speech: apart from its read, so a changed setting
         moves them again without reading it again, and found from the plan alone, so the views read its report."""
         reference = plan.reference
-        made_of = (str(plan.video), _reference_key(plan), *_cleaning(plan), repr(reference.sync if reference else None))
+        sync = engine_step(reference.sync) if reference is not None and reference.sync is not None else None
+        made_of = (str(plan.video), _reference_key(plan), *_cleaning(plan), repr(sync))
         moved = (repr(reference.starts if reference else None), MOVE_REVISION)
         return self.root / _digest((*made_of, *moved)) / "reference.srt"
 

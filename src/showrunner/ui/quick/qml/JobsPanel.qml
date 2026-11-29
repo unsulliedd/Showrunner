@@ -246,6 +246,52 @@ Item {
                             wrapMode: Text.WordWrap
                         }
                     }
+
+                    // A sync that needs a look: take it as it is, or open it to look.
+                    Repeater {
+                        model: row.modelData.looks
+
+                        delegate: Row {
+                            id: look
+
+                            required property var modelData
+
+                            Layout.leftMargin: fileColumn.width + Theme.space_lg
+                            spacing: Theme.space_sm
+
+                            ActionButton {
+                                objectName: "acceptJobSync"
+                                kind: "outline"
+                                size: Theme.row_sm
+                                text: Strings.t("review.sync.accept")
+                                Accessible.description: Strings.f("jobs.sync.accept", { language: look.modelData.language })
+                                onClicked: app.jobs.accept_sync(look.modelData.position, look.modelData.number)
+
+                                Tip {
+                                    visible: parent.hovered
+                                    text: Strings.t("review.sync.accept_tip")
+                                }
+                            }
+
+                            ActionButton {
+                                objectName: "openJobSync"
+                                kind: "outline"
+                                size: Theme.row_sm
+                                text: Strings.t("file.open")
+                                Accessible.description: Strings.f("jobs.sync.open", { language: look.modelData.language })
+                                onClicked: {
+                                    const synced = app.jobs.sync_file(look.modelData.position, look.modelData.number)
+                                    if (synced !== "")
+                                        app.open_file(synced)
+                                }
+
+                                Tip {
+                                    visible: parent.hovered
+                                    text: Strings.t("review.sync.open_tip")
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

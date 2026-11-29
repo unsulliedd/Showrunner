@@ -47,7 +47,7 @@ from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runne
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
-from showrunner.stages.subtitles.sync import sync_runner
+from showrunner.stages.subtitles.sync import settle, sync_runner
 from showrunner.stages.subtitles.translate import read_report, translate_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.stages.tracks import PlanRefused, plan_tracks
@@ -504,6 +504,8 @@ class SubtitlesStage:
             """Reuse or run one step; the message of a step that cannot run, empty otherwise."""
             if store.kept(given.output, inputs):
                 count["reused"] += 1
+                if given.step.kind is StepKind.SYNC and given.source is not None:
+                    settle(given.output, given.source, dict(given.step.settings))
             else:
                 runner = self.runners.get(given.step.kind)
                 if runner is None:
@@ -545,10 +547,8 @@ class SubtitlesStage:
                 return StepResult(False, failed)
             reference = cleaned
         if reference is not None and work.reference is not None and (sync := work.reference.sync) is not None:
-            # A paired file synced to the audio (no reference given), kept apart by its cleaning and the sync's engine
-            # and settings.
-            cleaned_with = repr(work.reference.clean) if work.reference.clean is not None else ""
-            synced = store.reference(work, repr(sync) + cleaned_with)
+            # A paired file synced to the audio (no reference given).
+            synced = store.synced_reference(work)
             given = StepWork(sync, work.video, reference, None, language, None, synced)
             if failed := run(given, [work.video, reference], StepKind.SYNC.value):
                 return StepResult(False, failed)

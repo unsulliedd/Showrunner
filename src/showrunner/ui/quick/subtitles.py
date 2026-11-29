@@ -54,6 +54,7 @@ from showrunner.stages.subtitles.starts import starts_settings
 from showrunner.stages.subtitles.sync import OFF_SPEECH_BEYOND, speech_settings
 from showrunner.stages.tracks import TrackMatch
 from showrunner.tools.cleanit import RuleBook, RuleSet
+from showrunner.tools.dependencies.specs import SPEC_BY_ID
 from showrunner.tools.sync import ENGINES, IN_SYNC_BELOW, UNSURE_BELOW, Setting, SettingKind
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.languages import LanguagePicker
@@ -504,15 +505,18 @@ class SubtitleSettings(QObject):
         return {engine.value for engine, _audio in support}
 
     def _grey_missing_engines(self, choices: list[dict[str, Any]]) -> None:
-        """Marks each engine that cannot run; the engine stays in the choice so the user learns it exists. Before the
-        first check every engine is shown as it is. Best fit takes an engine that runs, so it is never greyed."""
+        """Marks each engine that cannot run; the engine stays in the choice so the user learns it exists, and one that
+        is a program the app can get carries its id, so a click opens Programs on it. Before the first check every
+        engine is shown as it is. Best fit takes an engine that runs, so it is never greyed."""
         runnable = self._runnable()
         if runnable is None:
             return
         for choice in choices:
             if choice["key"] not in ("", SyncEngine.BEST_FIT) and choice["key"] not in runnable:
                 choice["enabled"] = False
-                choice["tip"] = tr("subtitles.sync.not_found", engine=choice["label"])
+                choice["get"] = choice["key"] if choice["key"] in SPEC_BY_ID else ""
+                key = "subtitles.sync.not_found_get" if choice["get"] else "subtitles.sync.not_found"
+                choice["tip"] = tr(key, engine=choice["label"])
 
     def _sync_text(self, step: Step, plan: SubtitlePlan, item: MediaItem) -> str:
         """The sync in a file's plan line, by the engine that runs it, and, where the file's place chose Best fit, the
@@ -922,7 +926,8 @@ class SubtitleSettings(QObject):
                         "steps": joined,
                         "cannot": tr("common.list_separator").join(reasons),
                         "found": f" {tr('status.separator')} ".join(found),
-                        "review": any(r is not None and r.needs_review for r in (report, translated)),
+                        "review": (report is not None and report.needs_look)
+                        or (translated is not None and translated.needs_review),
                     }
                 )
             for finished in work.written_earlier if work is not None else ():

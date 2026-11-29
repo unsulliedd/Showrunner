@@ -469,7 +469,8 @@ def test_an_engine_whose_program_is_missing_is_greyed_and_named(
     # Neither alass nor lapse was found; the place keeps the engine it holds, shown chosen but greyed.
     choices = {c["key"]: c for c in row(controller, "sync")["choices"]}
     assert row(controller, "sync")["value"] == "alass"
-    assert (choices["alass"]["enabled"], choices["alass"]["tip"]) == (False, "alass not found")
+    alass = choices["alass"]
+    assert (alass["enabled"], alass["tip"], alass["get"]) == (False, "alass not found. Click to get it.", "alass")
     assert choices["lapse"]["enabled"] is False
     assert "enabled" not in choices[""]
     assert ("enabled" not in choices["ffsubsync"]) == FfsubsyncAdapter.available()

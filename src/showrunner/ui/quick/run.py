@@ -72,6 +72,7 @@ class Run(QObject):
         self.jobs = Jobs(store, self._job_pipeline, self._names_of, parent=self)
         self.jobs.started.connect(self._on_lock_changed)
         self.jobs.ended.connect(self._on_job_ended)
+        self.jobs.looks_changed.connect(self._on_looks)
         self.queue = Queue(self.jobs, parent=self)
 
     # Review: what goes into the run
@@ -308,6 +309,15 @@ class Run(QObject):
         """A job row's number and title, from the library when the file is in it."""
         item = self._workspace.model.library.item(path)
         return (item_number(item), item_title(item)) if item is not None else ("", path.name)
+
+    def sync_accepted(self) -> None:
+        """A sync was accepted in Review: the job that made it, if the drawer shows it, says so too."""
+        self.jobs.sync_accepted()
+
+    def _on_looks(self) -> None:
+        """The dots of the files whose sync needs a look: from the finished job, and from the plan of the open place."""
+        self._workspace.model.set_job_looks(self.jobs.looks())
+        self._workspace.mark_files()
 
     def _on_job_ended(self, result: JobResult | None) -> None:
         """Read the written files again, so the window shows them as they are now, and unlock the batch."""

@@ -43,7 +43,7 @@ from showrunner.ui.library.model import Kind, LibraryModel
 from showrunner.ui.quick.facts import Heading, heading
 from showrunner.ui.quick.library import LibraryTree
 from showrunner.ui.quick.plans import LivePlanner
-from showrunner.ui.quick.review import ReviewInput, skipped, totals
+from showrunner.ui.quick.review import ReviewInput, skipped, sync_looks_of, totals
 from showrunner.ui.quick.tracks import BatchView, Column, Received, code
 
 _log = logging.getLogger(__name__)
@@ -544,9 +544,14 @@ class Workspace(QObject):
         if token != self._plan_token():
             return  # the batch or its choices changed while it was planned; a newer plan is on its way
         self.preview, self.run_preview = result
-        for file in self.preview.files:
+        self.mark_files()
+
+    def mark_files(self) -> None:
+        """The dots of the planned files: a refused plan or a kept sync that needs a look, else changes planned. Marked
+        again once a sync is accepted, which no plan hears of."""
+        for file in self.preview.files if self.preview is not None else ():
             path = file.item.file.path
-            if file.outcome in _LOOK:
+            if file.outcome in _LOOK or sync_looks_of(file):
                 self.marks[path] = _LOOK_DOT
             elif file.outcome is FileOutcome.CHANGES:
                 self.marks[path] = _PLANNED_DOT
