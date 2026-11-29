@@ -1,6 +1,6 @@
 # ruff: noqa: RUF001 (Turkish letters are the point of this data)
-"""Re-split by timing: the words of each line moved onto the reference cues it is said over, cut in proportion and at
-punctuation, every word kept once and in order."""
+"""Re-split by timing: the words of the subtitle laid onto the reference cues as an ordered whole, by time, by length
+against each cue and at punctuation, every word kept once and in order."""
 
 from __future__ import annotations
 
@@ -16,14 +16,48 @@ def words(cues: list[Cue]) -> list[str]:
     return [word for cue in cues for word in plain_words(cue.text)]
 
 
-def test_a_line_over_two_cues_is_cut_in_proportion_to_its_overlap_with_each() -> None:
+def test_a_sentence_over_a_short_cue_stays_whole_and_takes_both_cues_time() -> None:
+    # Cutting inside the sentence costs more than leaving the short cue without words.
     reference = [Cue(0.0, 1.0, "Go."), Cue(1.0, 4.0, "Run to the house and hide.")]
     line = Cue(0.0, 4.0, "bir iki üç dört beş altı yedi sekiz")
-    result = by_timing([line], reference).cues()
-    assert [(cue.start, cue.end) for cue in result] == [(0.0, 1.0), (1.0, 4.0)]
-    # A quarter of the time, so about a quarter of the text.
-    assert result[0].text == "bir iki"
-    assert result[1].text == "üç dört beş altı yedi sekiz"
+    assert by_timing([line], reference).cues() == [Cue(0.0, 4.0, "bir iki üç dört beş altı yedi sekiz")]
+
+
+def test_a_line_of_two_sentences_over_two_cues_is_cut_where_the_lengths_fit() -> None:
+    reference = [Cue(0.0, 2.0, "Where were you all night?"), Cue(2.0, 4.0, "Out.")]
+    line = Cue(0.0, 4.0, "Bütün gece neredeydin? Dışarıda.")
+    assert [cue.text for cue in by_timing([line], reference).cues()] == ["Bütün gece neredeydin?", "Dışarıda."]
+
+
+def test_lines_a_cue_early_land_where_their_length_fits() -> None:
+    # The times of a real episode: a sync right overall puts these lines about a second early, chained end to start, so
+    # by overlap alone both sentences of the third went onto one short cue and the fourth was cut over two.
+    reference = [
+        Cue(1.34, 2.88, "Well, Sam, we found\nanother leak"),
+        Cue(3.01, 4.55, "and I believe only you\ncan fix it."),
+        Cue(4.68, 6.80, "I guess you are talking about\nthe broken water main."),
+        Cue(6.93, 9.06, "Yes, the water level is\nslowly rising every hour!"),
+        Cue(9.18, 11.06, "I need you\nto find the cause."),
+        Cue(11.18, 13.27, "Sir, I think I am a bit\ntoo senior for this job."),
+    ]
+    lines = [
+        Cue(0.20, 3.59, "Evet, Sam. Yeni bir sızıntı bulduk\nve bence bunu sadece sen onarırsın."),
+        Cue(3.59, 5.97, "Sanırım şu patlayan büyük\nsu borusundan bahsediyorsunuz efendim."),
+        Cue(5.97, 10.05, "Evet. Su seviyesi her saat yükseliyor.\nNedenini bulmanı istiyorum."),
+        Cue(10.05, 12.42, "Efendim, bence ben bu iş için\nbiraz fazla kıdemliyim."),
+    ]
+    result = {cue.start: cue.text.replace("\n", " ") for cue in by_timing(lines, reference).cues()}
+    assert result[4.68] == "Sanırım şu patlayan büyük su borusundan bahsediyorsunuz efendim."
+    assert result[6.93] == "Evet. Su seviyesi her saat yükseliyor."
+    assert result[9.18] == "Nedenini bulmanı istiyorum."
+    assert result[11.18] == "Efendim, bence ben bu iş için biraz fazla kıdemliyim."
+
+
+def test_no_word_moves_further_than_the_longest_move() -> None:
+    # The second cue is 4 s past the line and the first is said over: the whole line stays on it.
+    reference = [Cue(0.0, 2.0, "Hi there."), Cue(6.0, 8.0, "How are you doing today?")]
+    line = Cue(0.0, 2.0, "Merhaba. Bugün nasılsın bakalım?")
+    assert by_timing([line], reference).cues() == [Cue(0.0, 2.0, "Merhaba. Bugün nasılsın bakalım?")]
 
 
 def test_a_cut_moves_to_punctuation_nearby() -> None:
@@ -238,13 +272,13 @@ def test_two_lines_from_decides_when_a_two_line_cue_gets_two() -> None:
 
 def test_a_larger_smallest_overlap_leaves_a_short_overlap_out() -> None:
     reference = [Cue(0.0, 2.0, "First."), Cue(2.0, 4.0, "Second.")]
-    line = Cue(0.0, 2.4, "bir iki üç dört")  # 0.4 s over the second cue
-    assert len(by_timing([line], reference).cues()) == 2
-    assert len(by_timing([line], reference, Tuning(smallest_overlap=0.5)).cues()) == 1
+    line = Cue(0.0, 2.4, "bir iki üç dört")  # 0.4 s over the second cue, which no other line takes
+    assert [cue.end for cue in by_timing([line], reference).cues()] == [4.0]
+    assert [cue.end for cue in by_timing([line], reference, Tuning(smallest_overlap=0.5)).cues()] == [2.0]
 
 
 def test_a_stronger_pull_moves_a_cut_further_to_punctuation() -> None:
-    reference = [Cue(0.0, 3.0, "A."), Cue(3.0, 4.0, "B.")]
+    reference = [Cue(0.0, 2.0, "One two three four five."), Cue(2.0, 4.0, "Seven eight.")]
     line = Cue(0.0, 4.0, "Bir iki. üç dört beş altı yedi sekiz")
     weak = by_timing([line], reference, Tuning(punctuation="weak")).cues()
     strong = by_timing([line], reference, Tuning(punctuation="strong")).cues()

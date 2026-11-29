@@ -1,18 +1,25 @@
 """Re-split by timing: a subtitle's own words moved onto the reference's cues, so a translation with bad timing or badly
 split lines takes the original's timing and line breaks.
 
-Each line of the subtitle goes to the reference cues it overlaps, and a line over several cues is cut at word boundaries
-in proportion to how long it overlaps each, a cut at punctuation or before another speaker preferred. A line no
-reference cue overlaps keeps its own timing and text. The result is built in the order of the subtitle's words, a line
-never given a cue before one an earlier line was given, so no word is added, dropped or moved: only where the cuts fall
-changes. The AI way moves only those cuts, within a window of reference cues (`Layout.with_counts`).
+The words are laid onto the reference's cues as an ordered whole: every way of cutting the words into one run per cue,
+in order, is weighed at once (dynamic programming over words and cues), and the cheapest wins. A run costs for its words
+lying far from the cue in the synced time, for a length unlike what the reference says over the cue (a cue cannot hold
+much more or much less text than its own), for a cue left without words, and for a cut inside a sentence, where the
+reference ends one, less at a comma, a line break or before another speaker. So a line a cue late still lands where its
+length fits, and a line of two sentences is cut at its sentence end onto two cues. A word never moves further than
+`LONGEST_MOVE` from its synced time, beyond the cues its line overlaps; where the sync is further off, the line stays on
+those. A line no reference cue overlaps keeps its own timing and text, and no word moves across it. No word is added,
+dropped or moved: only where the cuts fall changes. The AI way moves only those cuts, within a window of reference cues
+(`Layout.with_counts`).
 
 Pure and offline: the same files give the same result.
 """
 
 from __future__ import annotations
 
+import math
 import re
+from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import accumulate, pairwise
@@ -21,14 +28,24 @@ from showrunner.core.cue import Cue
 from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.tools.sync import Setting, SettingKind
 
-# How much nearer a cut lies to where the timing puts it than a cut at punctuation, as a share of the line's length,
-# before the punctuation is passed over. Large, since translated lines stay on screen past their speech and so reach
-# into the next cue: measured on real files, a cue's sentence end matched more often up to these and no more beyond.
-_SPEAKER, _STRONG, _WEAK = 0.5, 0.45, 0.2
-# The pull towards punctuation each choice of its setting gives, as a factor on the three above.
+# The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 4
+REVISION = 5
+# Seconds a word may land from where the sync puts it, beyond the cues its line overlaps: a sync measured right overall
+# was still a cue off locally, and further than this the text is more likely another line's.
+LONGEST_MOVE = 2.5
+# The costs the ordered pass weighs, measured on real files. A run's length against the reference cue's, scaled to the
+# subtitle's own length: the square of how far it lies off, over this spread, which grows with the cue's length.
+_SPREAD = 3.0
+_EMPTY = 1.5  # a reference cue left without words: a translation leaves few lines out
+_INSIDE = 3.0  # a cut inside a sentence
+# What a cut saves, as a share of `_INSIDE`: before another speaker or after a sentence end, after a comma, and at a
+# line break of the subtitle's own cue, where its translator already split the text.
+_ENDED, _COMMA, _BREAK = 1.0, 0.5, 0.67
+_LATE = 2.0  # a cut inside a sentence where the reference cue ends one
+_TIME = 1.0  # a word's seconds off its cue, over the cue's expected length in characters
+_SENTENCES = 0.5  # each sentence more or fewer than the reference cue ends
 # The prefix of the timing's settings, which re-split with AI starts from and so uses too, and of the AI way's own.
 TIMING, AI = "timing", "ai"
 # The AI way's own setting: the reference cues the model sees at a time; empty is translation's window in Settings.
@@ -121,7 +138,8 @@ class Unit:
     slot: int | None  # the reference cue, in `Layout.reference`; None for a line kept as it is
     style: str = ""
     text: str = ""  # a kept line's own text
-    # The reference cue and the one before it are given to one line, so an empty one lends its time to its neighbour.
+    # A cue left empty: the line before it is said over it, so the cue before may take its time. A cue with words: the
+    # line of its first word is said over the cue before, so it may take that cue's time where that cue is empty.
     joined: bool = False
 
 
@@ -205,47 +223,162 @@ class Layout:
 def by_timing(
     lines: Sequence[Cue], reference: Sequence[Cue], tuning: Tuning = Tuning(), keep_sounds: bool = True
 ) -> Layout:
-    """The words of `lines` given to the cues of `reference` they are said over. Unless `keep_sounds`, the reference's
-    sound descriptions take no words and a line that is only one keeps its own timing."""
+    """The words of `lines` laid onto the cues of `reference` (see the module's description). Unless `keep_sounds`, the
+    reference's sound descriptions take no words and a line that is only one keeps its own timing."""
     spoken = reference if keep_sounds else without_sounds(reference)
     refs = tuple(sorted((cue for cue in spoken if cue.end > cue.start), key=lambda cue: (cue.start, cue.end)))
     words: list[str] = []
     carry: list[str] = []
     units: list[Unit] = []
+    run: list[_Said] = []  # the lines since the last one kept with its own timing
     floor = 0  # the first reference cue a line may still be given; the last one given may be shared
     given = -1  # the last reference cue given words
-    for at, line in enumerate(lines):
+    for line in lines:
         tokens = _tokens(line.text)
         if not tokens:
             continue  # a line of no words, only markup or nothing, has nothing to move
         span = None if not keep_sounds and sound_only(line.text) else _span(line, refs, tuning.smallest_overlap)
-        if span is not None:
-            span = _yield_edges(span, line, refs, lines[at - 1] if at else None, lines[at + 1 : at + 2])
         # A line said only over cues an earlier line was given past (lines out of order, or overlapping speakers) keeps
         # its own timing rather than taking a cue it is not said over.
         span = (max(span[0], floor), span[1]) if span is not None and span[1] >= floor else None
         if span is None:
+            units += _align(run, words, refs, tuning)
+            run = []
             units.append(Unit(line.start, line.end, len(words), len(tokens), None, line.style, line.text))
             words += [word for word, _ in tokens]
             carry += [mark for _, mark in tokens]
             # The kept line lies between: the next line starts after the last cue given so far.
             floor = given + 1
             continue
-        low, high = span
-        weights = [_overlap(line, refs[index]) for index in range(low, high + 1)]
-        counts = _cut([word for word, _ in tokens], weights, PULLS[tuning.punctuation])
-        first = len(words)
-        for offset, (index, count) in enumerate(zip(range(low, high + 1), counts, strict=True)):
-            if units and units[-1].slot == index:
-                units[-1] = replace(units[-1], count=units[-1].count + count)
-            else:
-                ref = refs[index]
-                units.append(Unit(ref.start, ref.end, first, count, index, line.style, joined=offset > 0))
-            first += count
+        run.append(_Said(line, len(words), len(tokens), *span))
         words += [word for word, _ in tokens]
         carry += [mark for _, mark in tokens]
-        floor = given = high
+        floor = given = span[1]
+    units += _align(run, words, refs, tuning)
     return Layout(tuple(words), tuple(carry), tuple(units), refs, tuning)
+
+
+@dataclass(frozen=True, slots=True)
+class _Said:
+    """A line laid onto the reference: its words in `Layout.words` and the reference cues it is said over."""
+
+    line: Cue
+    first: int
+    count: int
+    low: int
+    high: int
+
+
+def _align(run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuning: Tuning) -> list[Unit]:
+    """The words of `run` laid onto every reference cue from its first line's first to its last line's last, one unit
+    per cue in order, by the cheapest way of cutting them (the costs above)."""
+    if not run:
+        return []
+    first, cues = run[0].first, range(run[0].low, run[-1].high + 1)
+    plain, times, opens, breaks, reach = [], [], [], [], []
+    for said in run:
+        own = [" ".join(plain_words(word)) for word in words[said.first : said.first + said.count]]
+        rows = set(accumulate(len(plain_words(row)) for row in said.line.text.split("\n")))
+        total, at = sum(len(word) + 1 for word in own), 0
+        for index, word in enumerate(own):
+            # Where in the line's time the word is said, by its place in the line's text.
+            times.append(said.line.start + (at + (len(word) + 1) / 2) / total * (said.line.end - said.line.start))
+            at += len(word) + 1
+            plain.append(word)
+            opens.append(index == 0)
+            breaks.append(index in rows)
+            reach.append((said.low - cues.start, said.high - cues.start))
+    count = len(plain)
+    # The words each cue may take, as a range of them: those said within the longest move of it, and every word of a
+    # line said over it, so that each line's words on its own cues are always one way through.
+    low, high = [count] * len(cues), [0] * len(cues)
+    starts = [refs[cue].start for cue in cues]
+    longest = max(refs[cue].end - refs[cue].start for cue in cues)
+    for index, (time, (near, far)) in enumerate(zip(times, reach, strict=True)):
+        nearby = range(bisect_left(starts, time - LONGEST_MOVE - longest), bisect_right(starts, time + LONGEST_MOVE))
+        for cue in (*range(near, far + 1), *nearby):
+            if near <= cue <= far or _apart(time, refs[cues[cue]]) <= LONGEST_MOVE:
+                low[cue], high[cue] = min(low[cue], index), max(high[cue], index + 1)
+    before = [0, *accumulate(len(word) + 1 for word in plain)]
+    stops = [0, *accumulate(word.rstrip(_CLOSING).endswith(_SENTENCE_ENDS) for word in plain)]
+    lengths = [len(" ".join(plain_words(refs[cue].text))) for cue in cues]
+    ratio = before[-1] / max(1, sum(length + 1 for length in lengths))
+    pull = PULLS[tuning.punctuation]
+    cut = [_cut_cost(plain, index, opens[index], breaks[index], pull) if index else 0.0 for index in range(count)]
+    # The fewest and most words placed after each cue: the words later cues cannot take, and those earlier ones can.
+    least = list(accumulate(reversed(low), min, initial=count))[-2::-1]
+    most = list(accumulate(high, max))
+    costs: list[dict[int, tuple[float, int]]] = []  # per cue: words placed after it -> the cheapest cost, and from
+    previous: dict[int, tuple[float, int]] = {0: (0.0, 0)}
+    for cue, ref in enumerate(refs[cue] for cue in cues):
+        expected = ratio * lengths[cue]
+        spread = math.sqrt(_SPREAD * max(lengths[cue], 1))
+        ends = _ends_sentence(ref.text)
+        said = _sentences(ref.text)
+        # A word's cost on this cue, summed: its seconds off the cue, weighed by its length.
+        off = [0.0, *accumulate(_apart(times[at], ref) * (len(plain[at]) + 1) for at in range(low[cue], high[cue]))]
+        found: dict[int, tuple[float, int]] = {}
+        for end in range(least[cue], most[cue] + 1):
+            options = []
+            if end in previous:
+                options.append((previous[end][0] + (expected / spread) ** 2 / 2 + _EMPTY, end))
+            if low[cue] < end <= high[cue]:
+                late = _LATE if ends and end < count and cut[end] > 0 else 0.0
+                for start in range(low[cue], end):
+                    if start not in previous:
+                        continue
+                    size = before[end] - before[start] - 1
+                    timing = (off[end - low[cue]] - off[start - low[cue]]) / max(1.0, expected)
+                    cost = ((size - expected) / spread) ** 2 / 2 + _TIME * timing + late + cut[start]
+                    cost += _SENTENCES * abs(stops[end] - stops[start] - said)
+                    options.append((previous[start][0] + cost, start))
+            if options:
+                found[end] = min(options)
+        costs.append(found)
+        previous = found
+    units, end = [], count
+    for cue in reversed(range(len(cues))):
+        start = costs[cue][end][1]
+        units.append((cue, start, end - start))
+        end = start
+    lines = [said.line for said in run for _ in range(said.count)]
+    found = []
+    for cue, start, size in reversed(units):
+        ref = refs[cues[cue]]
+        if size:
+            joined = cue > 0 and _said_over(lines[start], refs[cues[cue - 1]], tuning.smallest_overlap)
+        else:
+            joined = start > 0 and _said_over(lines[start - 1], ref, tuning.smallest_overlap)
+        found.append(
+            Unit(ref.start, ref.end, first + start, size, cues[cue], lines[min(start, count - 1)].style, joined=joined)
+        )
+    return found
+
+
+def _cut_cost(plain: Sequence[str], at: int, opens: bool, breaks: bool, pull: float) -> float:
+    """What a cut before word `at` costs: nothing between two lines, `_INSIDE` inside a sentence, less what the
+    punctuation or a line break there saves, times the pull."""
+    previous = plain[at - 1].rstrip(_CLOSING)
+    if plain[at].startswith(_DASHES) or previous.endswith(_SENTENCE_ENDS):
+        saved = _ENDED
+    elif previous.endswith((",", ";", ":")):
+        saved = _COMMA
+    else:
+        saved = _BREAK if breaks else 0.0
+    cost = _INSIDE * (1 - pull * saved)
+    return min(cost, 0.0) if opens else cost
+
+
+def _apart(time: float, cue: Cue) -> float:
+    return max(0.0, cue.start - time, time - cue.end)
+
+
+def _sentences(text: str) -> int:
+    return sum(word.rstrip(_CLOSING).endswith(_SENTENCE_ENDS) for word in plain_words(text))
+
+
+def _ends_sentence(text: str) -> bool:
+    return " ".join(plain_words(text)).rstrip(_CLOSING).endswith(_SENTENCE_ENDS)
 
 
 def plain_words(text: str) -> list[str]:
@@ -258,73 +391,20 @@ def _span(line: Cue, refs: Sequence[Cue], smallest: float) -> tuple[int, int] | 
     overlaps = [(index, amount) for index, ref in enumerate(refs) if (amount := _overlap(line, ref)) > 0]
     if not overlaps:
         return None
-    said = [
-        index
-        for index, amount in overlaps
-        if amount >= min(smallest, min(line.end - line.start, refs[index].end - refs[index].start) / 2)
-    ]
+    said = [index for index, _ in overlaps if _said_over(line, refs[index], smallest)]
     if not said:
         said = [max(overlaps, key=lambda found: found[1])[0]]
     return min(said), max(said)
 
 
-def _yield_edges(
-    span: tuple[int, int], line: Cue, refs: Sequence[Cue], before: Cue | None, after: Sequence[Cue]
-) -> tuple[int, int]:
-    """The span without a cue at either edge that the neighbouring line is said over longer: a translated line stays
-    on screen into the next speech, and every cue of a span gets a word, so the end of its sentence would go there."""
-    low, high = span
-    if high > low and after and _overlap(after[0], refs[high]) > _overlap(line, refs[high]):
-        high -= 1
-    if high > low and before is not None and _overlap(before, refs[low]) > _overlap(line, refs[low]):
-        low += 1
-    return low, high
+def _said_over(line: Cue, ref: Cue, smallest: float) -> bool:
+    """Whether the line is said over the cue: an overlap shorter than `smallest`, and than half of the shorter of the
+    two, is a sync's error at the cue's edge."""
+    return _overlap(line, ref) >= max(1e-9, min(smallest, min(line.end - line.start, ref.end - ref.start) / 2))
 
 
 def _overlap(a: Cue, b: Cue) -> float:
     return max(0.0, min(a.end, b.end) - max(a.start, b.start))
-
-
-def _cut(words: Sequence[str], weights: Sequence[float], pull: float = 1.0) -> list[int]:
-    """How many of the words go to each cue: in proportion to its weight by length of text, each cut moved to a
-    nearby punctuation mark or speaker. The first cue always gets a word; the others do while there are enough."""
-    pieces, total = len(weights), len(words)
-    if pieces == 1:
-        return [total]
-    weights = list(weights) if sum(weights) > 0 else [1.0] * pieces
-    lengths = [len(word) + 1 for word in plain_words(" ".join(words))] if total else []
-    before = [0, *accumulate(lengths)]
-    chars = before[-1] or 1
-    shares = list(accumulate(weights))
-    cuts, previous = [], 0
-    for piece in range(1, pieces):
-        target = chars * shares[piece - 1] / shares[-1]
-        if total >= pieces:
-            low, high = previous + 1, total - (pieces - piece)
-        else:
-            low, high = (max(previous, 1), total) if piece == 1 else (previous, total)
-        low = min(low, high)
-        best = min(
-            range(low, high + 1),
-            key=lambda at: (abs(before[at] - target) / chars - pull * _bonus(words, at), abs(before[at] - target)),
-        )
-        cuts.append(best)
-        previous = best
-    return [b - a for a, b in zip([0, *cuts], [*cuts, total], strict=True)]
-
-
-def _bonus(words: Sequence[str], at: int) -> float:
-    """What a cut before word `at` gains from the punctuation around it."""
-    if at <= 0 or at >= len(words):
-        return 0.0
-    if (following := plain_words(words[at])) and following[0].startswith(_DASHES):
-        return _SPEAKER
-    ending = "".join(plain_words(words[at - 1])).rstrip(_CLOSING)
-    if ending.endswith(_SENTENCE_ENDS):
-        return _STRONG
-    if ending.endswith((",", ";", ":")):
-        return _WEAK
-    return 0.0
 
 
 def _tokens(text: str) -> list[tuple[str, str]]:
