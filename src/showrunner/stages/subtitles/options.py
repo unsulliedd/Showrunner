@@ -83,6 +83,7 @@ class Translate(StrEnum):
     # Every one, whatever subtitles the file has, which stay as they are: the translation is written beside the video
     # named with `ai_file_text`, or goes into it as an extra track named `ai_track_name`.
     ALWAYS = "always"
+    NEVER = "never"  # none; the subtitles the file has are still cleaned, synced and re-split
 
 
 @REGISTRY.register("subtitles")

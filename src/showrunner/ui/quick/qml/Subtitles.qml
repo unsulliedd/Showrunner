@@ -100,6 +100,8 @@ Item {
                             readonly property var modelData: place.rows[index]
 
                             objectName: "subtitleRow_" + modelData.key
+                            // A row no file here can act on steps aside; the line under the rows says why.
+                            visible: !(modelData.hidden ?? false)
                             Layout.fillWidth: true
                             spacing: Theme.space_xs
 
@@ -501,6 +503,16 @@ Item {
                                 }
                             }
                         }
+                    }
+
+                    UiText {
+                        objectName: "subtitleRowsHidden"
+                        Layout.fillWidth: true
+                        visible: text !== ""
+                        text: place.view.hidden ?? ""
+                        color: Theme.muted
+                        font.pixelSize: Theme.text_sm
+                        wrapMode: Text.WordWrap
                     }
                 }
             }

@@ -393,11 +393,37 @@ class SubtitleSettings(QObject):
         return {
             "title": tr(f"subtitles.box.{key.kind.value}"),
             "rows": rows,
+            "hidden": self._step_aside(rows),
             "follow": tr("subtitles.menu.follow", parent=tr(f"discard.parent.{key.parent.kind.value}"))
             if key.parent is not None
             else "",
             "files": self._files(),
         }
+
+    def _step_aside(self, rows: list[dict[str, Any]]) -> str:
+        """Hide the rows no file of the place can act on, grey Approval's Translations first where nothing is
+        translated, and say why. Each file is judged by its own place's options, so a place whose files differ keeps
+        every row some file uses; the hidden rows keep their values, which still reach nearer places."""
+        items = self._workspace.items
+        every = [self._file_options(item) for item in items] if items else [self._options()]
+        audio = all(o.reference.kind is ReferenceKind.AUDIO for o in every)
+        untranslated = all(o.reference.kind is ReferenceKind.AUDIO or o.translate is Translate.NEVER for o in every)
+        # The model also re-splits with AI, so its row stays while some file does that.
+        no_model = untranslated and all(
+            o.reference.kind is ReferenceKind.AUDIO or o.lines is not Lines.WITH_AI for o in every
+        )
+        hidden = {"translate", "names", "lines"} if audio else {"names"} if untranslated else set()
+        hidden |= {"model"} if no_model else set()
+        for shown in rows:
+            shown["hidden"] = shown["key"] in hidden
+            if shown["key"] == "approval" and untranslated:
+                for choice in shown["choices"]:
+                    if choice["key"] == Approval.TRANSLATIONS.value:
+                        choice.update(enabled=False, tip=tr("subtitles.approval.translations.untranslated"))
+        if not hidden:
+            return ""
+        reason = "audio" if audio else "untranslated" if no_model else "names"
+        return tr(f"subtitles.hidden.{reason}")
 
     def _row(self, key: BatchKey, row: str, name: str, options: SubtitlesOptions) -> dict[str, Any]:
         batches = self._workspace.batches

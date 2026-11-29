@@ -24,6 +24,7 @@ from showrunner.stages.subtitles import (
     SubtitlePlan,
     SubtitlesOptions,
     SyncEngine,
+    Translate,
     Wanted,
 )
 from showrunner.stages.subtitles import plan_subtitles as _plan
@@ -188,6 +189,22 @@ def test_a_missing_wanted_language_is_translated_and_waits_when_asked(b: SimpleN
     # The only subtitle is a picture one, read by OCR.
     assert plan.reference is not None
     assert plan.reference.step == Step(StepKind.OCR)
+
+
+def test_translate_never_translates_nothing_but_still_works_the_paired_file(b: SimpleNamespace) -> None:
+    options = SubtitlesOptions(
+        languages={"de": Wanted.WANTED},
+        translate=Translate.NEVER,
+        cleanup=CLEAN,
+        sync=SyncEngine.ALASS,
+        lines=Lines.BY_TIMING,
+    )
+    plan = plan_subtitles(episode(b, b.subtitle(2)), options, ADD_TURKISH)
+    (finished,) = plan.finished
+    assert finished.source is Source.PAIRED
+    assert [s.kind for s in finished.steps] == [StepKind.CLEAN, StepKind.SYNC, StepKind.RESPLIT]
+    # German is missing, yet nothing is translated, nor said to be impossible.
+    assert plan.cannot == ()
 
 
 def test_a_translation_without_a_subtitle_to_translate_from_cannot_be_made(b: SimpleNamespace) -> None:

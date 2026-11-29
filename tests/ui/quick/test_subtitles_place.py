@@ -168,6 +168,14 @@ def test_the_place_draws_without_warnings(
     controller.set_subtitle_choice("sync", "ffsubsync")
     assert load() == []
     assert shown(load, "syncSetting_ffsubsync.max_offset") is not None
+    # With the audio as the reference, the rows that need a text step aside and the line under them says so.
+    controller.pick_reference("audio")
+    settle(controller, qtbot)
+    assert load() == []
+    note = shown(load, "subtitleRowsHidden")
+    qtbot.waitUntil(lambda: note is not None and note.isVisible())
+    assert not shown(load, "subtitleRow_lines").isVisible()  # type: ignore[union-attr]
+    assert shown(load, "subtitleRow_sync").isVisible()  # type: ignore[union-attr]
     load.window.setProperty("place", "review")
     assert load() == []
     assert qt_warnings() == []
@@ -243,7 +251,7 @@ def test_the_translate_row_translates_always_and_names_the_ai_file(
     settle(controller, qtbot)
     translate = row(controller, "translate")
     assert translate["value"] == "always"
-    assert [c["label"] for c in translate["choices"]] == ["When missing", "Always"]
+    assert [c["label"] for c in translate["choices"]] == ["When missing", "Always", "Never"]
     assert "subtitles.translate" in controller.field_marks
     first = library.items[0].file.path
     (plan,) = controller.subtitles["files"][0]["plan"]
@@ -492,3 +500,67 @@ def test_every_choice_and_setting_of_the_rows_explains_itself_on_hover(
     assert seen
     # A key missing from the catalog comes back as the key itself.
     assert not [tip for tip in seen if not tip or tip.endswith(".tip")]
+
+
+def hidden(controller: WindowController) -> set[str]:
+    return {r["key"] for r in controller.subtitles["rows"] if r["hidden"]}
+
+
+def test_rows_no_file_can_act_on_step_aside_by_each_file_s_own_place(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    episode = controller.tree.index_of(str(library.items[2].file.path))
+    sibling = controller.tree.index_of(str(library.items[3].file.path))
+    show = episode.parent().parent()
+    controller.select(show)
+    controller.set_subtitle_choice("lines", "resplit")
+    controller.pick_reference("audio")
+    settle(controller, qtbot)
+    assert hidden(controller) == {"translate", "names", "lines", "model"}
+    assert controller.subtitles["hidden"].startswith("Translate, Kept names, Lines and Translate with hidden")
+    translations = next(c for c in row(controller, "approval")["choices"] if c["key"] == "translations")
+    assert translations["enabled"] is False
+    assert translations["tip"] == "Nothing is translated here: the reference is the audio or Translate is Never."
+    # The hidden value is kept.
+    assert row(controller, "lines")["value"] == "resplit"
+
+    # One episode chooses a subtitle: it shows Lines with the value the show gives it.
+    controller.select(episode)
+    controller.pick_reference("automatic")
+    settle(controller, qtbot)
+    assert hidden(controller) == set()
+    assert (row(controller, "lines")["value"], row(controller, "lines")["received"]) == ("resplit", True)
+    # The show and the season are mixed now, so they keep every row; the sibling still steps aside.
+    for place in (show, episode.parent()):
+        controller.select(place)
+        settle(controller, qtbot)
+        assert hidden(controller) == set()
+        assert controller.subtitles["hidden"] == ""
+    controller.select(sibling)
+    settle(controller, qtbot)
+    assert hidden(controller) == {"translate", "names", "lines", "model"}
+
+
+def test_translate_never_hides_the_rows_only_translation_uses(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    add_language(controller, "de")
+    controller.set_subtitle_choice("translate", "never")
+    settle(controller, qtbot)
+    assert hidden(controller) == {"names", "model"}
+    assert (
+        controller.subtitles["hidden"]
+        == "Kept names and Translate with hidden: nothing here is translated. Their values are kept."
+    )
+    assert not any(p["steps"].startswith("translate") for p in controller.subtitles["files"][0]["plan"])
+    translations = next(c for c in row(controller, "approval")["choices"] if c["key"] == "translations")
+    assert translations["enabled"] is False
+    # Re-splitting with AI uses the model too, so its row comes back.
+    controller.set_subtitle_choice("lines", "ai")
+    settle(controller, qtbot)
+    assert hidden(controller) == {"names"}
+    assert controller.subtitles["hidden"] == "Kept names hidden: nothing here is translated. Its value is kept."

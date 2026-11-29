@@ -4,9 +4,9 @@ the work and its inputs, and nothing is read, run or written until Apply.
 A finished subtitle is one subtitle, in one language, that goes into the new file or beside the video, as the place's
 Output asks. It is made in four cases only: a paired file gets the cleanup, sync and re-split the place asks for (into
 the video only where the track plan adds it, beside the video whether it does or not); a wanted language is translated
-from the reference where no subtitle of the file has it, or wherever the place asks for a translation always; an
-embedded text track in a wanted language is cleaned; a picture reference's text is kept where the place asks for it and
-no text subtitle of the file is in its language.
+from the reference where no subtitle of the file has it, or wherever the place asks for a translation always, and
+nowhere where it asks for none; an embedded text track in a wanted language is cleaned; a picture reference's text
+is kept where the place asks for it and no text subtitle of the file is in its language.
 """
 
 from __future__ import annotations
@@ -347,7 +347,8 @@ def plan_subtitles(
                 add_paired(paired)
     # A translation takes the reference's timing, so it is not synced either.
     always = options.translate is Translate.ALWAYS
-    translated = [tag for tag in options.wanted() if always or not _present(item, tag)]
+    never = options.translate is Translate.NEVER
+    translated = [tag for tag in options.wanted() if not never and (always or not _present(item, tag))]
     keep = options.reference_settings.get(TEXT) == KEEP
     chosen_reference = translated or sync or keep
     reference = choose_reference(item, options, prefer, tracks.flags_from_names) if chosen_reference else None
