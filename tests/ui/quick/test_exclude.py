@@ -261,3 +261,23 @@ def test_the_row_marks_and_the_needs_a_look_button_say_what_they_mean(
     (button,) = (i for i in _all(root) if i.isVisible() and i.property("text") == "1" and i.property("checkable"))
     assert _evaluate(button, "ToolTip.text") == "Show only the files that need a look"
     assert load() == []
+
+
+def test_an_episode_s_menu_opens_its_file_or_its_folder(
+    controller: WindowController, library: Library, qtbot: QtBot, monkeypatch: Any
+) -> None:
+    from showrunner.ui.quick import places
+
+    open_season(controller, library, qtbot)
+    assert "open" not in [a["key"] for a in controller.place_actions]  # a season is not one file
+    controller.select(controller.tree.index_of(path_of(library, 2)))
+    qtbot.waitUntil(lambda: len(controller.workspace.items) == 1)
+    assert [a["key"] for a in controller.place_actions][:2] == ["open", "show"]
+    opened: list[str] = []
+    shown: list[object] = []
+    monkeypatch.setattr(places.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
+    monkeypatch.setattr(places, "show_in_folder", lambda path: shown.append(path) or True)
+    controller.place_action("open")
+    controller.place_action("show")
+    assert opened == [path_of(library, 2).replace("\\", "/")]
+    assert [str(p) for p in shown] == [path_of(library, 2)]

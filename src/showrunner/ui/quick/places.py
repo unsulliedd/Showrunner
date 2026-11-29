@@ -1,17 +1,22 @@
 """What the user does to the open place as a whole: its profile pill, the library row's menu, Keep these files as they
-are, Exclude and Include, and Discard changes, with where each marked field's value comes from."""
+are, Exclude and Include, and Discard changes, with where each marked field's value comes from; and opening one of its
+files, or its folder."""
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 from typing import Any
 
-from PySide6.QtCore import QObject, Signal
+from PySide6.QtCore import QObject, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
 
 from showrunner.app.batches.batch import BatchKey, BatchKind, Media
 from showrunner.app.jobs.groups import TITLE_TEMPLATE, TRACK_TEMPLATES
 from showrunner.app.profiles.errors import ProfileError, ProfileExistsError
 from showrunner.app.profiles.store import DEFAULT_PROFILE_NAME
+from showrunner.tools.process import ProcessError
+from showrunner.tools.shell import show_in_folder
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.facts import heading
 from showrunner.ui.quick.folders import Folders
@@ -35,6 +40,18 @@ _MARKED_FIELDS: tuple[tuple[str, str], ...] = (
     ("tracks", "flags_from_names"),
     *(("subtitles", name) for name in ("translate", "reference", "sync", "lines", "model", "approval", "output")),
 )
+
+
+# The places that are one file each, whose library row offers to open it.
+_FILE_PLACES = frozenset({BatchKind.EPISODE, BatchKind.EXTRA, BatchKind.MOVIE})
+
+
+def file_actions() -> list[dict[str, Any]]:
+    """Open and Show in folder, as a file's right-click menu offers them."""
+    return [
+        {"key": "open", "text": tr("file.open"), "tip": tr("file.open_tip"), "enabled": True},
+        {"key": "show", "text": tr("file.show"), "tip": tr("file.show_tip"), "enabled": True},
+    ]
 
 
 class Places(QObject):
@@ -157,6 +174,8 @@ class Places(QObject):
         ]
         if key is not None and key.parent is not None:
             actions.insert(1, {"key": "keep", "text": tr("workspace.keep"), "enabled": self.can_keep})
+        if key is not None and key.kind in _FILE_PLACES and len(self._workspace.items) == 1:
+            actions[:0] = file_actions()
         actions.append({"key": "queue", "text": tr("queue.add"), "enabled": self._run.can_queue})
         if key is not None:
             actions.append(
@@ -205,6 +224,28 @@ class Places(QObject):
             self._folders.refresh_place()
         elif key == "close":
             self._folders.close_place_folders()
+        elif key in ("open", "show") and len(self._workspace.items) == 1:
+            path = str(self._workspace.items[0].file.path)
+            if key == "open":
+                self.open_file(path)
+            else:
+                self.show_file(path)
+
+    # A file of the place
+
+    def open_file(self, path: str) -> None:
+        """Open the file in the program the system opens its type with."""
+        if not QDesktopServices.openUrl(QUrl.fromLocalFile(path)):
+            _log.error("No program opened %s", path)
+
+    def show_file(self, path: str) -> None:
+        """Open the file's folder with the file selected; where the system cannot select it, the folder alone."""
+        try:
+            if show_in_folder(Path(path)):
+                return
+        except ProcessError as error:
+            _log.error("File Explorer did not open for %s: %s", path, error)
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 
     # Keep these files as they are
 

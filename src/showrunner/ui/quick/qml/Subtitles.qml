@@ -446,6 +446,15 @@ Item {
                                             text: setting.modelData.label
                                             color: Theme.muted
                                             font.pixelSize: Theme.text_sm
+
+                                            HoverHandler {
+                                                id: labelHover
+                                            }
+
+                                            Tip {
+                                                visible: labelHover.hovered && text !== ""
+                                                text: setting.modelData.tip ?? ""
+                                            }
                                         }
 
                                         InputField {
@@ -455,6 +464,8 @@ Item {
                                             implicitWidth: Theme.matrix_label
                                             mono: true
                                             label: setting.modelData.label
+                                            hoverEnabled: true
+                                            Accessible.description: setting.modelData.tip ?? ""
                                             placeholderText: setting.modelData.placeholder
                                             text: setting.modelData.value
                                             enabled: !app.locked
@@ -463,6 +474,11 @@ Item {
                                             onEditingFinished: {
                                                 app.set_setting(setting.modelData.key, text)
                                                 text = Qt.binding(() => setting.modelData.value)
+                                            }
+
+                                            Tip {
+                                                visible: parent.hovered && !parent.activeFocus && text !== ""
+                                                text: setting.modelData.tip ?? ""
                                             }
                                         }
 
@@ -602,6 +618,25 @@ Item {
                                         objectName: "subtitleFile_" + file.index
                                         anchors.fill: parent
                                         onClicked: app.focus_file(file.modelData.path)
+                                    }
+                                }
+
+                                TapHandler {
+                                    acceptedButtons: Qt.RightButton
+                                    onTapped: point => fileMenu.popup(file, point.position.x, point.position.y)
+                                }
+
+                                ActionMenu {
+                                    id: fileMenu
+
+                                    objectName: "subtitleFileMenu_" + file.index
+                                    actions: [
+                                        {"key": "open", "text": Strings.t("file.open"), "tip": Strings.t("file.open_tip"), "enabled": true},
+                                        {"key": "show", "text": Strings.t("file.show"), "tip": Strings.t("file.show_tip"), "enabled": true}
+                                    ]
+                                    onPicked: key => {
+                                        const path = file.modelData.path
+                                        Qt.callLater(() => key === "open" ? app.open_file(path) : app.show_file(path))
                                     }
                                 }
 

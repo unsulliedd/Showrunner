@@ -347,6 +347,8 @@ class WindowController(QObject):
     save_profile = _slot("places", "save_profile")
     save_profile_as = _slot("places", "save_profile_as", str, result=str)
     place_action = _slot("places", "place_action", str)
+    open_file = _slot("places", "open_file", str)
+    show_file = _slot("places", "show_file", str)
     keep_place = _slot("places", "keep_place")
     exclude_place = _slot("places", "exclude_place", bool)
     exclude_file = _slot("places", "exclude_file", str, bool)

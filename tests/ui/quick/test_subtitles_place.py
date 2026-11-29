@@ -472,3 +472,23 @@ def test_an_engine_whose_program_is_missing_is_greyed_and_named(
     choices = {c["key"]: c for c in row(controller, "sync")["choices"]}
     assert "enabled" not in choices["alass"]
     assert choices["lapse"]["enabled"] is False
+
+
+def test_every_choice_and_setting_of_the_rows_explains_itself_on_hover(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    seen = []
+    for engine in ("ffsubsync", "alass", "lapse"):
+        controller.set_subtitle_choice("sync", engine)
+        controller.set_subtitle_choice("lines", "resplit")
+        for shown in controller.subtitles["rows"]:
+            for choice in shown.get("choices", []):
+                seen.append(choice["tip"])
+            for field in shown.get("settings", []):
+                seen.append(field["tip"])
+                seen.extend(choice["tip"] for choice in field.get("choices", []))
+    assert seen
+    # A key missing from the catalog comes back as the key itself.
+    assert not [tip for tip in seen if not tip or tip.endswith(".tip")]

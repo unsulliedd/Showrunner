@@ -102,8 +102,6 @@ CHOICES: dict[str, type[StrEnum]] = {
     "approval": Approval,
     "output": Output,
 }
-# The rows whose choices explain themselves in a tooltip; the engines' names and the two Lines choices need none.
-_CHOICE_TIPS = ("translate", "approval", "output")
 # The rows with settings under them, and the field the settings are kept in.
 _SETTINGS = {"sync": "sync_settings", "lines": "lines_settings", "reference": "reference_settings"}
 # The value that cancels one received item of a per-item field.
@@ -409,9 +407,8 @@ class SubtitleSettings(QObject):
             shown["choices"] = [
                 {"key": v.value, "label": tr(f"subtitles.{row}.{v.name.lower()}")} for v in CHOICES[row]
             ]
-            if row in _CHOICE_TIPS:
-                for choice, v in zip(shown["choices"], CHOICES[row], strict=True):
-                    choice["tip"] = tr(f"subtitles.{row}.{v.name.lower()}.tip")
+            for choice, v in zip(shown["choices"], CHOICES[row], strict=True):
+                choice["tip"] = tr(f"subtitles.{row}.{v.name.lower()}.tip")
             shown["value"] = value.value
             if row == "sync":
                 self._grey_missing_engines(shown["choices"])
@@ -527,13 +524,16 @@ class SubtitleSettings(QObject):
         else:
             mark = {"from": "", "over": tr(f"place.over.{above.kind.value}") if above is not None else ""}
         groups = self._audio_groups()
-        choices = [{"key": "", "label": tr("subtitles.starts.audio.default")}]
+        choices = [
+            {"key": "", "label": tr("subtitles.starts.audio.default"), "tip": tr("subtitles.starts.audio.default.tip")}
+        ]
         choices += [
             {
                 "key": str(index),
                 "label": tr(
                     "subtitles.reference.group", track=audio_text(track), files=tr_plural("cleanup.files", count)
                 ),
+                "tip": tr("subtitles.starts.audio.track.tip"),
             }
             for index, (_, track, count) in enumerate(groups)
         ]
@@ -544,6 +544,7 @@ class SubtitleSettings(QObject):
         return {
             "key": AUDIO_FIELD,
             "label": tr("subtitles.starts.audio"),
+            "tip": tr("subtitles.starts.audio.tip"),
             "number": False,
             "value": "",
             "placeholder": "",
@@ -572,6 +573,7 @@ class SubtitleSettings(QObject):
             shown: dict[str, Any] = {
                 "key": full,
                 "label": tr(label),
+                "tip": tr(f"{label}.tip"),
                 "number": setting.kind is SettingKind.NUMBER,
                 "value": given if own else "",
                 "placeholder": given or setting.default,
@@ -580,7 +582,12 @@ class SubtitleSettings(QObject):
             }
             if setting.kind is SettingKind.CHOICE:
                 shown["choices"] = [
-                    {"key": choice, "label": tr(f"{label}.{choice or 'default'}")} for choice in ("", *setting.choices)
+                    {
+                        "key": choice,
+                        "label": tr(f"{label}.{choice or 'default'}"),
+                        "tip": tr(f"{label}.{choice or 'default'}.tip"),
+                    }
+                    for choice in ("", *setting.choices)
                 ]
                 shown["current"] = given
             fields.append(shown)
