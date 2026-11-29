@@ -22,6 +22,7 @@ from showrunner.ui.quick.workspace import WORKSPACE_TABS, Workspace
 class CommandPalette(QObject):
     palette_changed = Signal()
     palette_asked = Signal(str, str)  # the palette asks the window for a place ("place", key) or the drawer
+    rules_asked = Signal(str)  # the cleanup rule editor, on the set of this name or on the first
 
     def __init__(
         self,
@@ -73,6 +74,7 @@ class CommandPalette(QObject):
                 for key in tabs
             ),
             Entry("action", "drawer", tr("palette.action.drawer")),
+            Entry("action", "cleanup_rules", tr("palette.action.cleanup_rules")),
             Entry(
                 "action",
                 "save_profile",
@@ -144,6 +146,7 @@ class CommandPalette(QObject):
                 "exclude": lambda: places.exclude_place(True),
                 "include": lambda: places.exclude_place(False),
                 "drawer": lambda: self.palette_asked.emit("drawer", ""),
+                "cleanup_rules": lambda: self.rules_asked.emit(""),
             }.get(key)
             if run is not None:
                 run()

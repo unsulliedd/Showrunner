@@ -256,9 +256,10 @@ ApplicationWindow {
         }
     }
 
-    LanguageDialog {}
-
     CleanupDialog {}
+
+    // After the rule editor, so that the picker its Languages field opens lies above it.
+    LanguageDialog {}
 
     SettingsDialog {
         id: settings

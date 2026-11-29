@@ -1,12 +1,13 @@
 """The cleanup rule editor: rule sets, the rules of a set, one rule, and a live test of the set against sample text or
-the loaded subtitle. Built-in sets are read only (their rules can be paused, and a set can be duplicated into one of the
-user's own); an own set is written as cleanit YAML on every change that leaves it valid.
+any subtitle of the batch. Built-in sets are read only (their rules can be paused, and a set can be duplicated into one
+of the user's own); an own set is written as cleanit YAML on every change that leaves it valid.
 
 QML draws `view` and sends every edit to a slot; the draft, its problems and what is saved live here.
 """
 
 from __future__ import annotations
 
+import html
 from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
@@ -21,6 +22,7 @@ from showrunner.core.cue import Cue
 from showrunner.core.language import Language
 from showrunner.tools.cleanit import (
     OCR_EXTRA,
+    Example,
     Imported,
     Match,
     NotSubtitleEditError,
@@ -33,18 +35,23 @@ from showrunner.tools.cleanit import (
     clean_cues,
     dump_set,
     language_of,
+    matcher,
     read_file,
     valid_name,
 )
-from showrunner.tools.cleanit.engine import compile_sets
+from showrunner.tools.cleanit.engine import Matches, compile_sets
 from showrunner.ui.i18n.catalog import tr, tr_plural
+from showrunner.ui.quick.languages import LanguagePicker
 from showrunner.ui.quick.lines import clock, rule_label
 from showrunner.ui.quick.subtitles import set_label, set_languages
 
 _NEW_RULE = "New rule"
 _SHOWN = 400  # test lines drawn at most
 _ENGLISH = Language("eng")
-type Loaded = Callable[[], tuple[list[Cue], Language | None, str] | None]
+_PICKER_TARGET = "cleanup-rule"
+_SWITCHED = ("ignorecase", "multiline")
+# The subtitle a key names (an empty key: the one the Lines panel shows), with its language and name.
+type Loaded = Callable[[str], tuple[list[Cue], Language | None, str] | None]
 
 
 class CleanupEditor(QObject):
@@ -59,9 +66,13 @@ class CleanupEditor(QObject):
         parent: QObject | None = None,
         *,
         rules: RuleStore = RULES,
+        subtitles: Callable[[], list[tuple[str, str]]] = list,
+        picker: LanguagePicker | None = None,
     ) -> None:
         super().__init__(parent)
         self._loaded = loaded
+        self._subtitles = subtitles
+        self._subtitle = ""  # the key of the subtitle tested with; empty for the one the Lines panel shows
         self._locked = locked
         self._rules = rules
         self._set = ""
@@ -75,6 +86,9 @@ class CleanupEditor(QObject):
         self._import: tuple[str, Imported] | None = None
         self._import_error = ""
         self._built: dict[str, Any] | None = None
+        if picker is not None:
+            picker.applied.connect(self._on_language_picked)
+        self._picker = picker
 
     # What QML reads
 
@@ -192,17 +206,76 @@ class CleanupEditor(QObject):
             "match": lambda: {"match": Match(value)},
             "patterns": lambda: {"patterns": tuple(line for line in value.split("\n") if line.strip())},
             "replacement": lambda: {"replacement": value if rule.replacement is not None else None},
-            "languages": lambda: {
-                "languages": tuple(t.strip() for t in value.replace(";", ",").split(",") if t.strip())
-            },
         }
         if field == "action":
             changes["action"] = lambda: {"replacement": "" if value == "replace" else None}
-        if field not in changes:
+        if field in changes:
+            self._change_rule(lambda r: replace(r, **changes[field]()))
+
+    def _change_rule(self, make: Callable[[RuleDef], RuleDef]) -> None:
+        """Change the selected rule of an own set and keep the set."""
+        rule, current = self._rule_now(), self._current()
+        if rule is None or current is None or not self._editable():
             return
         rules = list(current.rules)
-        rules[self._rule] = replace(rule, **changes[field]())
+        rules[self._rule] = make(rule)
         self._put(replace(current, rules=tuple(rules)))
+
+    @Slot(str, bool)
+    def set_flag(self, flag: str, on: bool) -> None:
+        """Ignore case, or work on each line of a cue on its own (`^` and `$` at every line)."""
+        if flag in _SWITCHED:
+            self._change_rule(
+                lambda r: replace(r, flags=(*(f for f in r.flags if f != flag), *((flag,) if on else ())))
+            )
+
+    # The rule's languages, chosen with the language picker
+
+    @Slot()
+    def pick_language(self) -> None:
+        if self._picker is not None and self._rule_now() is not None and self._editable():
+            self._picker.begin(_PICKER_TARGET, tr("cleanup.field.languages"), "")
+
+    def _on_language_picked(self, target: str, tag: str) -> None:
+        if target != _PICKER_TARGET or not tag:
+            return
+        picked = Language.parse(tag)
+
+        def add(rule: RuleDef) -> RuleDef:
+            if any(Language.parse(t) == picked for t in rule.languages):
+                return rule  # already there, perhaps written another way (`tur` for `tr`)
+            return replace(rule, languages=(*rule.languages, tag))
+
+        self._change_rule(add)
+
+    @Slot(int)
+    def remove_language(self, index: int) -> None:
+        self._change_rule(lambda r: replace(r, languages=tuple(t for n, t in enumerate(r.languages) if n != index)))
+
+    # The rule's examples
+
+    @Slot()
+    def add_example(self) -> None:
+        self._change_rule(lambda r: replace(r, examples=(*r.examples, Example(""))))
+
+    @Slot(int)
+    def remove_example(self, index: int) -> None:
+        self._change_rule(lambda r: replace(r, examples=tuple(e for n, e in enumerate(r.examples) if n != index)))
+
+    @Slot(int, str, str)
+    def set_example(self, index: int, field: str, text: str) -> None:
+        """The text an example starts from (`before`) or what the rule should make of it (`after`), as typed."""
+        if field not in ("before", "after"):
+            return
+
+        def change(rule: RuleDef) -> RuleDef:
+            if not 0 <= index < len(rule.examples):
+                return rule
+            examples = list(rule.examples)
+            examples[index] = replace(examples[index], **{field: text})
+            return replace(rule, examples=tuple(examples))
+
+        self._change_rule(change)
 
     @Slot(int)
     def toggle_pause(self, index: int) -> None:
@@ -333,13 +406,19 @@ class CleanupEditor(QObject):
         self._sample = text
         self._changed()
 
+    @Slot(str)
+    def set_subtitle(self, key: str) -> None:
+        """Test with the subtitle `key` names, one of the batch's."""
+        self._subtitle, self._source = key, "subtitle"
+        self._changed()
+
     @Slot(bool)
     def set_only_mine(self, on: bool) -> None:
         self._only_mine = on
         self._changed()
 
     def _test(self, current: RuleSet, rule: RuleDef | None) -> dict[str, Any]:
-        available = self._loaded()
+        available = self._loaded(self._subtitle)
         loaded = available if self._source == "subtitle" else None
         if loaded is not None:
             cues, language, label = loaded
@@ -348,9 +427,14 @@ class CleanupEditor(QObject):
             cues = [Cue(float(n), float(n) + 1, block) for n, block in enumerate(blocks)]
             first = Language.parse(rule.languages[0]) if rule is not None and rule.languages else None
             language, label = first or _ENGLISH, tr("cleanup.test.sample_name")
+        subtitles = self._subtitles()
+        # The chosen subtitle by its name in the batch, also while a track of a video is still being read.
+        chosen = next((text for key, text in subtitles if key == self._subtitle), None)
         test: dict[str, Any] = {
             "source": self._source,
             "can_load": available is not None,
+            "subtitles": [{"key": key, "text": text, "enabled": True} for key, text in subtitles],
+            "subtitle": chosen or (available[2] if available is not None else tr("cleanup.test.choose")),
             "sample": self._sample,
             "only_mine": self._only_mine,
             "rows": [],
@@ -375,10 +459,14 @@ class CleanupEditor(QObject):
             source=label,
         )
         shown = mine if self._only_mine else results
+        try:
+            matches: Matches | None = matcher(rule, current.aliases)
+        except RuleError:
+            matches = None
         test["rows"] = [
             {
                 "time": clock(r.cue.start),
-                "before": r.cue.text.replace("\n", " ⏎ "),
+                "before": _underlined(matches, r.cue.text),
                 "after": (r.text or "").replace("\n", " ⏎ ") if r.changed else "",
                 "state": "looped" if r.looped else "dropped" if r.dropped else "changed" if r.changed else "kept",
                 "rules": ", ".join(dict.fromkeys(rule_label(n) for n in r.rules)),
@@ -400,7 +488,7 @@ class CleanupEditor(QObject):
         """Read a Subtitle Edit file and show what would be made from it; nothing is written until it is confirmed."""
         self._import_error = ""
         try:
-            imported = read_file(path.read_bytes(), self._rules.book().sets, language_of(path.name))
+            imported = read_file(path.read_bytes(), language_of(path.name), path.name)
         except (OSError, NotSubtitleEditError) as error:
             self._import, self._import_error = None, tr("cleanup.import.unreadable", file=path.name, error=str(error))
         else:
@@ -418,20 +506,23 @@ class CleanupEditor(QObject):
     def confirm_import(self) -> None:
         if self._import is None or self._locked():
             return
-        imported = self._import[1]
-        for rule_set in imported.sets:
+        made = self._import_sets(self._import[1])
+        for rule_set, _replaced in made:
             self._rules.save(rule_set)
-        if imported.ocr:
-            book = self._rules.book()
-            existing = book.sets.get(OCR_EXTRA)
-            kept = existing.rules if existing is not None else ()
-            taken = {r.name for r in kept}
-            added = tuple(r for r in imported.ocr if r.name not in taken)
-            self._rules.save(RuleSet(OCR_EXTRA, (*kept, *added)))
         self._import = None
         self.saved.emit()
-        first = imported.sets[0].name if imported.sets else OCR_EXTRA
-        self.select_set(first)
+        self.select_set(made[0][0].name if made else self._set)
+
+    def _import_sets(self, imported: Imported) -> list[tuple[RuleSet, int]]:
+        """The sets an import writes, each with how many rules it replaces: a group joins the own set of its name and
+        the OCR rules the user's OCR additions, an imported rule taking the place of the one of the same name."""
+        own = {s.name.casefold(): s for s in self._rules.book().sets.values() if not s.builtin}
+        incoming = [*imported.sets, *([RuleSet(OCR_EXTRA, imported.ocr)] if imported.ocr else [])]
+        made = []
+        for rule_set in incoming:
+            existing = own.get(rule_set.name.casefold())
+            made.append(existing.merged(rule_set.rules) if existing is not None else (rule_set, 0))
+        return made
 
     # Building the view
 
@@ -492,12 +583,15 @@ class CleanupEditor(QObject):
                 "patterns": "\n".join(rule.patterns),
                 "action": "drop" if rule.drops else "replace",
                 "replacement": rule.replacement or "",
-                "languages": ", ".join(rule.languages),
-                "paused": rule.paused,
-                "flags": ", ".join(rule.flags),
-                "examples": [
-                    {"before": e.before.strip(), "after": e.after.strip() if e.after else ""} for e in rule.examples
+                "languages": [
+                    {"tag": tag, "name": language.display if (language := Language.parse(tag)) else tag}
+                    for tag in rule.languages
                 ],
+                "paused": rule.paused,
+                # The flags the form has switches for, and the others cleanit knows, shown as they are.
+                **{flag: flag in rule.flags for flag in _SWITCHED},
+                "flags": ", ".join(f for f in rule.flags if f not in _SWITCHED),
+                "examples": [{"before": e.before, "after": e.after or ""} for e in rule.examples],
                 "readonly": view["set"]["readonly"],
             }
             view["test"] = self._test(current, rule)
@@ -510,6 +604,7 @@ class CleanupEditor(QObject):
         if self._import is None:
             return {}
         file, imported = self._import
+        replaced = {s.name.casefold(): n for s, n in self._import_sets(imported)}
         return {
             "file": file,
             "summary": tr(
@@ -517,11 +612,35 @@ class CleanupEditor(QObject):
                 sets=tr_plural("cleanup.sets", len(imported.sets)),
                 rules=tr_plural("cleanup.rules", imported.rules),
             ),
-            "sets": [{"name": s.name, "count": tr_plural("cleanup.rules", len(s.rules))} for s in imported.sets],
+            "sets": [
+                {
+                    "name": s.name,
+                    "count": tr_plural("cleanup.rules", len(s.rules)),
+                    "replaces": _replaces(replaced.get(s.name.casefold(), 0)),
+                }
+                for s in imported.sets
+            ],
             "ocr": tr_plural("cleanup.rules", len(imported.ocr)) if imported.ocr else "",
+            "ocr_replaces": _replaces(replaced.get(OCR_EXTRA, 0)),
             "skipped": [
                 {"where": s.where, "text": s.text[:80], "reason": tr(f"cleanup.import.reason.{s.reason}")}
                 for s in imported.skipped[:200]
             ],
             "skipped_count": len(imported.skipped),
         }
+
+
+def _replaces(count: int) -> str:
+    return tr_plural("cleanup.import.replaces", count) if count else ""
+
+
+def _underlined(matches: Matches | None, text: str) -> str:
+    """A test line as rich text, with what the rule's patterns match in it underlined and line breaks shown as ⏎."""
+    shown, spans = matches(text) if matches is not None else (text, [])
+    parts, at = [], 0
+    for start, end in spans:
+        parts += [html.escape(shown[at:start]), f"<u>{html.escape(shown[start:end])}</u>"]
+        at = end
+    parts.append(html.escape(shown[at:]))
+    # Rich text joins runs of spaces into one; a line with two spaces must show both.
+    return "".join(parts).replace("\n", " ⏎ ").replace("  ", " &nbsp;")

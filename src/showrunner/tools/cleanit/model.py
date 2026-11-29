@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from collections.abc import Iterable
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from showrunner.core.language import Language
@@ -84,6 +85,14 @@ class RuleSet:
     def covers(self, language: Language | None) -> bool:
         """Whether some unpaused rule works on `language`, so cleaning with the set can change a subtitle in it."""
         return any(not rule.paused and rule.covers(language) for rule in self.rules)
+
+    def merged(self, rules: Iterable[RuleDef]) -> tuple[RuleSet, int]:
+        """The set with `rules` in the place of its rules of the same names, each keeping the place it runs in, and the
+        others added at the end; and how many rules were replaced."""
+        incoming = {rule.name: rule for rule in rules}
+        replaced = sum(1 for r in self.rules if r.name in incoming)
+        kept = [replace(incoming.pop(r.name), priority=r.priority) if r.name in incoming else r for r in self.rules]
+        return replace(self, rules=(*kept, *incoming.values())), replaced
 
     @property
     def fingerprint(self) -> str:

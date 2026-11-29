@@ -11,7 +11,7 @@ from __future__ import annotations
 import importlib
 import pkgutil
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 from types import ModuleType
@@ -190,6 +190,29 @@ def clean_cues(cues: Sequence[Cue], compiled: CompiledRules) -> list[CueResult]:
         except RuleLoopError:
             results.append(CueResult(cue, cue.text, looped=True))
     return results
+
+
+type Matches = Callable[[str], tuple[str, list[tuple[int, int]]]]
+
+
+def matcher(rule: RuleDef, aliases: Mapping[str, str] | None = None) -> Matches:
+    """What finds the rule's matches in a text: the text as the rules see it (italics as `<i>`), and the non-empty
+    matches as start and end, sorted, overlaps joined. The rule is built once, here. Raises `RuleError` for a rule
+    that cannot be built."""
+    regexes = compile_rule(rule, aliases).regexes
+
+    def matches(text: str) -> tuple[str, list[tuple[int, int]]]:
+        shown = _as_tags(text)
+        found = sorted(m.span() for r in regexes for m in r.finditer(shown) if m.end() > m.start())
+        spans: list[tuple[int, int]] = []
+        for start, end in found:
+            if spans and start <= spans[-1][1]:
+                spans[-1] = (spans[-1][0], max(end, spans[-1][1]))
+            else:
+                spans.append((start, end))
+        return shown, spans
+
+    return matches
 
 
 def kept_cues(results: Iterable[CueResult]) -> list[Cue]:

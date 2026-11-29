@@ -134,7 +134,13 @@ class WindowController(QObject):
         self.templates = Templates(workspace, parent=self)
         self.subtitle_settings = SubtitleSettings(workspace, self._language_picker, parent=self)
         self.lines_panel = LinesPanel(workspace, parent=self)
-        self._cleanup_editor = CleanupEditor(self.lines_panel.loaded, lambda: workspace.locked, parent=self)
+        self._cleanup_editor = CleanupEditor(
+            self.lines_panel.loaded,
+            lambda: workspace.locked,
+            parent=self,
+            subtitles=self.lines_panel.subtitles,
+            picker=self._language_picker,
+        )
         self._cleanup_editor.saved.connect(workspace.rules_changed)
         self.lines_panel.track_read.connect(self._cleanup_editor.refresh)
         self.subtitle_settings.editor_asked.connect(self._cleanup_editor.open)
@@ -170,6 +176,7 @@ class WindowController(QObject):
         self.commands = CommandPalette(workspace, self.folders, self.places, self.templates, self._settings, self)
         self.commands.palette_changed.connect(self.palette_changed)
         self.commands.palette_asked.connect(self.palette_asked)
+        self.commands.rules_asked.connect(self._cleanup_editor.open)
         self.sizes = Sizes(screens)
         model = workspace.model
         model.library_changed.connect(self.library_changed)

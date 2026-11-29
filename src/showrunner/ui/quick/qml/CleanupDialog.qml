@@ -17,6 +17,8 @@ Popup {
     readonly property bool readOnly: current.readonly ?? true
     // What the name popup is for: "new" or "duplicate".
     property string naming: ""
+    // The height of the test, set by dragging the bar above it; kept while the window is open.
+    property int testHeight: Theme.rule_test_height
     // A Subtitle Edit file was read: its preview, or why it could not be.
     readonly property bool importing: (view.preview ?? ({})).file !== undefined || (view.import_error ?? "") !== ""
     onImportingChanged: importing ? importPopup.open() : importPopup.close()
@@ -68,6 +70,29 @@ Popup {
             property: "text"
             value: field.value
             when: !field.activeFocus
+        }
+    }
+
+    // One side of an example: a subtitle line, which may hold line breaks.
+    component ExampleText: TextArea {
+        id: area
+
+        Layout.fillWidth: true
+        Layout.preferredWidth: 1
+        Layout.alignment: Qt.AlignTop
+        readOnly: dialog.readOnly
+        color: Theme.ink
+        font.family: Theme.mono
+        font.pixelSize: Theme.text_sm
+        wrapMode: TextEdit.WrapAnywhere
+        placeholderTextColor: Theme.faint
+        Accessible.name: placeholderText
+
+        background: Rectangle {
+            radius: Theme.radius_md
+            color: Theme.well
+            border.width: Theme.stroke
+            border.color: area.activeFocus ? Theme.control : Theme.line
         }
     }
 
@@ -507,6 +532,52 @@ Popup {
                         }
 
                         Caption {
+                            text: Strings.t("cleanup.field.where")
+                        }
+
+                        Segmented {
+                            objectName: "cleanupWhere"
+                            model: ["contains", "exact", "startswith", "endswith"].map(key => ({"key": key, "label": Strings.t("cleanup.match." + key)}))
+                            current: dialog.rule.match ?? "contains"
+                            name: Strings.t("cleanup.field.where")
+                            enabled: !dialog.readOnly
+                            onPicked: key => dialog.editor.set_field("match", key)
+                        }
+
+                        Repeater {
+                            model: ["ignorecase", "multiline"]
+
+                            delegate: RowLayout {
+                                id: flagRow
+
+                                required property string modelData
+
+                                Layout.fillWidth: true
+                                spacing: Theme.space_md
+
+                                Toggle {
+                                    objectName: "cleanupFlag_" + flagRow.modelData
+                                    label: Strings.t("cleanup.flag." + flagRow.modelData)
+                                    enabled: !dialog.readOnly
+                                    checked: dialog.rule[flagRow.modelData] === true
+                                    onToggled: dialog.editor.set_flag(flagRow.modelData, checked)
+                                }
+
+                                UiText {
+                                    Layout.fillWidth: true
+                                    text: Strings.t("cleanup.flag." + flagRow.modelData)
+                                    font.pixelSize: Theme.text_sm
+                                    ToolTip.visible: flagTip.hovered
+                                    ToolTip.text: Strings.t("cleanup.flag." + flagRow.modelData + "_hint")
+
+                                    HoverHandler {
+                                        id: flagTip
+                                    }
+                                }
+                            }
+                        }
+
+                        Caption {
                             text: Strings.t("cleanup.field.action")
                         }
 
@@ -544,12 +615,143 @@ Popup {
                             text: Strings.t("cleanup.field.languages")
                         }
 
-                        Field {
+                        // The languages as chips, added with the language picker; none means every language.
+                        Flow {
                             objectName: "cleanupLanguages"
-                            key: "languages"
-                            value: dialog.rule.languages ?? ""
-                            label: Strings.t("cleanup.field.languages")
-                            placeholderText: Strings.t("cleanup.field.languages_hint")
+                            Layout.fillWidth: true
+                            spacing: Theme.space_sm
+
+                            Repeater {
+                                model: dialog.rule.languages ?? []
+
+                                delegate: Row {
+                                    id: chip
+
+                                    required property var modelData
+                                    required property int index
+
+                                    spacing: Theme.space_xs
+
+                                    CodeBadge {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        code: chip.modelData.tag
+                                        Accessible.name: chip.modelData.name
+                                    }
+
+                                    UiText {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        text: chip.modelData.name
+                                        font.pixelSize: Theme.text_sm
+                                    }
+
+                                    IconButton {
+                                        objectName: "cleanupLanguageRemove_" + chip.index
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: !dialog.readOnly
+                                        implicitWidth: Theme.row_sm
+                                        implicitHeight: Theme.row_sm
+                                        iconName: "x"
+                                        label: Strings.f("cleanup.field.languages_remove", {"name": chip.modelData.name})
+                                        onClicked: dialog.editor.remove_language(chip.index)
+                                    }
+                                }
+                            }
+
+                            UiText {
+                                visible: (dialog.rule.languages ?? []).length === 0
+                                height: Theme.row_sm
+                                text: Strings.t("cleanup.field.languages_hint")
+                                color: Theme.muted
+                                font.pixelSize: Theme.text_sm
+                            }
+
+                            ActionButton {
+                                objectName: "cleanupLanguageAdd"
+                                visible: !dialog.readOnly
+                                kind: "ghost"
+                                size: Theme.row_sm
+                                iconName: "plus"
+                                text: Strings.t("cleanup.field.languages_add")
+                                onClicked: dialog.editor.pick_language()
+                            }
+                        }
+
+                        Caption {
+                            text: Strings.t("cleanup.field.examples")
+                        }
+
+                        UiText {
+                            Layout.fillWidth: true
+                            text: Strings.t("cleanup.field.examples_hint")
+                            color: Theme.faint
+                            font.pixelSize: Theme.text_xs
+                            wrapMode: Text.WordWrap
+                        }
+
+                        Repeater {
+                            // A count, not the examples: typing in one then updates its row in place, so the field
+                            // keeps its cursor.
+                            model: (dialog.rule.examples ?? []).length
+
+                            delegate: RowLayout {
+                                id: example
+
+                                required property int index
+                                readonly property var modelData: (dialog.rule.examples ?? [])[index] ?? ({})
+
+                                Layout.fillWidth: true
+                                spacing: Theme.space_sm
+
+                                ExampleText {
+                                    id: before
+
+                                    objectName: "cleanupExampleBefore_" + example.index
+                                    placeholderText: Strings.t("cleanup.example.before")
+                                    onTextChanged: if (activeFocus) dialog.editor.set_example(example.index, "before", text)
+
+                                    Binding {
+                                        target: before
+                                        property: "text"
+                                        value: example.modelData.before ?? ""
+                                        when: !before.activeFocus
+                                    }
+                                }
+
+                                ExampleText {
+                                    id: after
+
+                                    objectName: "cleanupExampleAfter_" + example.index
+                                    visible: dialog.rule.action === "replace"
+                                    placeholderText: Strings.t("cleanup.example.after")
+                                    onTextChanged: if (activeFocus) dialog.editor.set_example(example.index, "after", text)
+
+                                    Binding {
+                                        target: after
+                                        property: "text"
+                                        value: example.modelData.after ?? ""
+                                        when: !after.activeFocus
+                                    }
+                                }
+
+                                IconButton {
+                                    visible: !dialog.readOnly
+                                    implicitWidth: Theme.row_sm
+                                    implicitHeight: Theme.row_sm
+                                    iconName: "x"
+                                    label: Strings.t("cleanup.example.remove")
+                                    onClicked: dialog.editor.remove_example(example.index)
+                                }
+                            }
+                        }
+
+                        ActionButton {
+                            objectName: "cleanupExampleAdd"
+                            visible: !dialog.readOnly
+                            kind: "ghost"
+                            size: Theme.row_sm
+                            iconName: "plus"
+                            text: Strings.t("cleanup.example.add")
+                            onClicked: dialog.editor.add_example()
                         }
 
                         UiText {
@@ -564,10 +766,21 @@ Popup {
             }
         }
 
+        // The bar sets the height of the panel above it; the test lies below, so its height is the value turned round.
+        HeightSplit {
+            objectName: "cleanupTestSplit"
+            Layout.fillWidth: true
+            visible: dialog.rule.name !== undefined
+            name: Strings.t("cleanup.test.resize")
+            value: -dialog.testHeight
+            onAdjusted: height => dialog.testHeight = Math.max(Theme.rule_test_height / 2, Math.min(-height, dialog.availableHeight - Theme.rule_test_height))
+        }
+
         // The test
         Rectangle {
+            objectName: "cleanupTest"
             Layout.fillWidth: true
-            Layout.preferredHeight: Theme.rule_test_height
+            Layout.preferredHeight: dialog.testHeight
             radius: Theme.radius_md
             color: Theme.panel
             border.width: Theme.stroke
@@ -592,6 +805,28 @@ Popup {
                         current: dialog.test.source ?? "sample"
                         name: Strings.t("cleanup.test.source")
                         onPicked: key => dialog.editor.set_source(key)
+                    }
+
+                    ActionButton {
+                        id: chooseSubtitle
+
+                        objectName: "cleanupSubtitle"
+                        visible: dialog.test.source === "subtitle" && (dialog.test.subtitles ?? []).length > 0
+                        Layout.maximumWidth: Theme.rules_list_width
+                        kind: "ghost"
+                        iconName: "down"
+                        text: dialog.test.subtitle ?? ""
+                        Accessible.description: Strings.t("cleanup.test.choose")
+                        onClicked: subtitleMenu.popup(chooseSubtitle, 0, chooseSubtitle.height)
+                    }
+
+                    ActionMenu {
+                        id: subtitleMenu
+
+                        // Wide enough for a file name: a whole show lists many alike.
+                        width: Theme.rules_dialog_width / 2
+                        actions: dialog.test.subtitles ?? []
+                        onPicked: key => dialog.editor.set_subtitle(key)
                     }
 
                     UiText {
@@ -705,7 +940,9 @@ Popup {
                                     Layout.fillWidth: true
                                     Layout.preferredWidth: 1
                                     Layout.alignment: Qt.AlignTop
+                                    // Rich text: what the rule matches is underlined.
                                     text: testRow.modelData.before
+                                    textFormat: Text.StyledText
                                     color: testRow.modelData.state === "dropped" ? Theme.drop : testRow.modelData.mine ? Theme.ink : Theme.muted
                                     font.pixelSize: Theme.text_sm
                                     font.strikeout: testRow.modelData.state === "dropped"
@@ -889,7 +1126,7 @@ Popup {
                             required property var modelData
 
                             Layout.fillWidth: true
-                            text: modelData.name + " · " + modelData.count
+                            text: [modelData.name, modelData.count, modelData.replaces].filter(part => part !== "").join(" · ")
                             font.pixelSize: Theme.text_sm
                         }
                     }
@@ -897,7 +1134,7 @@ Popup {
                     UiText {
                         Layout.fillWidth: true
                         visible: (importPopup.data.ocr ?? "") !== ""
-                        text: Strings.f("cleanup.import.ocr", {"rules": importPopup.data.ocr ?? ""})
+                        text: [Strings.f("cleanup.import.ocr", {"rules": importPopup.data.ocr ?? ""}), importPopup.data.ocr_replaces ?? ""].filter(part => part !== "").join(" · ")
                         font.pixelSize: Theme.text_sm
                     }
 

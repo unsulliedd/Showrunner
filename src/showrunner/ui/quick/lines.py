@@ -117,10 +117,25 @@ class LinesPanel(QObject):
         self._index = index
         self._follow()
 
-    def loaded(self) -> tuple[list[Cue], Language | None, str] | None:
-        """The cues of the subtitle now shown, as it is, with its language and name: what the rule editor tests
-        against. A track of the video is asked for here, so the editor can use it once it is read."""
-        found = self._current()
+    def subtitles(self) -> list[tuple[str, str]]:
+        """Every subtitle of the batch's files as (key, name), for the rule editor to test with: a paired file by its
+        file name, a track by its video, number and what it is, since two tracks may be alike in every other way."""
+        return [
+            (
+                f"{item.file.path}\n{n}",
+                shown.name
+                if shown.track is None
+                else tr("lines.track", video=item.file.path.stem, number=shown.track.id, name=shown.name),
+            )
+            for item in self._workspace.items
+            for n, shown in enumerate(shown_in(item))
+        ]
+
+    def loaded(self, key: str = "") -> tuple[list[Cue], Language | None, str] | None:
+        """The cues of the subtitle `key` names (one of `subtitles`), or of the one now shown when it is empty or gone,
+        as it is, with its language and name: what the rule editor tests against. A track of the video is asked for
+        here, so the editor can use it once it is read."""
+        found = self._keyed(key) or self._current()
         if found is None:
             return None
         item, shown = found
@@ -163,6 +178,12 @@ class LinesPanel(QObject):
         self._built = None
         self._follow()
         self.track_read.emit()
+
+    def _keyed(self, key: str) -> tuple[MediaItem, Shown] | None:
+        path, _, index = key.rpartition("\n")
+        item = next((i for i in self._workspace.items if str(i.file.path) == path), None) if path else None
+        found = shown_in(item) if item is not None else []
+        return (item, found[int(index)]) if item is not None and index.isdigit() and int(index) < len(found) else None
 
     def _current(self) -> tuple[MediaItem, Shown] | None:
         item = self._workspace.focus or (self._workspace.items[0] if self._workspace.items else None)

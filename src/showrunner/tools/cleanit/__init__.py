@@ -26,6 +26,7 @@ from showrunner.tools.cleanit.engine import (
     clean_cues,
     clean_text,
     kept_cues,
+    matcher,
 )
 from showrunner.tools.cleanit.files import (
     NAME_PATTERN,
@@ -78,6 +79,7 @@ __all__ = [
     "language_codes",
     "language_of",
     "load_book",
+    "matcher",
     "parse_file",
     "read_file",
     "set_name_of",

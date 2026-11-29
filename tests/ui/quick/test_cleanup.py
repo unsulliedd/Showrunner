@@ -125,7 +125,7 @@ def test_a_subtitle_tracks_do_not_add_says_why_nothing_cleans_it(
 @pytest.fixture
 def editor(tmp_path: Path) -> CleanupEditor:
     store = Store(lambda: tmp_path / "rules")
-    return CleanupEditor(lambda: None, lambda: False, rules=store)
+    return CleanupEditor(lambda _key: None, lambda: False, rules=store)
 
 
 def test_a_built_in_set_is_read_only_but_a_rule_can_be_paused_and_the_set_duplicated(editor: CleanupEditor) -> None:
@@ -201,7 +201,7 @@ def test_the_test_runs_the_whole_set_on_the_sample_and_says_what_the_rule_did(
             ),
         )
     )
-    editor = CleanupEditor(lambda: None, lambda: False, rules=store)
+    editor = CleanupEditor(lambda _key: None, lambda: False, rules=store)
     editor.open("mine")
     editor.set_sample("a cat\n\nvisit sub.example\n\nnothing")
     test = editor.view["test"]
@@ -216,7 +216,7 @@ def test_the_test_runs_the_whole_set_on_the_sample_and_says_what_the_rule_did(
 
 def test_a_subtitle_of_the_batch_is_the_test_text(tmp_path: Path) -> None:
     store = Store(lambda: tmp_path / "rules")
-    editor = CleanupEditor(lambda: (CUES, Language("eng"), "Episode.tur.srt"), lambda: False, rules=store)
+    editor = CleanupEditor(lambda _key: (CUES, Language("eng"), "Episode.tur.srt"), lambda: False, rules=store)
     editor.open("no-spam")
     editor.set_source("subtitle")
     test = editor.view["test"]
@@ -228,7 +228,7 @@ def test_a_subtitle_of_the_batch_is_the_test_text(tmp_path: Path) -> None:
 
 def test_nothing_is_written_while_a_job_runs(tmp_path: Path) -> None:
     locked = {"on": False}
-    editor = CleanupEditor(lambda: None, lambda: locked["on"], rules=Store(lambda: tmp_path / "rules"))
+    editor = CleanupEditor(lambda _key: None, lambda: locked["on"], rules=Store(lambda: tmp_path / "rules"))
     editor.new_set("mine")
     locked["on"] = True
     editor.set_field("patterns", "changed")
@@ -249,7 +249,7 @@ def test_a_subtitle_edit_file_is_previewed_then_made_into_sets(tmp_path: Path) -
         encoding="utf-8",
     )
     store = Store(lambda: tmp_path / "rules")
-    editor = CleanupEditor(lambda: None, lambda: False, rules=store)
+    editor = CleanupEditor(lambda _key: None, lambda: False, rules=store)
     editor.read_import(source)
     shown = editor.view["preview"]
     assert [s["name"] for s in shown["sets"]] == ["Mine"]

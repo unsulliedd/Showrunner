@@ -1,23 +1,34 @@
 """Rules read from Subtitle Edit's files, as cleanit rules.
 
-Two kinds of file hold the rules a person has built up there:
+Three kinds of file hold the rules a person has built up there:
 
-- Multiple replace: groups of rules, in the user's `Settings.xml` (`<MultipleSearchAndReplaceGroups>` with a `<Group>`
-  per group: `<Name>`, `<Enabled>`, and `<Rule>` elements with `<Enabled>`, `<FindWhat>`, `<ReplaceWith>`,
-  `<SearchType>` and `<Description>`) or a file exported from the dialog with the same elements. Newer versions say
-  `<Active>` for `<Enabled>`; the older single list of `<MultipleSearchAndReplaceItem>` is read as one group.
+- Multiple replace as XML: groups of rules, in the user's `Settings.xml` (`<MultipleSearchAndReplaceGroups>` with a
+  `<Group>` or `<MultipleSearchAndReplaceGroup>` per group: `<Name>`, `<Enabled>` or `<IsActive>`, and its rules,
+  directly or inside `<Rules>`, as `<Rule>` or `<MultipleSearchAndReplaceSetting>` with `<Enabled>` or `<Active>`,
+  `<FindWhat>`, `<ReplaceWith>`, `<SearchType>`, `<Description>` and `<WholeWord>`) or a file exported from the dialog
+  with the same elements; the older single list of `<MultipleSearchAndReplaceItem>` is read as one group.
+- Multiple replace as the newer exports: a `.template` (JSON: `categories`, each with a `name` and `rules` of `find`,
+  `replaceWith`, `description`, `isActive`, `type` and `wholeWord`) or a CSV with the columns `Category`, `Find`,
+  `ReplaceWith`, `Description`, `Active`, `Type` and an optional `WholeWord`, a category per group.
 - OCR fix lists, `<language>_OCRFixReplaceList.xml` in its Dictionaries folder: sections of `from`/`to` pairs.
 
 Each group becomes an own set, and the OCR pairs become rules for the user's additions to the OCR fixes. What cannot be
 carried over (rules that work only with Subtitle Edit's spelling dictionaries, regular expressions in the .NET dialect
-that Python does not read) is listed with its reason.
+that Python does not read) is listed with its reason. Subtitle Edit runs regular expressions with `^` and `$` at every
+line of a subtitle, and an OCR fix for whole lines, line starts or line ends on each line; so do the rules made here.
 """
 
 from __future__ import annotations
 
+import codecs
+import csv
+import io
+import json
 import re
-from collections.abc import Iterable
+from collections.abc import Sequence
 from dataclasses import dataclass
+from pathlib import PurePath
+from typing import Any
 from xml.etree import ElementTree
 
 from showrunner.core.language import Language
@@ -27,11 +38,18 @@ from showrunner.tools.cleanit.files import NAME_PATTERN
 from showrunner.tools.cleanit.model import Match, RuleDef, RuleKind, RuleSet
 
 _ELEMENTS = {"MultipleSearchAndReplaceGroups", "MultipleSearchAndReplaceList"}
+_RULES = {"Rule", "MultipleSearchAndReplaceItem", "MultipleSearchAndReplaceSetting"}
 _GROUP_NAME = re.compile(r"[^\w-]+")
 _DOTNET_NAME = re.compile(r"\(\?<([A-Za-z_]\w*)>")
 _DOTNET_BACKREF = re.compile(r"\\k<([A-Za-z_]\w*)>")
 _TEMPLATE = re.compile(r"\$(\$|\d+|\{(\w+)\})")
 _NAME_LENGTH = 70
+_LINES = ("multiline",)  # `^` and `$` at every line of a cue, not only at its start and end
+_REGEX = "regularexpression"
+# Subtitle Edit's search types by their folded names: the newer exports say CaseInsensitive for Normal.
+_LITERAL = {"normal": ("ignorecase",), "caseinsensitive": ("ignorecase",), "casesensitive": ()}
+_CSV_COLUMNS = ("category", "find", "replacewith", "description", "active", "type", "wholeword")
+_TRUE = {"true", "1", "yes"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -54,14 +72,40 @@ class Imported:
         return sum(len(s.rules) for s in self.sets) + len(self.ocr)
 
 
+@dataclass(frozen=True, slots=True)
+class _Raw:
+    """One Multiple replace rule, as any of the files has it."""
+
+    find: str
+    replace: str
+    kind: str  # Subtitle Edit's search type
+    description: str = ""
+    whole_word: bool = False
+    enabled: bool = True
+
+
+type _Group = tuple[str, bool, list[_Raw]]  # the title, whether the group is on, its rules
+
+
 class NotSubtitleEditError(ValueError):
     """The file is no Multiple replace or OCR fix file of Subtitle Edit."""
 
 
-def read_file(content: bytes, taken: Iterable[str] = (), language: str = "") -> Imported:
+def read_file(content: bytes, language: str = "", file: str = "") -> Imported:
     """The rules of a Subtitle Edit file: Multiple replace groups, or an OCR fix list (then `language`, an IETF tag
-    from the file's name, is the language of its rules). `taken` are the names of sets that exist, which a group's
-    name must not repeat."""
+    from the file's name, is the language of its rules). `file` is the file's name, whose extension tells a
+    `.template` or a CSV; without one the content decides. A group keeps its own name even when an own set has it, so
+    that the import can take the place of that set's rules of the same names."""
+    suffix = PurePath(file).suffix.casefold()
+    # Subtitle Edit offers `.template` and `.xml` together, so a file that starts as XML is XML whatever its name.
+    if not content.removeprefix(codecs.BOM_UTF8).lstrip().startswith(b"<"):
+        try:
+            text = content.decode("utf-8-sig")
+        except UnicodeDecodeError as error:
+            raise NotSubtitleEditError(str(error)) from error
+        if suffix in (".template", ".json") or (suffix != ".csv" and text.lstrip().startswith("{")):
+            return _groups(_json(text))
+        return _groups(_csv(text, named=suffix == ".csv"))
     try:
         root = ElementTree.fromstring(content)
     except ElementTree.ParseError as error:
@@ -71,7 +115,7 @@ def read_file(content: bytes, taken: Iterable[str] = (), language: str = "") -> 
     holders = [e for e in root.iter() if e.tag in _ELEMENTS]
     if not holders:
         raise NotSubtitleEditError("no rules")
-    return _multiple(holders[0], set(taken))
+    return _groups(_xml(holders[0]))
 
 
 def language_of(file_name: str) -> str:
@@ -80,19 +124,109 @@ def language_of(file_name: str) -> str:
     return language.ietf if language is not None else ""
 
 
-def _multiple(holder: ElementTree.Element, taken: set[str]) -> Imported:
-    groups = holder.findall("Group")
+def _xml(holder: ElementTree.Element) -> list[_Group]:
+    groups = holder.findall("Group") + holder.findall("MultipleSearchAndReplaceGroup")
     if not groups:  # the older list of items without groups
         groups = [holder]
+    found: list[_Group] = []
+    for index, group in enumerate(groups, 1):
+        items = [e for e in group.iter() if e.tag in _RULES]
+        rules = [
+            _Raw(
+                _raw(item, "FindWhat"),
+                _raw(item, "ReplaceWith"),
+                _text(item, "SearchType") or "Normal",
+                _text(item, "Description"),
+                _text(item, "WholeWord").casefold() == "true",
+                _enabled(item),
+            )
+            for item in items
+        ]
+        found.append((_text(group, "Name") or f"Subtitle Edit {index}", _enabled(group), rules))
+    return found
+
+
+def _json(text: str) -> list[_Group]:
+    """The categories of a `.template`. Subtitle Edit reads its keys in any case, and so does this."""
+    try:
+        data = _folded(json.loads(text))
+    except json.JSONDecodeError as error:
+        raise NotSubtitleEditError(str(error)) from error
+    categories = data.get("categories") if isinstance(data, dict) else None
+    if not isinstance(categories, list):
+        raise NotSubtitleEditError("no categories")
+    found: list[_Group] = []
+    for index, category in enumerate((c for c in categories if isinstance(c, dict)), 1):
+        rules = [
+            _Raw(
+                str(rule.get("find") or ""),
+                str(rule.get("replacewith") or ""),
+                str(rule.get("type") or "Normal"),
+                str(rule.get("description") or "").strip(),
+                rule.get("wholeword") is True,
+                rule.get("isactive") is True,
+            )
+            for rule in category.get("rules") or []
+            if isinstance(rule, dict)
+        ]
+        found.append((str(category.get("name") or "").strip() or f"Subtitle Edit {index}", True, rules))
+    return found
+
+
+def _folded(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(k).casefold(): _folded(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_folded(v) for v in value]
+    return value
+
+
+def _csv(text: str, *, named: bool) -> list[_Group]:
+    """The rows of a CSV export, a group per category in the order first seen. A file not named `.csv` must start with
+    Subtitle Edit's header, so that no other text file is taken for rules."""
+    rows = list(csv.reader(io.StringIO(text, newline="")))
+    header = [cell.strip().casefold() for cell in rows[0]] if rows else []
+    has_header = "find" in header
+    if not has_header and not named:
+        raise NotSubtitleEditError("no rules")
+    if has_header:
+        columns = {name: header.index(name) if name in header else -1 for name in _CSV_COLUMNS}
+        # Subtitle Edit's own places for a header that leaves a column out; WholeWord is newer and may be missing.
+        columns.update({n: at for at, n in enumerate(_CSV_COLUMNS[:6]) if columns[n] < 0})
+    else:
+        columns = {name: at for at, name in enumerate(_CSV_COLUMNS)}
+
+    def cell(row: Sequence[str], name: str) -> str:
+        at = columns[name]
+        return row[at] if 0 <= at < len(row) else ""
+
+    groups: dict[str, list[_Raw]] = {}
+    for row in rows[1:] if has_header else rows:
+        if not any(row) or not cell(row, "find"):
+            continue
+        groups.setdefault(cell(row, "category").strip() or "Default", []).append(
+            _Raw(
+                cell(row, "find"),
+                cell(row, "replacewith"),
+                cell(row, "type").strip() or "Normal",
+                cell(row, "description").strip(),
+                cell(row, "wholeword").strip().casefold() in _TRUE,
+                cell(row, "active").strip().casefold() in _TRUE,
+            )
+        )
+    if not groups:
+        raise NotSubtitleEditError("no rules")
+    return [(title, True, rules) for title, rules in groups.items()]
+
+
+def _groups(groups: list[_Group]) -> Imported:
     sets: list[RuleSet] = []
     skipped: list[Skipped] = []
-    for index, group in enumerate(groups, 1):
-        title = _text(group, "Name") or f"Subtitle Edit {index}"
-        group_off = not _enabled(group)
+    taken: set[str] = set()
+    for title, group_on, raws in groups:
         rules: list[RuleDef] = []
-        items = group.findall("Rule") + group.findall("MultipleSearchAndReplaceItem")
-        for item in items:
-            rule, problem = _rule(item, title, {r.name for r in rules}, group_off)
+        for raw in raws:
+            rule, problem = _rule(raw, title, {r.name for r in rules}, not group_on)
             if rule is not None:
                 rules.append(rule)
             elif problem is not None:
@@ -104,26 +238,22 @@ def _multiple(holder: ElementTree.Element, taken: set[str]) -> Imported:
     return Imported(tuple(sets), (), tuple(skipped))
 
 
-def _rule(
-    item: ElementTree.Element, group: str, names: set[str], group_off: bool
-) -> tuple[RuleDef | None, Skipped | None]:
-    find = _raw(item, "FindWhat")
-    replace = _raw(item, "ReplaceWith")
-    kind = _text(item, "SearchType") or "Normal"
+def _rule(raw: _Raw, group: str, names: set[str], group_off: bool) -> tuple[RuleDef | None, Skipped | None]:
+    find, replace, kind = raw.find, raw.replace, raw.kind.casefold()
     if not find:
         return None, Skipped(group, "", "empty")
-    if kind not in ("Normal", "CaseSensitive", "RegularExpression"):
+    if kind != _REGEX and kind not in _LITERAL:
         return None, Skipped(group, find, "unknown-type")
-    paused = group_off or not _enabled(item)
-    name = _unique(_text(item, "Description") or find, names)
-    if kind == "RegularExpression":
+    paused = group_off or not raw.enabled
+    name = _unique(raw.description or find, names)
+    if kind == _REGEX:
         pattern, template = _python_regex(find), _python_template(replace)
         if pattern is None or template is None:
             return None, Skipped(group, find, "dotnet-regex")
-        return _checked(RuleDef(name, (pattern,), replacement=template, paused=paused), group, find)
-    flags = ("ignorecase",) if kind == "Normal" else ()
+        return _checked(RuleDef(name, (pattern,), replacement=template, flags=_LINES, paused=paused), group, find)
+    flags = _LITERAL[kind]
     text = _literal(_newlines(replace))
-    if _text(item, "WholeWord").casefold() == "true":
+    if raw.whole_word:
         # Text has no word edges in cleanit, so the word is a pattern with them.
         pattern = rf"(?<!\w){re.escape(_newlines(find))}(?!\w)"
         return _checked(RuleDef(name, (pattern,), flags=flags, replacement=text, paused=paused), group, find)
@@ -186,7 +316,8 @@ def _ocr_rule(section: str, name: str, find: str, replace: str, languages: tuple
     }
     if section not in kinds:
         return None
-    return RuleDef(name, (find,), RuleKind.TEXT, kinds[section], text, languages)
+    flags = _LINES if kinds[section] is not Match.CONTAINS else ()
+    return RuleDef(name, (find,), RuleKind.TEXT, kinds[section], text, languages, flags=flags)
 
 
 def _python_regex(pattern: str) -> str | None:
@@ -216,6 +347,8 @@ def _newlines(text: str) -> str:
 
 
 def _free_name(title: str, taken: set[str]) -> str:
+    """A set name for a group: its title as a file name can hold it, numbered when it is a built-in set's or another
+    group of the file has it."""
     base = _GROUP_NAME.sub("-", title).strip("-")[:30] or "subtitle-edit"
     name, number = base, 1
     folded = {existing.casefold() for existing in taken}
@@ -245,8 +378,8 @@ def _text(element: ElementTree.Element, tag: str) -> str:
 
 
 def _enabled(element: ElementTree.Element) -> bool:
-    """Whether an element is switched on: its `Enabled` (or `Active`) child, on when it has none."""
-    for name in ("Enabled", "Active"):
+    """Whether an element is switched on: its `Enabled`, `Active` or `IsActive` child, on when it has none."""
+    for name in ("Enabled", "Active", "IsActive"):
         value = element.find(name)
         if value is not None and value.text is not None:
             return value.text.strip().casefold() == "true"

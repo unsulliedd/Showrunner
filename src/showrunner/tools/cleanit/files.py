@@ -141,5 +141,8 @@ def _body(rule: RuleDef, set_name: str) -> dict[str, Any]:
     if rule.paused:
         body["disabled"] = True
     if rule.examples:
-        body["examples"] = {example.before: example.after for example in rule.examples}
+        # An example is written once its text is there; a drop rule expects no text after.
+        examples = {e.before: None if rule.drops else e.after for e in rule.examples if e.before.strip()}
+        if examples:
+            body["examples"] = examples
     return body

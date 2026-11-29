@@ -155,13 +155,29 @@ Item {
                                                 Accessible.name: item.modelData.name
                                             }
 
+                                            // A set's name opens the rule editor on that set.
                                             UiText {
+                                                objectName: "cleanupSetName_" + item.modelData.key
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 visible: row.modelData.key === "cleanup"
                                                 text: item.modelData.name
                                                 color: item.modelData.own ? Theme.ink : Theme.muted
                                                 font.pixelSize: Theme.text_sm
                                                 font.strikeout: item.modelData.off
+                                                font.underline: setLink.hovered && !item.modelData.missing
+                                                Accessible.role: Accessible.Link
+
+                                                HoverHandler {
+                                                    id: setLink
+
+                                                    enabled: !item.modelData.missing
+                                                    cursorShape: Qt.PointingHandCursor
+                                                }
+
+                                                TapHandler {
+                                                    enabled: !item.modelData.missing
+                                                    onTapped: app.edit_rule_sets(item.modelData.key)
+                                                }
                                             }
 
                                             UiText {
@@ -262,7 +278,8 @@ Item {
                                         size: Theme.row_sm
                                         iconName: "edit"
                                         text: Strings.t("cleanup.edit")
-                                        onClicked: app.edit_rule_sets("")
+                                        // On the place's first set; a set's own name opens on that set.
+                                        onClicked: app.edit_rule_sets((row.modelData.items ?? []).length > 0 ? row.modelData.items[0].key : "")
                                     }
 
                                     UiText {
