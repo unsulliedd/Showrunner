@@ -24,8 +24,11 @@ from showrunner.stages.subtitles.plan import (
     Step,
     StepKind,
     SubtitlePlan,
+    best_fit,
+    checks_speech,
     choose_reference,
     plan_subtitles,
+    reads_speech,
     reference_files,
     track_format,
 )
@@ -52,8 +55,11 @@ __all__ = [
     "SyncEngine",
     "Translate",
     "Wanted",
+    "best_fit",
+    "checks_speech",
     "choose_reference",
     "plan_subtitles",
+    "reads_speech",
     "reference_files",
     "track_format",
 ]

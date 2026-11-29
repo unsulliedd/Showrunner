@@ -20,7 +20,7 @@ from showrunner.core.track import AudioProperties, ObjectAudio
 from showrunner.stages.subtitles import NoStarts, ReferenceKind, Step, StepKind, SubtitlesOptions, SyncEngine
 from showrunner.stages.subtitles import starts as starts_module
 from showrunner.stages.subtitles.options import Reference
-from showrunner.stages.subtitles.plan import plan_subtitles, speech_track
+from showrunner.stages.subtitles.plan import checks_speech, plan_subtitles, speech_track
 from showrunner.stages.subtitles.starts import StartsReport, move_starts, read_report, speech_map, starts_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.stages.tracks import KindTest, PairedFile, PlannedTrack, TrackMatch, TracksOptions
@@ -157,6 +157,17 @@ def test_the_runner_reads_the_audio_once_and_keeps_what_it_did(tmp_path: Path, m
     assert not list(tmp_path.glob("**/*.pcm"))  # the samples go once mapped
 
 
+def test_with_no_reference_to_move_the_runner_reads_only_the_map(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(
+        starts_module, "read_audio", lambda *a, **k: a[4].write_bytes(_pcm((1.0, 20), (1.0, 8000), (3.0, 20)))
+    )
+    work = replace(_work(tmp_path), source=None)
+    starts_runner(Path("ffmpeg"))(work, None)
+    assert work.reference is not None
+    assert work.reference.read_bytes()[150] == 1  # 1.5 s: speech
+    assert not work.output.exists()
+
+
 def _item(b: SimpleNamespace, *audio):
     return b.item(b.video(0), *audio, b.subtitle(9), subtitles=(TURKISH,))
 
@@ -196,8 +207,34 @@ def test_the_starts_stay_where_the_place_keeps_them_or_they_cannot_move(b: Simpl
     assert (silent.starts, silent.no_starts) == (None, NoStarts.NO_AUDIO)
     # The rest of the work goes on either way.
     assert plan_subtitles(item, SYNC, ADD, available=set(StepKind) - {StepKind.STARTS}).finished
-    audio = SubtitlesOptions(sync=SyncEngine.FFSUBSYNC, reference=Reference(ReferenceKind.AUDIO))
-    assert plan_subtitles(item, audio, ADD).reference.starts is None  # type: ignore[union-attr]
+
+
+def test_the_audio_as_the_reference_reads_only_its_speech_map_whatever_the_place_says_of_the_starts(
+    b: SimpleNamespace,
+) -> None:
+    item = _item(b, b.audio(1))
+    for settings in ({}, {"starts": "as-they-are", "longest_move": "2", "sounds": "keep"}):
+        audio = SubtitlesOptions(
+            sync=SyncEngine.FFSUBSYNC, reference=Reference(ReferenceKind.AUDIO), reference_settings=settings
+        )
+        reference = plan_subtitles(item, audio, ADD).reference
+        assert reference is not None
+        assert reference.starts == Step(StepKind.STARTS, settings=(("audio", "0"), ("channels", "6")))
+        assert checks_speech(reference)
+    # Without ffmpeg the audio cannot be synced against either, so nothing is said about the starts.
+    no_ffmpeg = plan_subtitles(item, audio, ADD, available=set(StepKind) - {StepKind.STARTS}).reference
+    assert no_ffmpeg is not None
+    assert (no_ffmpeg.starts, no_ffmpeg.no_starts) == (None, None)
+
+
+def test_a_speech_map_from_a_track_with_no_centre_channel_checks_no_sync(b: SimpleNamespace) -> None:
+    stereo = replace(b.audio(1), audio=AudioProperties(2))
+    reference = plan_subtitles(_item(b, stereo), SYNC, ADD).reference
+    assert reference is not None
+    assert reference.starts is not None  # the starts still move against it
+    assert not checks_speech(reference)
+    assert checks_speech(plan_subtitles(_item(b, b.audio(1)), SYNC, ADD).reference)
+    assert not checks_speech(None)
 
 
 def test_a_paired_reference_moves_its_starts_after_its_sync(b: SimpleNamespace) -> None:
@@ -243,6 +280,8 @@ def test_automatic_reads_a_light_track_in_the_language_before_a_lossless_one(b: 
     # Without a light one, the first in the language the new file keeps; then the first kept.
     assert speech_track(item, kept[::2], Language("eng"), TrackMatch()) == (truehd, False)
     assert speech_track(item, kept[::2], Language("ger"), TrackMatch()) == (truehd, False)
+    # No language, as for the audio as the reference: a light one among all kept.
+    assert speech_track(item, kept, None, TrackMatch()) == (ac3, False)
     atmos = replace(ac3, codec="A_EAC3", audio=AudioProperties(6, object_audio=ObjectAudio.ATMOS))
     assert (
         speech_track(

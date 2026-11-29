@@ -23,7 +23,16 @@ from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.core.media import Episode, MediaFile, MediaItem, SubtitleFile
 from showrunner.core.track import AudioProperties, SubtitleProperties, Track, TrackKind, VideoProperties
-from showrunner.stages.subtitles import NoStarts, Output, StepKind, SubtitlePlan, SubtitlesOptions, SyncEngine
+from showrunner.stages.subtitles import (
+    NoStarts,
+    Output,
+    Reference,
+    ReferenceKind,
+    StepKind,
+    SubtitlePlan,
+    SubtitlesOptions,
+    SyncEngine,
+)
 from showrunner.stages.subtitles import starts as starts_module
 from showrunner.stages.subtitles.starts import StartsReport
 from showrunner.stages.subtitles.work import StepWork
@@ -143,3 +152,24 @@ def test_a_stored_job_keeps_the_starts_step_and_why_they_stay(setup, tmp_path: P
         assert isinstance(step.plan.plan, SubtitlePlan)
         assert step.plan.plan.reference == given.plan(item, profile).plan.reference  # type: ignore[union-attr]
     assert step.plan.plan.reference.no_starts is NoStarts.FFMPEG  # type: ignore[union-attr]
+
+
+def test_against_the_audio_the_map_is_read_once_and_every_sync_is_checked_against_it(setup) -> None:
+    item, profile, engines, stage, reads = setup
+    audio = replace(profile.for_stage("subtitles"), reference=Reference(ReferenceKind.AUDIO))
+    plan = apply(stage, item, profile.with_options("subtitles", audio))
+    assert subtitle_phases(plan) == ("starts", "sync")
+    assert engines.against == [None]
+    assert engines.heard == [stage.results.speech(plan)]
+    assert stage.results.speech(plan).read_bytes()  # the map, read from the audio
+    apply(stage, item, profile.with_options("subtitles", audio))
+    assert (reads, engines.ran) == ([0], Counter({StepKind.SYNC: 1}))
+
+
+def test_a_map_from_a_track_with_no_centre_channel_checks_no_sync(setup) -> None:
+    item, profile, engines, stage, _reads = setup
+    stereo = (*TRACKS[:1], replace(TRACKS[1], audio=AudioProperties(2)), *TRACKS[2:])
+    item = replace(item, file=replace(item.file, tracks=stereo))
+    plan = apply(stage, item, profile)
+    assert stage.results.starts_report(plan) is not None  # the starts move against it all the same
+    assert engines.heard == [None]

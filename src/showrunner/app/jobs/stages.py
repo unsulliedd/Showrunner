@@ -23,7 +23,17 @@ from showrunner.core.language import Language
 from showrunner.core.media import MediaItem
 from showrunner.stages.metadata import MetadataPlan, MetadataRefused, apply_metadata, plan_metadata
 from showrunner.stages.mux import Failure, MuxPlan, MuxRefused, MuxResult, apply_mux, plan_mux, resume_mux
-from showrunner.stages.subtitles import AiModels, Source, Step, StepKind, SubtitlePlan, SyncEngine, plan_subtitles
+from showrunner.stages.subtitles import (
+    AiModels,
+    Source,
+    Step,
+    StepKind,
+    SubtitlePlan,
+    SyncEngine,
+    checks_speech,
+    plan_subtitles,
+    reads_speech,
+)
 from showrunner.stages.subtitles.beside import (
     BesideError,
     BesideFailure,
@@ -186,7 +196,7 @@ def subtitle_phases(plan: SubtitlePlan) -> tuple[str, ...]:
         held.add(reference_phase(plan.reference.step))
     if plan.reference is not None and plan.reference.sync is not None:
         held.add(StepKind.SYNC.value)
-    if plan.reference is not None and plan.reference.starts is not None:
+    if reads_speech(plan.reference):
         held.add(StepKind.STARTS.value)
     if plan.waits:
         held.add(APPROVAL)
@@ -464,7 +474,7 @@ class SubtitlesStage:
             steps_in[reference_phase(work.reference.step)] += 1
         if work.reference is not None and work.reference.sync is not None:
             steps_in[StepKind.SYNC.value] += 1
-        if work.reference is not None and work.reference.starts is not None:
+        if reads_speech(work.reference):
             steps_in[StepKind.STARTS.value] += 1
         steps_in["beside"] = int(bool(work.written))
         count = {"reused": 0}
@@ -499,7 +509,8 @@ class SubtitlesStage:
             return ""
 
         reference: Path | None = None
-        # The speech map, where the starts step read one: the results of a sync are checked against it.
+        # The speech map, where the starts step read one from a centre channel: the results of a sync are checked
+        # against it.
         heard: Path | None = None
         language = work.reference.track.language if work.reference and work.reference.track else None
         if work.reference is not None and (step := work.reference.step) is not None:
@@ -524,19 +535,26 @@ class SubtitlesStage:
                 if failed := run(given, [work.video, reference], StepKind.SYNC.value):
                     return StepResult(False, failed)
                 reference = synced
-        if work.reference is not None and (starts := work.reference.starts) is not None and reference is not None:
+        if reads_speech(work.reference) and work.reference is not None and (starts := work.reference.starts):
             # The speech map is kept by the video's stamp, apart from the move, so it is read from the audio once.
             speech = store.speech(work)
             mapped = store.kept(speech, [work.video])
             if not mapped:
                 speech.unlink(missing_ok=True)
-            moved = store.starts(work)
-            given = StepWork(starts, work.video, reference, speech, language, None, moved)
-            if failed := run(given, [work.video, reference], StepKind.STARTS.value):
-                return StepResult(False, failed)
-            if not mapped and speech.is_file():
-                store.keep(speech, [work.video])
-            reference, heard = moved, speech
+            if reference is None:
+                # The audio is the reference: only its speech map is read, the map being the step's result.
+                given = StepWork(starts, work.video, None, speech, None, None, speech)
+                if failed := run(given, [work.video], StepKind.STARTS.value):
+                    return StepResult(False, failed)
+            else:
+                moved = store.starts(work)
+                given = StepWork(starts, work.video, reference, speech, language, None, moved)
+                if failed := run(given, [work.video, reference], StepKind.STARTS.value):
+                    return StepResult(False, failed)
+                if not mapped and speech.is_file():
+                    store.keep(speech, [work.video])
+                reference = moved
+            heard = speech if checks_speech(work.reference) else None
         settled: set[int] = set()
         for number, finished in enumerate(work.finished):
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the

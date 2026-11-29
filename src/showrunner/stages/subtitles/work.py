@@ -29,8 +29,8 @@ class StepWork:
     output: Path  # where the step writes its result, in the format of its extension
     # The language of the reference, for a translation: the language it is translated from and cleaned for.
     reference_language: Language | None = None
-    # For a sync: the speech map of the reference's starts step, which its result is checked against; None where the
-    # starts were not moved, so no map was read.
+    # For a sync: the speech map of the reference's starts step, which its result is checked against; None where that
+    # step does not run, so no map was read.
     speech: Path | None = None
     # Takes the fraction of the step done, from 0 to 1, for a step that takes long enough to show it.
     progress: Callable[[float], None] | None = field(default=None, compare=False)

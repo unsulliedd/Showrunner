@@ -2,24 +2,30 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
+from showrunner.app.jobs.stages import Stage, SubtitlesStage
 from showrunner.app.library.library import Library
 from showrunner.core.language import Language
 from showrunner.core.media import MediaFile, MediaItem, SubtitleFile
-from showrunner.core.track import Track, TrackKind, VideoProperties
+from showrunner.core.track import AudioProperties, SubtitleProperties, Track, TrackKind, VideoProperties
 from showrunner.stages.subtitles import Output, StepKind, SubtitlePlan, SubtitlesOptions, SyncEngine, plan_subtitles
 from showrunner.stages.subtitles.sync import SyncReport
 from showrunner.stages.tracks import PairedFile, TracksOptions
 from showrunner.ui.quick import jobs, review, subtitles
 from showrunner.ui.quick.review import missing_phases, sync_found
 from showrunner.ui.quick.window import WindowController
+from showrunner.ui.quick.workspace import Statuses
 
+from .conftest import program_statuses, with_engines
 from .test_choices import open_season, settle
 from .test_subtitles_place import row
 
@@ -70,7 +76,7 @@ def test_the_file_list_says_what_the_last_sync_found(
     controller.set_subtitle_choice("sync", "ffsubsync")
     settle(controller, qtbot)
     (plan,) = controller.subtitles["files"][0]["plan"]
-    assert (plan["steps"].split(" → ")[0], plan["found"], plan["review"]) == ("sync", "", False)
+    assert (plan["steps"].split(" → ")[0], plan["found"], plan["review"]) == ("sync with ffsubsync", "", False)
     monkeypatch.setattr(subtitles, "kept_sync", lambda work, finished: report(needs_review=True))
     controller.set_subtitle_choice("sync", "ffsubsync")
     controller.set_setting("ffsubsync.unsure_below", "0.9")  # a change, so the place is built again
@@ -104,3 +110,45 @@ class _Preview:
 
     def plan_for(self, stage: str) -> Any:
         return SimpleNamespace(plan=self._plan)
+
+
+def _ffsubsync_only(statuses: Statuses) -> Sequence[Stage]:
+    """The pipeline of `with_engines`, where the subtitle plans know only ffsubsync to run."""
+    only = ((SyncEngine.FFSUBSYNC, False),)
+    return tuple(replace(s, syncs=only) if isinstance(s, SubtitlesStage) else s for s in with_engines(statuses))
+
+
+def test_best_fit_is_never_greyed_and_the_file_list_names_the_engine_that_runs(
+    qapp: QApplication, library: Library, qtbot: QtBot
+) -> None:
+    controller = WindowController(statuses=program_statuses, make_pipeline=_ffsubsync_only)
+    open_season(controller, library, qtbot)
+    controller.set_subtitle_choice("output", "new-file")
+    controller.set_subtitle_choice("sync", "best-fit")
+    settle(controller, qtbot)
+    choices = {choice["key"]: choice for choice in row(controller, "sync")["choices"]}
+    assert choices["best-fit"].get("enabled", True)
+    assert choices["alass"]["enabled"] is False  # not installed here
+    assert row(controller, "sync")["settings"] == []
+    (plan,) = controller.subtitles["files"][0]["plan"]
+    assert plan["steps"].split(" → ")[0] == "sync with ffsubsync (alass not found)"
+    controller.set_subtitle_choice("sync", "ffsubsync")  # chosen, not a fallback
+    settle(controller, qtbot)
+    (plan,) = controller.subtitles["files"][0]["plan"]
+    assert plan["steps"].split(" → ")[0] == "sync with ffsubsync"
+    controller.deleteLater()
+
+
+def test_a_sync_whose_speech_has_no_centre_channel_says_it_is_not_checked() -> None:
+    paired = SubtitleFile(Path("a.tr.srt"), Language("tur"))
+    tracks = TracksOptions(add_paired=[PairedFile.of(paired)])
+
+    def plan(channels: int) -> SubtitlePlan:
+        audio = Track(1, TrackKind.AUDIO, "A_AAC", Language("eng"), audio=AudioProperties(channels))
+        english = Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties())
+        video = Track(0, TrackKind.VIDEO, "V_MPEGH/ISO/HEVC", video=VideoProperties(1920, 1080))
+        file = MediaFile(Path("a.mkv"), "matroska", tracks=(video, audio, english))
+        return plan_subtitles(MediaItem(None, file, (paired,)), SubtitlesOptions(sync=SyncEngine.ALASS), tracks)  # type: ignore[arg-type]
+
+    assert review.speech_unchecked(plan(2)) == "not checked against the speech: its audio has no centre channel"
+    assert review.speech_unchecked(plan(6)) == ""

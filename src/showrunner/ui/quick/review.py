@@ -38,6 +38,7 @@ from showrunner.stages.subtitles import (
     Step,
     StepKind,
     SubtitlePlan,
+    checks_speech,
 )
 from showrunner.stages.subtitles.beside import reads_as_original
 from showrunner.stages.subtitles.plan import PGS
@@ -259,6 +260,15 @@ def sync_found(report: SyncReport) -> str:
     elif report.needs_review:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
     return found
+
+
+def speech_unchecked(plan: SubtitlePlan) -> str:
+    """Why the plan's syncs are not checked against the speech where its map is read from a track with no centre
+    channel; empty otherwise."""
+    reference = plan.reference
+    if reference is None or reference.starts is None or checks_speech(reference):
+        return ""
+    return tr("subtitles.sync.found.no_centre")
 
 
 def kept_sync(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None) -> SyncReport | None:
@@ -740,6 +750,8 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
             sentence = tr("review.subtitle.sync", language=language, engine=tr(f"subtitles.sync.{sync.engine.value}"))
             if (report := kept_sync(work, finished)) is not None:
                 sentence += f" {tr('status.separator')} {sync_found(report)}"
+            if unchecked := speech_unchecked(work):
+                sentence += f" {tr('status.separator')} {unchecked}"
             rows.append({**_line("file", "", "", out), "label": tr("review.detail.sync"), "text": sentence})
         if work is not None and (resplit := resplit_step(finished)) is not None:
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")

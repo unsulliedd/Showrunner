@@ -41,6 +41,8 @@ class Reference:
 
 class SyncEngine(StrEnum):
     AS_IT_IS = ""
+    # The engine that fits what each file syncs against, chosen when its plan is made; a plan's step never holds it.
+    BEST_FIT = "best-fit"
     FFSUBSYNC = "ffsubsync"
     ALASS = "alass"
     LAPSE = "lapse"
@@ -138,9 +140,9 @@ class SubtitlesOptions:
         """The used sets, sorted, so the same choice made in another order plans the same work."""
         return tuple(sorted(name for name, use in self.cleanup.items() if use is RuleSetUse.USED))
 
-    def engine_settings(self) -> tuple[tuple[str, str], ...]:
-        """The chosen engine's own settings that are set, without the engine prefix."""
-        prefix = f"{self.sync.value}."
+    def engine_settings(self, engine: SyncEngine | None = None) -> tuple[tuple[str, str], ...]:
+        """The settings set for `engine`, the chosen one by default, without the engine prefix."""
+        prefix = f"{(engine or self.sync).value}."
         return tuple(
             sorted(
                 (key.removeprefix(prefix), value)

@@ -57,6 +57,13 @@ DEFAULT_REFERENCE_LANGUAGE = "en"
 # The starts step's own settings, besides the place's: which audio track it reads, by its place among the video's audio
 # tracks, and how many channels that track has.
 AUDIO, CHANNELS = "audio", "channels"
+# Measured on real files, the engines Best fit takes in turn, against a subtitle and against the audio: against a
+# subtitle, alass was the only one right throughout on a source cut differently from the reference; against the audio,
+# lapse was heard right where ffsubsync, as often far off, stretched the file, and alass was far off on most files.
+_FITS = {
+    False: (SyncEngine.ALASS, SyncEngine.LAPSE, SyncEngine.FFSUBSYNC),
+    True: (SyncEngine.LAPSE, SyncEngine.FFSUBSYNC, SyncEngine.ALASS),
+}
 _TEXT_FORMATS = {"S_TEXT/ASS": "ass", "S_TEXT/SSA": "ssa", "S_TEXT/WEBVTT": "vtt"}
 
 
@@ -156,7 +163,8 @@ class ReferenceTrack:
     # For a paired file where the place syncs: the sync that moves it onto the audio before anything works against it.
     sync: Step | None = None
     # For a text reference: the move of its starts to the speech, after the read and the sync; None where the place
-    # keeps them as they are or they cannot be moved here (`no_starts`).
+    # keeps them as they are or they cannot be moved here (`no_starts`). For the audio: only the speech map is read,
+    # which the syncs are checked against; nothing moves.
     starts: Step | None = None
     no_starts: NoStarts | None = None
     # The place chose a group of audio tracks to read the speech from that this file has none of, so Automatic's is
@@ -274,11 +282,13 @@ def plan_subtitles(
     chosen = options.rule_sets()
     # Keeping the reference's sound descriptions changes what each step that works against it sees.
     sounds = ((SOUNDS, KEEP),) if options.reference_settings.get(SOUNDS) == KEEP else ()
-    sync = (
-        (Step(StepKind.SYNC, engine=options.sync, settings=tuple(sorted((*options.engine_settings(), *sounds)))),)
-        if options.sync is not SyncEngine.AS_IT_IS
-        else ()
-    )
+
+    def sync_step(audio: bool) -> Step:
+        """The sync against the audio or against a subtitle, by the engine Best fit takes for it where chosen."""
+        engine = best_fit(audio, syncs) if options.sync is SyncEngine.BEST_FIT else options.sync
+        return Step(StepKind.SYNC, engine=engine, settings=tuple(sorted((*options.engine_settings(engine), *sounds))))
+
+    sync = (sync_step(False),) if options.sync is not SyncEngine.AS_IT_IS else ()
     model = options.model or (ai.default if ai is not None else "")
     windows = ai or AiModels()
     windowing = (("context", str(windows.context)), ("window", str(windows.window)))
@@ -380,11 +390,17 @@ def plan_subtitles(
     scanned = {str(subtitle.path).casefold() for subtitle in item.subtitles}
     taken = set(scanned)
     if reference is not None and reference.paired is not None:
-        if sync and StepKind.SYNC in available and (syncs is None or syncs.get(options.sync, False)):
-            reference = replace(reference, sync=sync[0])
+        to_audio = sync_step(True) if sync else None
+        if to_audio and StepKind.SYNC in available and (syncs is None or syncs.get(to_audio.engine, False)):
+            reference = replace(reference, sync=to_audio)
         found = [left for f in found if (left := _not_against_itself(f, reference)) is not None]
     if reference is not None and reference.track is not None:
         reference = _with_starts(reference, item, track_plan.kept, options, available, tracks.flags_from_names)
+    elif reference is not None and sync:
+        reference = _with_starts(reference, item, track_plan.kept, options, available, tracks.flags_from_names, False)
+        # Planned against a subtitle before the reference was known; Best fit takes another engine for the audio.
+        audio_sync = sync_step(True)
+        found = [replace(f, steps=tuple(audio_sync if s.kind is StepKind.SYNC else s for s in f.steps)) for f in found]
     for finished in found:
         reasons = _reasons(finished, reference)
         if beside:
@@ -420,6 +436,32 @@ def plan_subtitles(
 
 
 _NOTHING = SubtitlesOptions()
+
+
+def best_fit(audio: bool, syncs: Mapping[SyncEngine, bool] | None = None) -> SyncEngine:
+    """The engine Best fit takes for a sync against the audio or against a subtitle: the one that fits, else the first
+    of `syncs` (the engines that can run, each with whether it can work against the audio) that can, in the order they
+    fit. The one that fits where none can or `syncs` is unchecked."""
+    order = _FITS[audio]
+    if syncs is None:
+        return order[0]
+    return next((engine for engine in order if engine in syncs and (syncs[engine] or not audio)), order[0])
+
+
+def checks_speech(reference: ReferenceTrack | None) -> bool:
+    """Whether the syncs against `reference` are checked against the speech: where its speech map is read, from a track
+    with a centre channel. Mixed down from stereo, music and laughter pass for speech often enough that a right sync
+    lies off it in several stretches."""
+    starts = reference.starts if reference is not None else None
+    return starts is not None and int(dict(starts.settings).get(CHANNELS) or 0) >= CENTRE_FROM
+
+
+def reads_speech(reference: ReferenceTrack | None) -> bool:
+    """Whether the starts step runs: to move a text reference's starts, or, for the audio as the reference, to read the
+    map its syncs are checked against, which is not done where nothing would check them."""
+    if reference is None or reference.starts is None:
+        return False
+    return reference.track is not None or reference.paired is not None or checks_speech(reference)
 
 
 def _covering(
@@ -490,24 +532,27 @@ def _with_starts(
     options: SubtitlesOptions,
     available: Collection[StepKind],
     flags_from_names: bool = True,
+    move: bool = True,
 ) -> ReferenceTrack:
     """The text reference with its starts moved to the speech of one audio track, unless the place keeps them; where
-    the video has no audio or ffmpeg is missing, with the reason they stay."""
+    the video has no audio or ffmpeg is missing, with the reason they stay. Without `move`, for the audio as the
+    reference, only the speech map is read, whatever the place says of the starts, and nothing is said where it cannot
+    be: syncing against the audio needs the same audio and ffmpeg."""
     settings = options.reference_settings
-    if settings.get(STARTS) == AS_THEY_ARE:
+    if move and settings.get(STARTS) == AS_THEY_ARE:
         return reference
     language = reference.track.language if reference.track is not None else None
     chosen, fallback = speech_track(item, kept, language, options.speech_audio, flags_from_names)
     reference = replace(reference, audio_fallback=fallback)
     audio = item.file.audio_tracks
     if chosen is None:
-        return replace(reference, no_starts=NoStarts.NO_AUDIO)
+        return replace(reference, no_starts=NoStarts.NO_AUDIO) if move else reference
     if StepKind.STARTS not in available:
-        return replace(reference, no_starts=NoStarts.FFMPEG)
+        return replace(reference, no_starts=NoStarts.FFMPEG) if move else reference
     channels = chosen.audio.channels if chosen.audio is not None and chosen.audio.channels else 0
     own = (AUDIO, str(audio.index(chosen))), (CHANNELS, str(channels))
-    longest = ((LONGEST_MOVE, value),) if (value := settings.get(LONGEST_MOVE)) else ()
-    sounds = ((SOUNDS, KEEP),) if settings.get(SOUNDS) == KEEP else ()
+    longest = ((LONGEST_MOVE, value),) if move and (value := settings.get(LONGEST_MOVE)) else ()
+    sounds = ((SOUNDS, KEEP),) if move and settings.get(SOUNDS) == KEEP else ()
     return replace(reference, starts=Step(StepKind.STARTS, settings=(*own, *longest, *sounds)))
 
 
@@ -521,14 +566,15 @@ def speech_track(
     """The audio track the speech is read from, and whether the place chose a group this file has none of. The chosen
     group's first track; else Automatic's, among the tracks that are not commentary: in the order the new file keeps
     them, a track in `language` that is lossy with a centre channel, then any in `language`, then any kept one, then
-    any of the video's. A lossless or object-based track reads as well but takes far longer to decode."""
+    any of the video's; with no `language` (the audio as the reference), every kept track is in it. A lossless or
+    object-based track reads as well but takes far longer to decode."""
     spoken = [track for track in item.file.audio_tracks if not flags_with_name(track).commentary]
     if chosen != TrackMatch():
         found = next((t for t in item.file.audio_tracks if matches(chosen, t, flags_from_name=flags_from_names)), None)
         if found is not None:
             return found, False
     kept_audio = [k.track for k in kept if k.external is None and k.track in spoken]
-    in_language = [track for track in kept_audio if _same_language(track.language, language)]
+    in_language = [track for track in kept_audio if language is None or _same_language(track.language, language)]
     light = [track for track in in_language if _light(track)]
     return next(iter((*light, *in_language, *kept_audio, *spoken)), None), chosen != TrackMatch()
 

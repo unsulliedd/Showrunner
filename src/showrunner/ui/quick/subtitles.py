@@ -36,12 +36,14 @@ from showrunner.stages.subtitles import (
     ReferenceKind,
     RuleSetUse,
     Source,
+    Step,
     StepKind,
     SubtitlePlan,
     SubtitlesOptions,
     SyncEngine,
     Translate,
     Wanted,
+    best_fit,
     choose_reference,
     reference_files,
 )
@@ -70,6 +72,7 @@ from showrunner.ui.quick.review import (
     resplit_found,
     resplit_step,
     set_label,
+    speech_unchecked,
     sync_found,
     translation_found,
     works_against,
@@ -185,6 +188,11 @@ class SubtitleSettings(QObject):
     def _options(self) -> SubtitlesOptions:
         assert self._workspace.key is not None
         return self._workspace.batches.profile(self._workspace.key).for_stage(STAGE)
+
+    def _file_options(self, item: MediaItem) -> SubtitlesOptions:
+        """The options of the file's own place, which its season or show may set."""
+        assert self._workspace.key is not None
+        return self._workspace.batches.profile(BatchKey.file(item).in_show(self._workspace.key)).for_stage(STAGE)
 
     def _received(self) -> SubtitlesOptions | None:
         assert self._workspace.key is not None
@@ -378,7 +386,7 @@ class SubtitleSettings(QObject):
             shown["note"] = unavailable(lacking[0], missing[lacking[0]]) if lacking else ""
             if shown["key"] != "reference":
                 continue
-            if any(r.starts is not None for r in references) and shown["found"]:
+            if any(r.starts is not None and r.track is not None for r in references) and shown["found"]:
                 shown["found"] += f" {tr('status.separator')} {tr('subtitles.reference.starts_at_speech')}"
             if not shown["note"] and kept_starts is not None:
                 shown["note"] = tr(f"subtitles.starts.needs.{kept_starts.value}")
@@ -460,18 +468,39 @@ class SubtitleSettings(QObject):
         pick += [{"key": name, "text": name, "enabled": True} for name in installed]
         return {"text": text, "pick": pick}
 
-    def _grey_missing_engines(self, choices: list[dict[str, Any]]) -> None:
-        """Marks each engine that cannot run, by the programs last checked, as the pipeline decides it; the engine
-        stays in the choice so the user learns it exists. Before the first check every engine is shown as it is."""
+    def _runnable(self) -> set[str] | None:
+        """The sync engines that can run, by the programs last checked, as the pipeline decides it; None before the
+        first check."""
         statuses = self._workspace.statuses
         if statuses is None:
-            return
+            return None
         _runners, support = sync_runners(ffmpeg_from(statuses), found_programs(statuses))
-        runnable = {engine.value for engine, _audio in support}
+        return {engine.value for engine, _audio in support}
+
+    def _grey_missing_engines(self, choices: list[dict[str, Any]]) -> None:
+        """Marks each engine that cannot run; the engine stays in the choice so the user learns it exists. Before the
+        first check every engine is shown as it is. Best fit takes an engine that runs, so it is never greyed."""
+        runnable = self._runnable()
+        if runnable is None:
+            return
         for choice in choices:
-            if choice["key"] and choice["key"] not in runnable:
+            if choice["key"] not in ("", SyncEngine.BEST_FIT) and choice["key"] not in runnable:
                 choice["enabled"] = False
                 choice["tip"] = tr("subtitles.sync.not_found", engine=choice["label"])
+
+    def _sync_text(self, step: Step, plan: SubtitlePlan, item: MediaItem) -> str:
+        """The sync in a file's plan line, by the engine that runs it, and, where the file's place chose Best fit, the
+        engine that fits when it is not installed."""
+        engine = tr(f"subtitles.sync.{step.engine.value}")
+        fit = best_fit(plan.reference is not None and plan.reference.track is None)
+        if (
+            step.engine is not fit
+            and (runnable := self._runnable()) is not None
+            and fit.value not in runnable
+            and self._file_options(item).sync is SyncEngine.BEST_FIT
+        ):
+            return tr("subtitles.step.sync_instead", engine=engine, fit=tr(f"subtitles.sync.{fit.value}"))
+        return tr("subtitles.step.sync_with", engine=engine)
 
     def _sync_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
         """The fields under the Sync row: the two thresholds and the speech check's, then the chosen engine's own
@@ -836,6 +865,8 @@ class SubtitleSettings(QObject):
                         )
                     elif step.kind is StepKind.RESPLIT:
                         steps.append(tr("subtitles.step.resplit_timing"))
+                    elif step.kind is StepKind.SYNC and work is not None:
+                        steps.append(self._sync_text(step, work, item))
                     else:
                         steps.append(tr(f"subtitles.step.{step.kind.value}"))
                 if finished.waits:
@@ -853,6 +884,8 @@ class SubtitleSettings(QObject):
                 report = kept_sync(work, finished) if done else None
                 translated = kept_translation(work, finished) if done else None
                 found = [sync_found(report)] if report is not None else []
+                if work is not None and any(s.kind is StepKind.SYNC for s in finished.steps):
+                    found += [text] if (text := speech_unchecked(work)) else []
                 found += [text] if translated is not None and (text := translation_found(translated)) else []
                 resplit = kept_resplit(work, finished) if done else None
                 if resplit is not None and resplit.finished and (step := resplit_step(finished)) is not None:

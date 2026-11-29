@@ -182,11 +182,12 @@ def _after_moved(cues: Sequence[Cue], placed: Sequence[Cue]) -> list[Cue]:
 
 def starts_runner(ffmpeg: Path) -> Runner:
     """The runner of the starts step: the reference (`source`) moved against the speech map (`reference`), which is
-    read from the video's audio first where it is not there yet. What the step did is kept beside its result."""
+    read from the video's audio first where it is not there yet. What the step did is kept beside its result. With no
+    reference to move, for the audio as the reference, only the map is read."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
-        if work.source is None or work.reference is None:
-            raise ValueError("moving the starts needs the reference and the place of its speech map")
+        if work.reference is None:
+            raise ValueError("the starts step needs the place of its speech map")
         settings = dict(work.step.settings)
         if not work.reference.is_file():
             work.reference.parent.mkdir(parents=True, exist_ok=True)
@@ -197,6 +198,8 @@ def starts_runner(ffmpeg: Path) -> Runner:
                 )
                 found = speech_map(pcm.read_bytes())
             work.reference.write_bytes(found)
+        if work.source is None:
+            return
         cues = read_cues(work.source, work.language)
         keep_sounds = settings.get(SOUNDS) == KEEP
         placed = _moves(cues, work.reference.read_bytes(), _longest(settings.get(LONGEST_MOVE, "")), keep_sounds)
