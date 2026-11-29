@@ -63,9 +63,11 @@ class AppSettings:
     density: Density = Density.COMFORTABLE
     # External programs the user located by hand: program id to the program file or its folder.
     tool_paths: dict[str, str] = field(default_factory=dict)
-    # The AI model that translates and re-splits where a place chooses none; empty until one is chosen. Kept with the
-    # machine, since it names a model installed here.
-    ai_model: str = ""
+    # The AI backend used while both answer: its id, or empty for the first one the app knows.
+    ai_backend: str = ""
+    # The AI model that translates and re-splits where a place chooses none, by backend id, since each server names
+    # its own models; a backend without one has none chosen. Kept with the machine: it names models installed here.
+    ai_models: dict[str, str] = field(default_factory=dict)
     # The cues a translation asks the model for at a time, and the cues before and after them sent as context. Larger
     # windows save little time and cost more when one falls back.
     translate_window: int = 40
@@ -95,6 +97,10 @@ def load_settings(path: Path | None = None) -> Loaded[AppSettings]:
     version = data.pop("format", None)
     for key in _RETIRED_KEYS:
         data.pop(key, None)
+    # Earlier versions kept one model, for Ollama, the only backend then.
+    model = data.pop("ai_model", None)
+    if isinstance(model, str) and model and "ai_models" not in data:
+        data["ai_models"] = {"ollama": model}
     if isinstance(version, int) and not isinstance(version, bool) and version > FORMAT_VERSION:
         warnings.append(LoadWarning(WarningKind.NEWER_FORMAT, "format"))
     return Loaded(from_sparse(AppSettings, data, "settings", warnings), warnings)

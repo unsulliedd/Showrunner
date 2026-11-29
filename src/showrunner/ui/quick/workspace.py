@@ -14,7 +14,7 @@ from typing import Any
 
 from PySide6.QtCore import QModelIndex, QObject, QTimer, Signal
 
-from showrunner.app.ai import AI, ai_models
+from showrunner.app.ai import AI, ai_models, default_model
 from showrunner.app.batches.batch import Batches, BatchKey, BatchKind
 from showrunner.app.batches.leave_out import LeftOut
 from showrunner.app.batches.workspace import load_batches, save_batches
@@ -94,7 +94,7 @@ def default_pipeline(statuses: Statuses) -> tuple[Stage, ...]:
 
 def _ai_models() -> AiModels | None:
     settings = load_settings().value
-    return ai_models(AI.status(), settings.ai_model, settings.translate_window, settings.translate_context)
+    return ai_models(AI.status(), default_model(), settings.translate_window, settings.translate_context)
 
 
 def place_key(kind: Kind, first: MediaItem, show: BatchKey | None) -> BatchKey:

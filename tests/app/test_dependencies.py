@@ -115,7 +115,7 @@ def ollama(home: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[st
 
     def serve(version: str | None) -> None:
         servers.append(VersionServer(version))
-        monkeypatch.setattr(AI, "backend", OllamaBackend(servers[-1].url))
+        monkeypatch.setattr(AI, "backends", (OllamaBackend(servers[-1].url),))
 
     yield serve
     for server in servers:

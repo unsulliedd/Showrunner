@@ -17,7 +17,7 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QFileDialog
 
 from showrunner import __version__
-from showrunner.app.ai import AI
+from showrunner.app.ai import AI, default_model
 from showrunner.app.profiles.errors import ProfileError, ProfileExistsError
 from showrunner.app.settings.app_settings import Startup, load_settings, save_settings
 from showrunner.stages.mux.options import MuxOptions, Original, check_names
@@ -172,12 +172,13 @@ class Settings(QObject):
 
     @Property("QVariantMap", notify=changed)
     def ai(self) -> dict[str, Any]:
-        """The backend and whether it answers, the model chosen, and the installed ones to choose from."""
+        """The backend in use and whether it answers, the others that answer to choose from, the model chosen for the
+        backend in use, and the ones installed there."""
         status = AI.status()
         backend = backend_name()
         running = status is not None and status.running
         installed = list(status.models) if status is not None else []
-        chosen = load_settings().value.ai_model
+        chosen = default_model()
         if status is None:
             state = tr("prefs.ai.state.checking", backend=backend)
         elif running:
@@ -192,6 +193,8 @@ class Settings(QObject):
             model = chosen
         return {
             "backend": backend,
+            # Offered only while more than one answers; with one, that one is used without asking.
+            "backends": [{"key": name, "text": tr(f"dependency.{name}"), "enabled": True} for name in AI.answering()],
             "state": state,
             "model": model,
             "models": [{"key": name, "text": name, "enabled": True} for name in installed],
@@ -200,9 +203,19 @@ class Settings(QObject):
 
     @Slot(str)
     def set_ai_model(self, name: str) -> None:
-        """The model for every place that chooses none; the plans follow it."""
-        self._remember(ai_model=name)
+        """The model for every place that chooses none, on the backend in use; the plans follow it."""
+        settings = load_settings().value
+        self._remember(ai_models={**settings.ai_models, AI.backend.name: name})
         self._window.found.programs_changed.emit()  # the status bar names the model
+        self._window.workspace.replan()
+
+    @Slot(str)
+    def set_ai_backend(self, name: str) -> None:
+        """The backend used while more than one answers; the status bar and the plans follow it at once."""
+        self._remember(ai_backend=name)
+        AI.choose()
+        self._window.found.ai_changed.emit()
+        self._window.found.programs_changed.emit()
         self._window.workspace.replan()
 
     @Slot()

@@ -53,7 +53,7 @@ def server(monkeypatch: pytest.MonkeyPatch) -> Callable[[AiStatus], None]:
     """Makes the AI server answer as given, and checks it once, as the window's background check would."""
 
     def answer(status: AiStatus) -> None:
-        monkeypatch.setattr(AI, "backend", Server(status))
+        monkeypatch.setattr(AI, "backends", (Server(status),))
         AI.check()
 
     return answer
@@ -192,10 +192,39 @@ def test_the_plans_follow_the_server_and_the_settings_model(
     settle(controller, qtbot)
     assert missing() == {((StepKind.AI,), "")}
     # The server starts: the window's background check sees it and plans again.
-    monkeypatch.setattr(AI, "backend", Server(RUNNING))
+    monkeypatch.setattr(AI, "backends", (Server(RUNNING),))
     controller.found.check_ai(now=True)
     qtbot.waitUntil(lambda: missing() == {((StepKind.MODEL,), "")})
     controller.settings.set_ai_model("sample:9b")
     settle(controller, qtbot)
     # Nothing is missing once the model is chosen: the translation is planned.
     assert missing() == set()
+
+
+class LlamaServer(Server):
+    name = "llama_cpp"
+
+
+def test_with_both_servers_answering_the_backend_is_picked_and_each_keeps_its_own_model(
+    controller: WindowController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = controller.settings
+    monkeypatch.setattr(AI, "backends", (Server(RUNNING), LlamaServer(AiStatus("llama_cpp", True, ("model.gguf",)))))
+    AI.check()
+    assert settings.ai["backend"] == "Ollama"
+    assert [b["key"] for b in settings.ai["backends"]] == ["ollama", "llama_cpp"]
+    settings.set_ai_model("sample:9b")
+    settings.set_ai_backend("llama_cpp")
+    shown = settings.ai
+    assert (shown["backend"], shown["model"]) == ("llama.cpp server", "No model chosen")
+    assert [m["key"] for m in shown["models"]] == ["model.gguf"]
+    settings.set_ai_model("model.gguf")
+    settings.set_ai_backend("ollama")
+    assert settings.ai["model"] == "sample:9b"
+    # A check with only one server answering uses that one without asking.
+    monkeypatch.setattr(AI, "backends", (Server(AiStatus("ollama", False)), AI.backends[1]))
+    AI.check()
+    assert (settings.ai["backend"], settings.ai["backends"]) == (
+        "llama.cpp server",
+        [{"key": "llama_cpp", "text": "llama.cpp server", "enabled": True}],
+    )

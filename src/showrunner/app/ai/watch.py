@@ -1,14 +1,18 @@
-"""Whether the AI server answers and which models it has, as last checked.
+"""Whether the AI servers answer and which models they have, as last checked, and the one in use.
 
 Plans are made on the window's thread and must never wait for a server, so they read the last answer (`status`), and
 the window asks again in the background (`check`) once that answer is older than `FRESH_SECONDS`. An old answer stays
 in use until a newer one arrives: the plan a user reviewed is not changed under them by an answer simply growing old.
+
+The backend in use is the one the user prefers while it answers, else the first that answers; while none answers, the
+preferred one, so the window names the server to start.
 """
 
 from __future__ import annotations
 
 import threading
 import time
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 
 from showrunner.stages.subtitles import AiModels
@@ -29,30 +33,62 @@ class AiStatus:
 
 
 class AiWatch:
-    def __init__(self, backend: Backend) -> None:
-        self.backend = backend
+    def __init__(self, backends: Sequence[Backend], preferred: Callable[[], str] = lambda: "") -> None:
+        """`preferred` gives the name of the backend the user picked, or "" for none."""
+        self.backends = tuple(backends)
+        self.backend = self.backends[0]  # in use; read with `status`, which is its last answer
+        self._preferred = preferred
         self._lock = threading.Lock()
+        self._answers: dict[str, AiStatus] = {}
         self._status: AiStatus | None = None
         self._checked = 0.0
 
     def status(self) -> AiStatus | None:
-        """The last answer, however old; None before the first check has ended."""
+        """The last answer of the backend in use, however old; None before the first check has ended."""
         with self._lock:
             return self._status
+
+    def answering(self) -> tuple[str, ...]:
+        """The backends that answered the last check, in the order they are tried."""
+        with self._lock:
+            return tuple(name for name, status in self._answers.items() if status.running)
 
     def stale(self) -> bool:
         with self._lock:
             return self._status is None or time.monotonic() - self._checked > FRESH_SECONDS
 
     def check(self) -> AiStatus:
-        """Ask the server now; takes at most a second or so when it is stopped. Call it off the window's thread."""
-        try:
-            status = AiStatus(self.backend.name, True, tuple(self.backend.models()))
-        except AiError as error:
-            status = AiStatus(self.backend.name, False, detail=str(error))
+        """Ask every server now; takes a second or so for each one that is stopped. Call it off the window's thread."""
+        answers = {backend.name: _ask(backend) for backend in self.backends}
+        preferred = self._preferred()
         with self._lock:
-            self._status, self._checked = status, time.monotonic()
-        return status
+            self._answers, self._checked = answers, time.monotonic()
+            return self._pick(preferred)
+
+    def choose(self) -> AiStatus | None:
+        """The backend in use again after the preference changed, from the last answers: no server is asked."""
+        preferred = self._preferred()
+        with self._lock:
+            return self._pick(preferred) if self._answers else None
+
+    def _pick(self, preferred: str) -> AiStatus:
+        """Called with the lock held, so `backend` and `status` change together."""
+        names = [backend.name for backend in self.backends]
+        running = [name for name in names if self._answers[name].running]
+        if preferred in running or (not running and preferred in names):
+            name = preferred
+        else:
+            name = running[0] if running else names[0]
+        self.backend = self.backends[names.index(name)]
+        self._status = self._answers[name]
+        return self._status
+
+
+def _ask(backend: Backend) -> AiStatus:
+    try:
+        return AiStatus(backend.name, True, tuple(backend.models()))
+    except AiError as error:
+        return AiStatus(backend.name, False, detail=str(error))
 
 
 def ai_models(

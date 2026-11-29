@@ -18,11 +18,10 @@ from typing import Any
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
-from showrunner.app.ai import AI, AiStatus
+from showrunner.app.ai import AI, AiStatus, default_model
 from showrunner.app.dependencies.service import check, programs_from
 from showrunner.app.languages import read_languages, use_languages
 from showrunner.app.library.loader import BackgroundJob
-from showrunner.app.settings.app_settings import load_settings
 from showrunner.tools.dependencies.detect import State
 from showrunner.tools.dependencies.specs import SPEC_BY_ID
 from showrunner.ui.i18n.catalog import tr
@@ -194,7 +193,7 @@ class FoundPrograms(QObject):
         status = AI.status()
         backend = AI.backend.name
         name = tr(SPEC_BY_ID[backend].name_key)
-        model = load_settings().value.ai_model
+        model = default_model()
         if status is None:
             state = "checking"
         elif not status.running:

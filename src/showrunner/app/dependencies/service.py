@@ -37,9 +37,10 @@ def set_user_path(spec_id: str, path: Path | None) -> None:
 
 
 def check(spec: DependencySpec, cancel: threading.Event | None = None) -> DependencyStatus:
-    """The program as found on this machine; the AI backend's as its server says. Call it off the window's thread."""
+    """The program as found on this machine; an AI backend's as its server says. Call it off the window's thread."""
     found = detect(spec, tools_dir(), user_path(spec.id), cancel)
-    return served(spec, found, AI.backend) if spec.id == AI.backend.name else found
+    server = next((backend for backend in AI.backends if backend.name == spec.id), None)
+    return served(spec, found, server) if server is not None else found
 
 
 def served(spec: DependencySpec, found: DependencyStatus, server: Backend) -> DependencyStatus:
@@ -51,7 +52,8 @@ def served(spec: DependencySpec, found: DependencyStatus, server: Backend) -> De
         state = State.MISSING if found.state is State.MISSING else State.STOPPED
         return replace(found, state=state, detail=str(error))
     old = spec.min_version is not None and version_key(version) < version_key(spec.min_version)
-    return replace(found, state=State.OUTDATED if old else State.FOUND, version=version)
+    # A server that does not say its version keeps the one its program file gave.
+    return replace(found, state=State.OUTDATED if old else State.FOUND, version=version or found.version)
 
 
 def check_all(cancel: threading.Event | None = None) -> dict[str, DependencyStatus]:

@@ -15,7 +15,7 @@ from typing import Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
-from showrunner.app.ai import AI
+from showrunner.app.ai import AI, default_model
 from showrunner.app.batches.batch import BatchKey
 from showrunner.app.batches.choices import TrackGroups, TrackSignature
 from showrunner.app.dependencies.service import ffmpeg_from, found_programs
@@ -451,7 +451,7 @@ class SubtitleSettings(QObject):
         the installed models. A model is said to be missing only while the server answers and lacks it."""
         status = AI.status()
         installed = status.models if status is not None and status.running else ()
-        default = load_settings().value.ai_model
+        default = default_model()
         if value:
             missing = status is not None and status.running and value not in installed
             text = tr("subtitles.model.not_installed", model=value) if missing else value

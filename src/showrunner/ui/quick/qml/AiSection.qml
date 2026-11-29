@@ -22,9 +22,34 @@ SettingsPage {
         }
     ]
 
-    SettingLabel {
-        text: Strings.t("prefs.ai.backend")
-        note: page.ai.backend
+    RowLayout {
+        Layout.fillWidth: true
+        spacing: Theme.space_md
+
+        SettingLabel {
+            Layout.fillWidth: true
+            text: Strings.t("prefs.ai.backend")
+            note: page.ai.backend
+        }
+
+        // Only while more than one server answers; with one, that one is used.
+        ActionButton {
+            id: backendPick
+
+            objectName: "aiBackendPick"
+            kind: "ghost"
+            iconName: "down"
+            text: Strings.t("prefs.ai.backend.pick")
+            visible: page.ai.backends.length > 1
+            onClicked: backends.popup(backendPick, 0, backendPick.height)
+        }
+
+        ActionMenu {
+            id: backends
+
+            actions: page.ai.backends
+            onPicked: key => Qt.callLater(() => app.settings.set_ai_backend(key))
+        }
     }
 
     Hint {

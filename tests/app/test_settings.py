@@ -141,3 +141,12 @@ def test_fields_that_were_retired_load_without_warnings_and_are_not_written_back
     assert loaded.warnings == []
     save_settings(loaded.value, path)
     assert json.loads(path.read_text(encoding="utf-8")) == {"format": 1, "window_geometry": "g"}
+
+
+def test_the_one_model_of_earlier_versions_becomes_the_ollama_model(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    path.write_text(json.dumps({"format": 1, "ai_model": "sample:9b"}), encoding="utf-8")
+    loaded = load_settings(path)
+    assert (loaded.value.ai_models, loaded.warnings) == ({"ollama": "sample:9b"}, [])
+    save_settings(loaded.value, path)
+    assert "ai_model" not in json.loads(path.read_text(encoding="utf-8"))

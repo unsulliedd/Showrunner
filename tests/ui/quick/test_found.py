@@ -4,7 +4,6 @@ itself while it does not answer and when the app comes back to the front."""
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
@@ -52,8 +51,8 @@ class Server:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> Server:
     server = Server()
-    monkeypatch.setattr(found, "AI", AiWatch(server))  # type: ignore[arg-type]
-    monkeypatch.setattr(found, "load_settings", lambda: SimpleNamespace(value=SimpleNamespace(ai_model="small:1b")))
+    monkeypatch.setattr(found, "AI", AiWatch((server,)))  # type: ignore[arg-type]
+    monkeypatch.setattr(found, "default_model", lambda: "small:1b")
     return server
 
 

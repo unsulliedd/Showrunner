@@ -43,7 +43,10 @@ class NoServer:
 
 @pytest.fixture(autouse=True)
 def no_ai_server(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(AI, "backend", NoServer())
+    server = NoServer()
+    monkeypatch.setattr(AI, "backends", (server,))
+    monkeypatch.setattr(AI, "backend", server)
+    monkeypatch.setattr(AI, "_answers", {})
     monkeypatch.setattr(AI, "_status", None)
 
 
