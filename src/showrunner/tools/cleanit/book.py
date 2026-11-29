@@ -32,6 +32,11 @@ BUILTIN_ORDER = ("no-sdh", "no-lyrics", "no-spam", "no-style", "tidy", "ocr")
 # The set picture subtitles read by OCR always get, and the user's own additions to it, which run with it.
 OCR_SET = "ocr"
 OCR_EXTRA = "ocr-fixes"
+# The set that takes out sound descriptions, left off the reference the syncs see where a place keeps them.
+SDH_SET = "no-sdh"
+# The set that takes out sung lines, always left off the reference the syncs see: a subtitle often translates a song
+# without marking it, and its lines need the sung cues to land on.
+LYRICS_SET = "no-lyrics"
 # A speaker's name as a hearing-impaired subtitle writes it: up to three capitalised words, such as "Mr. Parker".
 # Cleanit's upper-case range stops at Latin-1, so the Turkish capitals are added.
 _NAME = r"[[:upper:]ĞİŞ][^\W\d_]*(?:['\u2019-][^\W\d_]+)?\.?"
@@ -65,6 +70,26 @@ NO_SDH_ADDED = (
         examples=(
             Example("Mr. Parker: I am tired", "- I am tired"),
             Example("Bayan Demir: Oturun!", "- Oturun!"),
+        ),
+    ),
+)
+# Rules the app adds to cleanit's ads and credits set, whose credit rules cover English, German and Portuguese only.
+# A Turkish credit word is also a common verb stem ("çeviriyorsun"), so only a line that opens with one and a colon is
+# a credit. Python folds "i" and "İ" under ignorecase but not the dotless i and "I", hence the class.
+SPAM_SET = "no-spam"
+_TR_CREDIT = r"(?:çeviri|çeviren|çevirmen|tercüme|alt ?yaz[ıi](?:lar)?|senkron(?:izasyon)?)"  # noqa: RUF001
+NO_SPAM_ADDED = (
+    RuleDef(
+        "drop-credits-tr",
+        (rf"^(?:-\s*)?(?:(?:türkçe|ingilizce)\s+)?{_TR_CREDIT}(?:\s*(?:ve|&|/|,)\s*{_TR_CREDIT})*\s*:",),
+        languages=("tr",),
+        priority=1000,
+        flags=("ignorecase", "multiline"),
+        examples=(
+            Example("Çeviri ve senkronizasyon: rumuz (@gmail.com)"),
+            Example("Türkçe Altyazı: rumuz"),  # noqa: RUF001
+            Example("ALTYAZI: rumuz"),
+            Example("Bu şeyi yerde çeviriyorsun,", "Bu şeyi yerde çeviriyorsun,"),
         ),
     ),
 )
@@ -131,7 +156,7 @@ def builtin_sets() -> dict[str, RuleSet]:
         data = pkgutil.get_data("cleanit", f"data/{file}")
         if data is not None:
             rules.setdefault(name, []).append(parse_file(data.decode("utf-8")))
-    added = {OCR_SET: OCR_ADDED, "no-sdh": NO_SDH_ADDED}
+    added = {OCR_SET: OCR_ADDED, SDH_SET: NO_SDH_ADDED, SPAM_SET: NO_SPAM_ADDED}
     return {
         name: RuleSet(
             name, (*(rule for parsed in rules[name] for rule in parsed.rules), *added.get(name, ())), builtin=True

@@ -51,8 +51,9 @@ class ResultStore:
             finished.track.id if finished.track else None,
         )
         steps = finished.steps[: index + 1]
-        # The reference matters to the steps that work against it, so another reference makes another result.
-        key: tuple[object, ...] = (repr(steps), _reference_key(plan))
+        # The reference matters to the steps that work against it, so another reference, or one cleaned with other
+        # rules, makes another result.
+        key: tuple[object, ...] = (repr(steps), _reference_key(plan), *_cleaning(plan))
         # As do its starts; a plan that keeps them as they are keeps the results made before starts could move.
         if plan.reference is not None and plan.reference.starts is not None:
             key += (repr(plan.reference.starts),)
@@ -95,11 +96,16 @@ class ResultStore:
         applies (the OCR fixes), so a changed rule reads it again."""
         return self.root / _digest((str(plan.video), _reference_key(plan), rules)) / "reference.srt"
 
+    def cleaned(self, plan: SubtitlePlan) -> Path:
+        """Where the reference is kept cleaned with the place's sets: apart from its read, so a changed rule cleans it
+        again without reading it again."""
+        return self.root / _digest((str(plan.video), _reference_key(plan), *_cleaning(plan))) / "reference.srt"
+
     def starts(self, plan: SubtitlePlan) -> Path:
         """Where the reference is kept with its starts moved to the speech: apart from its read, so a changed setting
         moves them again without reading it again, and found from the plan alone, so the views read its report."""
         reference = plan.reference
-        made_of = (str(plan.video), _reference_key(plan), repr(reference.sync if reference else None))
+        made_of = (str(plan.video), _reference_key(plan), *_cleaning(plan), repr(reference.sync if reference else None))
         moved = (repr(reference.starts if reference else None), MOVE_REVISION)
         return self.root / _digest((*made_of, *moved)) / "reference.srt"
 
@@ -155,6 +161,13 @@ def _reference_key(plan: SubtitlePlan) -> object:
     if reference is None or reference.track is None:
         return None
     return str(reference.paired.path) if reference.paired is not None else reference.track.id
+
+
+def _cleaning(plan: SubtitlePlan) -> tuple[str, ...]:
+    """How the reference is cleaned before the work against it: the sets and their rules' fingerprint. Nothing for a
+    reference no set cleans, so the results made before it could be cleaned stay reused."""
+    clean = plan.reference.clean if plan.reference is not None else None
+    return (repr(clean),) if clean is not None else ()
 
 
 def _stamps(inputs: Sequence[Path]) -> list[dict[str, object]]:

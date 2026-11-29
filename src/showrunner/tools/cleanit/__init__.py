@@ -2,10 +2,12 @@
 
 from showrunner.tools.cleanit.book import (
     BUILTIN_ORDER,
+    LYRICS_SET,
     NOT_CHOSEN,
     OCR_EXTRA,
     OCR_SET,
     PAUSES,
+    SDH_SET,
     Cache,
     Problem,
     RuleBook,
@@ -40,11 +42,13 @@ from showrunner.tools.cleanit.subtitle_edit import Imported, NotSubtitleEditErro
 
 __all__ = [
     "BUILTIN_ORDER",
+    "LYRICS_SET",
     "NAME_PATTERN",
     "NOT_CHOSEN",
     "OCR_EXTRA",
     "OCR_SET",
     "PAUSES",
+    "SDH_SET",
     "Cache",
     "CleanitUnavailableError",
     "CompiledRules",

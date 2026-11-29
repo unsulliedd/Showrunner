@@ -25,6 +25,7 @@ from showrunner.stages.metadata import MetadataPlan, MetadataRefused, apply_meta
 from showrunner.stages.mux import Failure, MuxPlan, MuxRefused, MuxResult, apply_mux, plan_mux, resume_mux
 from showrunner.stages.subtitles import (
     AiModels,
+    ReferenceTrack,
     Source,
     Step,
     StepKind,
@@ -188,12 +189,19 @@ def reference_phase(step: Step) -> str:
     return "ocr" if step.kind is StepKind.OCR else "reference"
 
 
+def _reference_phase(reference: ReferenceTrack) -> str:
+    """The phase the reference's cleaning shows under: its reading's, since it runs before anything that follows it."""
+    return reference_phase(reference.step) if reference.step is not None else "reference"
+
+
 def subtitle_phases(plan: SubtitlePlan) -> tuple[str, ...]:
     """The phases of a file's subtitle step: reading its reference, each kind of work its finished subtitles take,
     then the approval when the file waits for one."""
     held = {step.kind.value for finished in plan.finished for step in finished.steps}
     if plan.reference is not None and plan.reference.step is not None:
         held.add(reference_phase(plan.reference.step))
+    if plan.reference is not None and plan.reference.clean is not None:
+        held.add(_reference_phase(plan.reference))
     if plan.reference is not None and plan.reference.sync is not None:
         held.add(StepKind.SYNC.value)
     if reads_speech(plan.reference):
@@ -472,6 +480,8 @@ class SubtitlesStage:
         steps_in: Counter[str] = Counter(step.kind.value for finished in work.finished for step in finished.steps)
         if work.reference is not None and work.reference.step is not None:
             steps_in[reference_phase(work.reference.step)] += 1
+        if work.reference is not None and work.reference.clean is not None:
+            steps_in[_reference_phase(work.reference)] += 1
         if work.reference is not None and work.reference.sync is not None:
             steps_in[StepKind.SYNC.value] += 1
         if reads_speech(work.reference):
@@ -528,13 +538,21 @@ class SubtitlesStage:
                 reference.parent.mkdir(parents=True, exist_ok=True)
                 write_cues(reference, cues, language=language)
                 store.keep(reference, [paired.path])
-            if (sync := work.reference.sync) is not None:
-                # Synced to the audio (no reference given), kept apart by the sync's engine and settings.
-                synced = store.reference(work, repr(sync))
-                given = StepWork(sync, work.video, reference, None, language, None, synced)
-                if failed := run(given, [work.video, reference], StepKind.SYNC.value):
-                    return StepResult(False, failed)
-                reference = synced
+        if reference is not None and work.reference is not None and (clean := work.reference.clean) is not None:
+            cleaned = store.cleaned(work)
+            given = StepWork(clean, work.video, reference, None, language, None, cleaned)
+            if failed := run(given, [reference], _reference_phase(work.reference)):
+                return StepResult(False, failed)
+            reference = cleaned
+        if reference is not None and work.reference is not None and (sync := work.reference.sync) is not None:
+            # A paired file synced to the audio (no reference given), kept apart by its cleaning and the sync's engine
+            # and settings.
+            cleaned_with = repr(work.reference.clean) if work.reference.clean is not None else ""
+            synced = store.reference(work, repr(sync) + cleaned_with)
+            given = StepWork(sync, work.video, reference, None, language, None, synced)
+            if failed := run(given, [work.video, reference], StepKind.SYNC.value):
+                return StepResult(False, failed)
+            reference = synced
         if reads_speech(work.reference) and work.reference is not None and (starts := work.reference.starts):
             # The speech map is kept by the video's stamp, apart from the move, so it is read from the audio once.
             speech = store.speech(work)

@@ -38,7 +38,7 @@ from showrunner.stages.tracks import (
     TracksOptions,
     Verdict,
 )
-from showrunner.tools.cleanit import RuleDef, RuleSet
+from showrunner.tools.cleanit import LYRICS_SET, SDH_SET, RuleDef, RuleSet
 
 TURKISH = SubtitleFile(Path("Show Name - S01E01.tr.srt"), Language("tur"))
 CLEAN = {"Hearing impaired": RuleSetUse.USED, "Lyrics": RuleSetUse.USED}
@@ -273,6 +273,25 @@ def test_a_set_cleans_only_the_languages_its_rules_are_for(b: SimpleNamespace) -
     both = TracksOptions(add_paired=[PairedFile.of(english)])
     (finished,) = _plan(episode(b, paired=(english,)), options, both, rule_sets=sets).finished
     assert finished.steps == (cleaning("English only", "Lyrics", sets=sets),)
+
+
+def test_the_reference_is_cleaned_with_the_sets_for_its_language_but_never_of_its_lyrics(b: SimpleNamespace) -> None:
+    sets = {name: _set(name) for name in (SDH_SET, LYRICS_SET, "Ads")} | {"Turkish only": _set("Turkish only", "tr")}
+    options = SubtitlesOptions(cleanup=dict.fromkeys(sets, RuleSetUse.USED), sync=SyncEngine.ALASS)
+    plan = _plan(episode(b, b.subtitle(2)), options, ADD_TURKISH, rule_sets=sets)
+    assert plan.reference is not None
+    # The English reference: the set for Turkish does not cover it, and the sung lines stay for a song's lines.
+    assert plan.reference.clean == cleaning("Ads", SDH_SET, sets=sets)
+    # Where the place keeps sound descriptions, the set that takes them out stays off the reference too.
+    keep = replace(options, reference_settings={"sounds": "keep"})
+    plan = _plan(episode(b, b.subtitle(2)), keep, ADD_TURKISH, rule_sets=sets)
+    assert plan.reference is not None
+    assert plan.reference.clean == cleaning("Ads", sets=sets)
+    # No set left to clean it with.
+    only = replace(options, cleanup={LYRICS_SET: RuleSetUse.USED})
+    plan = _plan(episode(b, b.subtitle(2)), only, ADD_TURKISH, rule_sets=sets)
+    assert plan.reference is not None
+    assert plan.reference.clean is None
 
 
 def test_a_set_that_does_not_exist_cleans_nothing(b: SimpleNamespace) -> None:

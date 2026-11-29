@@ -163,6 +163,26 @@ def test_the_speaker_name_rule_leaves_text_that_names_no_speaker(text: str) -> N
 
 
 @pytest.mark.parametrize(
+    ("text", "dropped"),
+    [
+        ("Çeviri ve senkronizasyon: rumuz (@gmail.com)", True),
+        ("İngilizce Altyazı: rumuz\nTürkçe Altyazı: rumuz", True),  # noqa: RUF001
+        ("- TERCÜME: rumuz", True),
+        ("Alt yazı & Senkron: rumuz", True),  # noqa: RUF001
+        ("Bu şeyi yerde çeviriyorsun,", False),
+        ("Çeviri yapmayı sevmem.", False),  # noqa: RUF001
+        ("Altyazılı film izledik: harikaydı!", False),  # noqa: RUF001
+        ("Senkron yüzme: ne güzel spor!", False),
+    ],
+)
+def test_a_turkish_credit_is_a_credit_word_and_a_colon_at_a_line_s_start(text: str, dropped: bool) -> None:
+    compiled = compile_sets([builtin_sets()["no-spam"]], Language("tur"))
+    assert (clean_text(text, compiled)[0] is None) is dropped
+    # English text is not checked for Turkish credits.
+    assert clean_text(text, compile_sets([builtin_sets()["no-spam"]], ENGLISH))[0] is not None
+
+
+@pytest.mark.parametrize(
     ("read", "language"),
     [
         ("Boys: f There's a place", ENGLISH),

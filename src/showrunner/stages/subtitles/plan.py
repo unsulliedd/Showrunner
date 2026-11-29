@@ -47,7 +47,7 @@ from showrunner.stages.tracks import (
     plan_tracks,
     stand_in,
 )
-from showrunner.tools.cleanit import RuleSet
+from showrunner.tools.cleanit import LYRICS_SET, SDH_SET, RuleSet
 from showrunner.tools.ffmpeg.audio import CENTRE_FROM
 from showrunner.tools.ocr import tesseract_code
 
@@ -160,6 +160,11 @@ class ReferenceTrack:
     # such files.
     fallback: bool = False
     paired: SubtitleFile | None = None  # a text subtitle file beside the video, read as it lies
+    # The place's cleanup sets that cover its language, run right after it is read, so the sync of a paired file, the
+    # starts step, the syncs and re-split see it as clean as the subtitle synced against it; None where no set covers
+    # it. The set that takes out sung lines is left off, and where the place keeps sound descriptions so is the set
+    # that takes them out.
+    clean: Step | None = None
     # For a paired file where the place syncs: the sync that moves it onto the audio before anything works against it.
     sync: Step | None = None
     # For a text reference: the move of its starts to the speech, after the read and the sync; None where the place
@@ -346,6 +351,9 @@ def plan_subtitles(
     keep = options.reference_settings.get(TEXT) == KEEP
     chosen_reference = translated or sync or keep
     reference = choose_reference(item, options, prefer, tracks.flags_from_names) if chosen_reference else None
+    if reference is not None and reference.track is not None:
+        worked = tuple(name for name in chosen if name != LYRICS_SET and not (sounds and name == SDH_SET))
+        reference = replace(reference, clean=next(iter(_clean(worked, rule_sets, reference.track.language)), None))
     if (
         keep
         and reference is not None

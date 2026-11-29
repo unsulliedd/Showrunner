@@ -1,6 +1,6 @@
 """Sound descriptions: the cues of a subtitle for the deaf and hard of hearing that say a sound rather than words, such
-as "[laughter]" or "♪". A fixed rule rather than the place's cleanup sets, so the rules a user writes for the finished
-text do not change what a sync engine or re-split sees.
+as "[laughter]" or "♪". A fixed rule, on top of the place's cleanup sets that clean the reference, so the syncs and
+re-split see none of them wherever the place leaves them out, whichever sets it chose.
 """
 
 from __future__ import annotations

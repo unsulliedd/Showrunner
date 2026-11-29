@@ -55,7 +55,14 @@ TRACKS = (
     Track(1, TrackKind.AUDIO, "A_AC3", Language("eng"), audio=AudioProperties(6)),
     Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties()),
 )
-CLEANUP = CleanupSets({"Hearing impaired": RuleSet("Hearing impaired", (RuleDef(name="rule", patterns=("x",)),))})
+# For Turkish only, so the English reference is not cleaned and these tests count the steps of the Turkish file; the
+# English set is chosen only where an English track is cleaned.
+CLEANUP = CleanupSets(
+    {
+        "Hearing impaired": RuleSet("Hearing impaired", (RuleDef(name="rule", patterns=("x",), languages=("tr",)),)),
+        "English": RuleSet("English", (RuleDef(name="rule", patterns=("x",), languages=("en",)),)),
+    }
+)
 WORK = SubtitlesOptions(cleanup={"Hearing impaired": RuleSetUse.USED}, sync=SyncEngine.FFSUBSYNC)
 # Every kind of work but the wait for approval, which nothing can give yet.
 ENGINES = tuple(kind for kind in StepKind if kind not in (StepKind.APPROVAL, StepKind.STARTS))
@@ -397,7 +404,8 @@ def test_a_second_run_after_a_new_file_run_has_nothing_to_do(setup, tmp_path: Pa
 def embedded_setup(setup):
     """The English text track of the video, wanted and cleaned; the paired Turkish file stays out of it."""
     item, profile, engines, results = setup
-    options = replace(WORK, sync=SyncEngine.AS_IT_IS, languages={"en": Wanted.WANTED})
+    cleanup = {**WORK.cleanup, "English": RuleSetUse.USED}
+    options = replace(WORK, sync=SyncEngine.AS_IT_IS, languages={"en": Wanted.WANTED}, cleanup=cleanup)
     return item, profile.with_options("subtitles", options), engines, results
 
 
