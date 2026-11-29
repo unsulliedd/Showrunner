@@ -132,6 +132,14 @@ def test_the_pipeline_syncs_with_the_engines_it_found() -> None:
     assert syncs == ((SyncEngine.FFSUBSYNC, False),)
     assert sync_runners(Path("ffmpeg"))[1] == ((SyncEngine.FFSUBSYNC, True),)
 
+    # alass reads the audio through ffmpeg; lapse has its own decoder.
+    found = {"alass": Path("alass-cli"), "lapse": Path("lapse")}
+    assert set(sync_runners(None, found)[1]) == {
+        (SyncEngine.FFSUBSYNC, False),
+        (SyncEngine.ALASS, False),
+        (SyncEngine.LAPSE, True),
+    }
+
 
 def test_a_subtitle_that_came_out_as_it_went_in_writes_nothing_beside_the_video(setup, tmp_path: Path) -> None:
     item, profile, engine, stage = setup

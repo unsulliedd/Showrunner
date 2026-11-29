@@ -117,6 +117,15 @@ def ffmpeg_from(statuses: dict[str, DependencyStatus]) -> Path | None:
     return status.executable("ffmpeg") if status is not None and status.state is State.FOUND else None
 
 
+def found_programs(statuses: dict[str, DependencyStatus]) -> dict[str, Path]:
+    """The first executable of every program found and up to date, by dependency id."""
+    return {
+        spec_id: status.path
+        for spec_id, status in statuses.items()
+        if status.state is State.FOUND and status.path is not None
+    }
+
+
 def tesseract_from(statuses: dict[str, DependencyStatus]) -> Path | None:
     """The OCR program; None when it is missing or outdated."""
     status = statuses.get("tesseract")

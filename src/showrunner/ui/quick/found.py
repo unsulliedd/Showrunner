@@ -35,12 +35,15 @@ _log = logging.getLogger(__name__)
 SHOWN_PROGRAMS: tuple[str, ...] = ("mkvtoolnix", "ffmpeg")
 # Every program the plans depend on, checked at the start and listed in the status bar with the AI server.
 _PLANNED_PROGRAMS: tuple[str, ...] = (*SHOWN_PROGRAMS, "tesseract")
+# Sync engines that run a program: checked with the others, but not listed in the status bar, since each is one choice
+# of several and a missing one is said where it is chosen.
+_SYNC_PROGRAMS: tuple[str, ...] = ("alass", "lapse")
 # How often the AI server is asked again while it does not answer.
 AI_RETRY_MS = 30_000
 
 
 def check_shown() -> Statuses:
-    return {spec_id: check(SPEC_BY_ID[spec_id]) for spec_id in _PLANNED_PROGRAMS}
+    return {spec_id: check(SPEC_BY_ID[spec_id]) for spec_id in (*_PLANNED_PROGRAMS, *_SYNC_PROGRAMS)}
 
 
 class FoundPrograms(QObject):

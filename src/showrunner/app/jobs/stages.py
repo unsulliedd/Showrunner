@@ -214,11 +214,16 @@ def reading_runners(
     return found
 
 
-def sync_runners(ffmpeg: Path | None) -> tuple[dict[StepKind, Runner], SyncSupport]:
-    """The sync engine that can run and the support it gives the plans: one runner for the step, which picks the engine
-    the step names. An engine whose library is not installed is left out, and one that works against the audio needs
-    ffmpeg, so without it only a subtitle reference can be synced."""
-    adapters: dict[str, SyncAdapter] = {name: engine(ffmpeg) for name, engine in ENGINES.items() if engine.available()}
+def sync_runners(
+    ffmpeg: Path | None, programs: Mapping[str, Path] | None = None
+) -> tuple[dict[StepKind, Runner], SyncSupport]:
+    """The sync engines that can run and the support they give the plans: one runner for the step, which picks the
+    engine the step names. `programs` are the executables found, by dependency id. An engine whose library or program
+    is missing is left out, and one that reads the audio through ffmpeg cannot listen without it, so only a subtitle
+    reference can be synced with it."""
+    adapters: dict[str, SyncAdapter] = {
+        name: found for name, engine in ENGINES.items() if (found := engine.found(ffmpeg, programs or {})) is not None
+    }
     if not adapters:
         return {}, ()
     support = tuple(sorted(((SyncEngine(name), found.audio) for name, found in adapters.items()), key=repr))
@@ -606,6 +611,7 @@ def pipeline(
     tesseract: Path | None = None,
     ffmpeg: Path | None = None,
     ai: AiModels | None = None,
+    sync_programs: Mapping[str, Path] | None = None,
 ) -> tuple[Stage, ...]:
     """The stages in the order they run. A stage whose program is missing is left out, so its features are off
     and nothing else; a new stage is one more entry here. On a file Mux remuxes it writes the header as well and
@@ -614,11 +620,12 @@ def pipeline(
     and without mkvmerge its work needs a new file that cannot be written. `cleanup` are the rule sets plans may
     choose from, the user's rule store's by default. `tesseract` is the OCR program, and with it the models it has
     decide which picture tracks can be read. `ffmpeg` is what syncing against the audio and moving the reference's
-    starts to its speech need. `ai` are the AI models while a server answers; without them AI work is left out."""
+    starts to its speech need. `ai` are the AI models while a server answers; without them AI work is left out.
+    `sync_programs` are the executables found, by dependency id, of the sync engines that run a program."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
-    sync, syncs = sync_runners(ffmpeg) if runners is None else ({}, None)
+    sync, syncs = sync_runners(ffmpeg, sync_programs) if runners is None else ({}, None)
     reading = reading_runners(programs.mkvextract, tesseract)
     engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg)} if runners is None else runners
     subtitles = SubtitlesStage(results, engines, cleanup, models, syncs, ai, tesseract=tesseract)

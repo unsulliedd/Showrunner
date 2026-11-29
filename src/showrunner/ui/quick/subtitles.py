@@ -18,7 +18,9 @@ from PySide6.QtCore import QObject, Signal, Slot
 from showrunner.app.ai import AI
 from showrunner.app.batches.batch import BatchKey
 from showrunner.app.batches.choices import TrackGroups, TrackSignature
+from showrunner.app.dependencies.service import ffmpeg_from, found_programs
 from showrunner.app.jobs.hashing import stamp
+from showrunner.app.jobs.stages import sync_runners
 from showrunner.app.library.loader import BackgroundJob
 from showrunner.app.rules import RULES, RuleStore
 from showrunner.app.rules.effect import file_effect
@@ -286,7 +288,7 @@ class SubtitleSettings(QObject):
         if found is None:
             return None
         if name in (IN_SYNC_BELOW, UNSURE_BELOW):
-            return "sync_settings", SettingKind.NUMBER
+            return ("sync_settings", SettingKind.NUMBER) if name in found.defaults else None
         kind = next((s.kind for s in found.settings if s.key == name), None)
         return ("sync_settings", kind) if kind is not None else None
 
@@ -409,6 +411,7 @@ class SubtitleSettings(QObject):
                     choice["tip"] = tr(f"subtitles.{row}.{v.name.lower()}.tip")
             shown["value"] = value.value
             if row == "sync":
+                self._grey_missing_engines(shown["choices"])
                 shown["settings"] = self._sync_settings(key, options)
             elif row == "lines":
                 shown["settings"] = self._lines_settings(key, options)
@@ -457,12 +460,29 @@ class SubtitleSettings(QObject):
         pick += [{"key": name, "text": name, "enabled": True} for name in installed]
         return {"text": text, "pick": pick}
 
+    def _grey_missing_engines(self, choices: list[dict[str, Any]]) -> None:
+        """Marks each engine that cannot run, by the programs last checked, as the pipeline decides it; the engine
+        stays in the choice so the user learns it exists. Before the first check every engine is shown as it is."""
+        statuses = self._workspace.statuses
+        if statuses is None:
+            return
+        _runners, support = sync_runners(ffmpeg_from(statuses), found_programs(statuses))
+        runnable = {engine.value for engine, _audio in support}
+        for choice in choices:
+            if choice["key"] and choice["key"] not in runnable:
+                choice["enabled"] = False
+                choice["tip"] = tr("subtitles.sync.not_found", engine=choice["label"])
+
     def _sync_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
         """The fields under the Sync row: the two thresholds, then the chosen engine's own settings."""
         engine = ENGINES.get(options.sync.value)
         if engine is None:
             return []
-        common = [Setting(name, SettingKind.NUMBER, engine.defaults[name]) for name in (IN_SYNC_BELOW, UNSURE_BELOW)]
+        common = [
+            Setting(name, SettingKind.NUMBER, engine.defaults[name])
+            for name in (IN_SYNC_BELOW, UNSURE_BELOW)
+            if name in engine.defaults
+        ]
         entries = [
             (f"{engine.name}.{s.key}", s, f"subtitles.sync.{s.key if s in common else f'{engine.name}.{s.key}'}")
             for s in (*common, *engine.settings)

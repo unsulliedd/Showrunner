@@ -13,8 +13,10 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
-from typing import ClassVar, Protocol
+from typing import ClassVar, Protocol, Self
 
+from showrunner.core.cue import read_cues
+from showrunner.core.encoding import decode_text
 from showrunner.core.language import Language
 
 # The two settings every engine has: the largest shift (in seconds) at which a subtitle still counts as in sync, and
@@ -82,7 +84,31 @@ class SyncAdapter(Protocol):
     audio: bool  # can work against the video's audio, needing no reference subtitle (its program is found)
     # The engine's own settings; the two common ones (`IN_SYNC_BELOW`, `UNSURE_BELOW`) follow in `defaults`.
     settings: ClassVar[tuple[Setting, ...]]
-    # What the common settings are when a place sets none, as text.
+    # What the common settings are when a place sets none, as text. An engine that gives no score leaves out
+    # `UNSURE_BELOW`, and its field is not shown.
     defaults: ClassVar[Mapping[str, str]]
 
+    @classmethod
+    def found(cls, ffmpeg: Path | None, programs: Mapping[str, Path]) -> Self | None:
+        """The engine for the programs found (their executables by dependency id, and ffmpeg for the audio); None
+        when what it runs on is missing."""
+        ...
+
     def sync(self, request: SyncRequest) -> SyncOutcome: ...
+
+
+def subtitle_length(subtitle: Path, language: Language | None) -> float:
+    """Seconds from the start of the file to the end of its last line; raises `SyncError` for a file with no line."""
+    length = max((cue.end for cue in read_cues(subtitle, language)), default=0.0)
+    if length <= 0:
+        raise SyncError(f"{subtitle.name}: no line to sync")
+    return length
+
+
+def utf8_copy(subtitle: Path, language: Language | None, folder: Path) -> Path:
+    """The subtitle written again in UTF-8 in `folder`, under its own name. An engine that guesses a legacy code page
+    by itself guesses without the language: lapse reads every code page as Latin-1, which garbles Turkish or
+    Cyrillic text."""
+    copy = folder / subtitle.name
+    copy.write_text(decode_text(subtitle.read_bytes(), language), encoding="utf-8", newline="")
+    return copy

@@ -18,7 +18,13 @@ from showrunner.app.ai import AI, ai_models
 from showrunner.app.batches.batch import Batches, BatchKey, BatchKind
 from showrunner.app.batches.leave_out import LeftOut
 from showrunner.app.batches.workspace import load_batches, save_batches
-from showrunner.app.dependencies.service import ffmpeg_from, mkvpropedit_from, programs_from, tesseract_from
+from showrunner.app.dependencies.service import (
+    ffmpeg_from,
+    found_programs,
+    mkvpropedit_from,
+    programs_from,
+    tesseract_from,
+)
 from showrunner.app.jobs.blocked import blocked_stages
 from showrunner.app.jobs.counts import implied_flags, tab_counts
 from showrunner.app.jobs.groups import ChangeGroup, without
@@ -82,6 +88,7 @@ def default_pipeline(statuses: Statuses) -> tuple[Stage, ...]:
         tesseract=tesseract_from(statuses),
         ffmpeg=ffmpeg_from(statuses),
         ai=_ai_models(),
+        sync_programs=found_programs(statuses),
     )
 
 

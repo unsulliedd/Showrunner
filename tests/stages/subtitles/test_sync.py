@@ -131,3 +131,11 @@ def test_a_step_that_has_not_run_has_no_report(tmp_path: Path) -> None:
     assert read_report(tmp_path / "nothing.srt") is None
     (tmp_path / "bad.srt.sync.json").write_text("{", encoding="utf-8")
     assert read_report(tmp_path / "bad.srt") is None
+
+
+def test_an_engine_with_no_score_has_no_score_threshold(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    adapter = Engine(outcome())
+    monkeypatch.setattr(adapter, "defaults", {IN_SYNC_BELOW: "0.3"})
+    # A value kept on a place from before is not used.
+    assert thresholds(adapter, {UNSURE_BELOW: "0.9"}) == (0.3, 0.0)
+    assert not judge(adapter, outcome(score=0.5), {UNSURE_BELOW: "0.9"}).needs_review

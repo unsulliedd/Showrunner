@@ -149,3 +149,12 @@ def test_a_server_that_answers_counts_where_no_program_file_is_found(ollama: Cal
     ollama("0.40.17")
     found = service.check(SPEC_BY_ID["ollama"])
     assert (found.state, found.path, found.version) == (State.FOUND, None, "0.40.17")
+
+
+def test_only_programs_found_and_up_to_date_are_handed_on() -> None:
+    statuses = {
+        "alass": DependencyStatus("alass", State.FOUND, Path("alass-cli")),
+        "lapse": DependencyStatus("lapse", State.OUTDATED, Path("lapse")),
+        "ffmpeg": DependencyStatus("ffmpeg", State.MISSING),
+    }
+    assert service.found_programs(statuses) == {"alass": Path("alass-cli")}

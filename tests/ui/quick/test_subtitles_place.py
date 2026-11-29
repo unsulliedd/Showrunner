@@ -5,6 +5,7 @@ engine can do is left out and said so, in the tab and in Review."""
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import QMetaObject
@@ -13,9 +14,11 @@ from pytestqt.qtbot import QtBot
 
 from showrunner.app.library.library import Library
 from showrunner.core.track import TrackKind
+from showrunner.tools.dependencies.detect import DependencyStatus, State
+from showrunner.tools.sync import FfsubsyncAdapter
 from showrunner.ui.quick.window import WindowController
 
-from .conftest import neutral_library
+from .conftest import neutral_library, program_statuses
 from .test_choices import open_season, settle
 
 
@@ -331,9 +334,21 @@ def test_the_sync_row_shows_the_engines_settings_by_place(
     controller.set_setting("ffsubsync.max_offset", "90")
     controller.follow_subtitles("sync")
     assert fields(controller)["ffsubsync.max_offset"]["own"] is False
-    # Another engine has no settings in this version.
+    # Another engine shows its thresholds and its own settings, keyed by its name; alass gives no score, so it has no
+    # score threshold.
     controller.set_subtitle_choice("sync", "alass")
-    assert row(controller, "sync")["settings"] == []
+    assert list(fields(controller)) == [
+        "alass.in_sync_below",
+        "alass.splits",
+        "alass.split_penalty",
+    ]
+    assert fields(controller)["alass.splits"]["choices"][1]["label"] == "One shift for the whole file"
+    controller.set_subtitle_choice("sync", "lapse")
+    assert [f["label"] for f in row(controller, "sync")["settings"]][1:] == [
+        "Unsure below (score)",
+        "What to fix",
+        "Sure from (sigma)",
+    ]
 
 
 def test_a_field_of_the_engines_settings_is_typed_into_and_read_again(
@@ -431,3 +446,26 @@ def test_the_lines_row_shows_the_chosen_way_s_settings_by_place(
     controller.set_setting("timing.longest_line", "50")
     controller.follow_subtitles("lines")
     assert lines_fields(controller)["timing.longest_line"]["own"] is False
+
+
+def test_an_engine_whose_program_is_missing_is_greyed_and_named(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    controller.set_subtitle_choice("sync", "alass")
+    settle(controller, qtbot)
+    # Neither alass nor lapse was found; the place keeps the engine it holds, shown chosen but greyed.
+    choices = {c["key"]: c for c in row(controller, "sync")["choices"]}
+    assert row(controller, "sync")["value"] == "alass"
+    assert (choices["alass"]["enabled"], choices["alass"]["tip"]) == (False, "alass not found")
+    assert choices["lapse"]["enabled"] is False
+    assert "enabled" not in choices[""]
+    assert ("enabled" not in choices["ffsubsync"]) == FfsubsyncAdapter.available()
+    # Once the program is found, the engine can be picked.
+    found = DependencyStatus("alass", State.FOUND, Path("alass") / "alass-cli", version="2.0.0")
+    controller.found._set_statuses({**program_statuses(), "alass": found})
+    settle(controller, qtbot)
+    choices = {c["key"]: c for c in row(controller, "sync")["choices"]}
+    assert "enabled" not in choices["alass"]
+    assert choices["lapse"]["enabled"] is False

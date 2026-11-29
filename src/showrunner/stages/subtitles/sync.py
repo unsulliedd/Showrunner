@@ -34,10 +34,12 @@ class SyncReport:
 
 def thresholds(adapter: SyncAdapter, settings: Mapping[str, str]) -> tuple[float, float]:
     """The shift below which a subtitle counts as in sync and the score below which a result needs review: the place's
-    values, the engine's own where a place sets none or one that is no number."""
+    values, the engine's own where a place sets none or one that is no number. An engine that gives no score has no
+    score threshold, so only its own doubt marks a result."""
+    unsure_below = adapter.defaults.get(UNSURE_BELOW)
     return (
         _number(settings.get(IN_SYNC_BELOW), float(adapter.defaults[IN_SYNC_BELOW])),
-        _number(settings.get(UNSURE_BELOW), float(adapter.defaults[UNSURE_BELOW])),
+        0.0 if unsure_below is None else _number(settings.get(UNSURE_BELOW), float(unsure_below)),
     )
 
 

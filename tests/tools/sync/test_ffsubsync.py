@@ -107,7 +107,7 @@ def test_cancel_stops_the_child_process(fake: Path, tmp_path: Path, monkeypatch)
 
 
 def test_the_engines_are_found_by_name() -> None:
-    assert {"ffsubsync": FfsubsyncAdapter} == ENGINES
+    assert ENGINES["ffsubsync"] is FfsubsyncAdapter
     assert {setting.key for setting in FfsubsyncAdapter.settings} == {"max_offset", "framerate", "vad"}
     assert set(FfsubsyncAdapter.defaults) == {"in_sync_below", "unsure_below"}
 

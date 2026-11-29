@@ -12,10 +12,10 @@ import importlib.util
 import json
 import os
 import sys
+from collections.abc import Mapping
 from pathlib import Path
-from typing import ClassVar
+from typing import ClassVar, Self
 
-from showrunner.core.cue import read_cues
 from showrunner.core.encoding import detect_encoding
 from showrunner.tools.process import ProgramNotFoundError, run
 from showrunner.tools.sync.base import (
@@ -26,6 +26,7 @@ from showrunner.tools.sync.base import (
     SyncError,
     SyncOutcome,
     SyncRequest,
+    subtitle_length,
 )
 
 NAME = "ffsubsync"
@@ -55,6 +56,10 @@ class FfsubsyncAdapter:
         """Whether ffsubsync is installed in the interpreter that runs the app."""
         return importlib.util.find_spec("ffsubsync") is not None
 
+    @classmethod
+    def found(cls, ffmpeg: Path | None, programs: Mapping[str, Path]) -> Self | None:
+        return cls(ffmpeg) if cls.available() else None
+
     def __init__(self, ffmpeg: Path | None = None) -> None:
         self._ffmpeg = ffmpeg
         self.audio = ffmpeg is not None
@@ -66,10 +71,7 @@ class FfsubsyncAdapter:
             raise SyncError("syncing to the audio needs ffmpeg")
         reference = request.reference or request.video
         language = request.language
-        cues = read_cues(request.subtitle, language)
-        length = max((cue.end for cue in cues), default=0.0)
-        if length <= 0:
-            raise SyncError(f"{request.subtitle.name}: no line to sync")
+        length = subtitle_length(request.subtitle, language)
         arguments = [
             str(reference),
             "-i",
