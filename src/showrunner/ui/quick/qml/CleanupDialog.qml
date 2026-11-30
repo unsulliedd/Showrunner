@@ -682,86 +682,6 @@ Popup {
                             }
                         }
 
-                        Caption {
-                            text: Strings.t("cleanup.field.examples")
-                        }
-
-                        UiText {
-                            Layout.fillWidth: true
-                            text: Strings.t("cleanup.field.examples_hint")
-                            color: Theme.faint
-                            font.pixelSize: Theme.text_xs
-                            wrapMode: Text.WordWrap
-                        }
-
-                        Repeater {
-                            // A count, not the examples: typing in one then updates its row in place, so the field
-                            // keeps its cursor.
-                            model: (dialog.rule.examples ?? []).length
-
-                            delegate: RowLayout {
-                                id: example
-
-                                required property int index
-                                readonly property var modelData: (dialog.rule.examples ?? [])[index] ?? ({})
-
-                                Layout.fillWidth: true
-                                spacing: Theme.space_sm
-
-                                ExampleText {
-                                    id: before
-
-                                    objectName: "cleanupExampleBefore_" + example.index
-                                    placeholderText: Strings.t("cleanup.example.before")
-                                    onTextChanged: if (activeFocus) dialog.editor.set_example(example.index, "before", text)
-
-                                    Binding {
-                                        target: before
-                                        property: "text"
-                                        value: example.modelData.before ?? ""
-                                        when: !before.activeFocus
-                                        restoreMode: Binding.RestoreNone
-                                    }
-                                }
-
-                                ExampleText {
-                                    id: after
-
-                                    objectName: "cleanupExampleAfter_" + example.index
-                                    visible: dialog.rule.action === "replace"
-                                    placeholderText: Strings.t("cleanup.example.after")
-                                    onTextChanged: if (activeFocus) dialog.editor.set_example(example.index, "after", text)
-
-                                    Binding {
-                                        target: after
-                                        property: "text"
-                                        value: example.modelData.after ?? ""
-                                        when: !after.activeFocus
-                                        restoreMode: Binding.RestoreNone
-                                    }
-                                }
-
-                                IconButton {
-                                    visible: !dialog.readOnly
-                                    implicitWidth: Theme.row_sm
-                                    implicitHeight: Theme.row_sm
-                                    iconName: "x"
-                                    label: Strings.t("cleanup.example.remove")
-                                    onClicked: dialog.editor.remove_example(example.index)
-                                }
-                            }
-                        }
-
-                        ActionButton {
-                            objectName: "cleanupExampleAdd"
-                            visible: !dialog.readOnly
-                            kind: "outline"
-                            size: Theme.row_sm
-                            iconName: "plus"
-                            text: Strings.t("cleanup.example.add")
-                            onClicked: dialog.editor.add_example()
-                        }
-
                         UiText {
                             Layout.fillWidth: true
                             visible: (dialog.rule.flags ?? "") !== ""
@@ -808,6 +728,7 @@ Popup {
                         objectName: "cleanupSource"
                         model: [
                             {"key": "sample", "label": Strings.t("cleanup.test.sample")},
+                            {"key": "examples", "label": Strings.t("cleanup.test.examples")},
                             {"key": "subtitle", "label": Strings.t("cleanup.test.subtitle")}
                         ]
                         current: dialog.test.source ?? "sample"
@@ -868,13 +789,116 @@ Popup {
                     Layout.fillHeight: true
                     spacing: Theme.space_md
 
+                    // The rule's examples, written and tested here.
+                    ScrollPane {
+                        id: examplesPane
+
+                        objectName: "cleanupExamples"
+                        Layout.preferredWidth: 2 * Theme.rules_list_width
+                        Layout.fillHeight: true
+                        visible: dialog.test.source === "examples"
+                        contentWidth: availableWidth
+                        clip: true
+
+                        ColumnLayout {
+                            width: examplesPane.availableWidth
+                            spacing: Theme.space_sm
+
+                            UiText {
+                                Layout.fillWidth: true
+                                text: Strings.t("cleanup.field.examples_hint")
+                                color: Theme.faint
+                                font.pixelSize: Theme.text_xs
+                                wrapMode: Text.WordWrap
+                            }
+
+                            Repeater {
+                                // A count, not the examples: typing in one then updates its row in place, so the field
+                                // keeps its cursor.
+                                model: (dialog.rule.examples ?? []).length
+
+                                delegate: RowLayout {
+                                    id: example
+
+                                    required property int index
+                                    readonly property var modelData: (dialog.rule.examples ?? [])[index] ?? ({})
+                                    // Both sides as tall as the taller one, so an example reads as one row.
+                                    readonly property real boxHeight: Math.max(before.implicitHeight, after.visible ? after.implicitHeight : 0)
+
+                                    Layout.fillWidth: true
+                                    spacing: Theme.space_sm
+
+                                    ExampleText {
+                                        id: before
+
+                                        Layout.preferredHeight: example.boxHeight
+                                        objectName: "cleanupExampleBefore_" + example.index
+                                        placeholderText: Strings.t("cleanup.example.before")
+                                        onTextChanged: if (activeFocus) dialog.editor.set_example(example.index, "before", text)
+
+                                        Binding {
+                                            target: before
+                                            property: "text"
+                                            value: example.modelData.before ?? ""
+                                            when: !before.activeFocus
+                                            restoreMode: Binding.RestoreNone
+                                        }
+                                    }
+
+                                    UiText {
+                                        visible: after.visible
+                                        text: Strings.t("cleanup.example.becomes")
+                                        color: Theme.faint
+                                    }
+
+                                    ExampleText {
+                                        id: after
+
+                                        Layout.preferredHeight: example.boxHeight
+                                        objectName: "cleanupExampleAfter_" + example.index
+                                        visible: dialog.rule.action === "replace"
+                                        placeholderText: Strings.t("cleanup.example.after")
+                                        onTextChanged: if (activeFocus) dialog.editor.set_example(example.index, "after", text)
+
+                                        Binding {
+                                            target: after
+                                            property: "text"
+                                            value: example.modelData.after ?? ""
+                                            when: !after.activeFocus
+                                            restoreMode: Binding.RestoreNone
+                                        }
+                                    }
+
+                                    IconButton {
+                                        visible: !dialog.readOnly
+                                        implicitWidth: Theme.row_sm
+                                        implicitHeight: Theme.row_sm
+                                        iconName: "x"
+                                        label: Strings.t("cleanup.example.remove")
+                                        onClicked: dialog.editor.remove_example(example.index)
+                                    }
+                                }
+                            }
+
+                            ActionButton {
+                                objectName: "cleanupExampleAdd"
+                                visible: !dialog.readOnly
+                                kind: "outline"
+                                size: Theme.row_sm
+                                iconName: "plus"
+                                text: Strings.t("cleanup.example.add")
+                                onClicked: dialog.editor.add_example()
+                            }
+                        }
+                    }
+
                     TextArea {
                         id: sample
 
                         objectName: "cleanupSample"
                         Layout.preferredWidth: Theme.rules_list_width
                         Layout.fillHeight: true
-                        visible: dialog.test.source !== "subtitle"
+                        visible: dialog.test.source === "sample"
                         color: Theme.ink
                         font.family: Theme.mono
                         font.pixelSize: Theme.text_sm

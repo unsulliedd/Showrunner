@@ -356,6 +356,15 @@ class SubtitleSettings(QObject):
         if name and self._workspace.key is not None and not self._workspace.locked:
             self._set(names={**self._options().names, name: Wanted.WANTED})
 
+    def toggle_title(self) -> None:
+        """The show's or movie's title kept as it is in translations, or translated like any other word here."""
+        key = self._workspace.key
+        if key is None or not key.title or self._workspace.locked:
+            return
+        names = dict(self._options().names)
+        kept = names.get(key.title) is not Wanted.NOT_HERE
+        self._set(names={**names, key.title: Wanted.NOT_HERE if kept else Wanted.WANTED})
+
     def _on_language_picked(self, target: str, tag: str) -> None:
         if target == _PICKER_TARGET and tag and self._workspace.key is not None:
             self._set(languages={**self._options().languages, tag: Wanted.WANTED})
@@ -460,11 +469,19 @@ class SubtitleSettings(QObject):
             shown["items"] = [self._item(key, name, item, state) for item, state in value.items()]
             shown["empty"] = tr("tracks.rule.as_it_is")
             if name == "names":
-                # The title is kept with nothing to set, so the row says so in place of "as it is".
+                # The title is kept with nothing to set, so the row says so in place of "as it is"; it is turned off
+                # and on in the names dialog, never shown as a chip.
+                shown["items"] = [i for i in shown["items"] if i["key"] != key.title]
                 shown["empty"] = ""
-                shown["kept"] = (
-                    tr("subtitles.names.title", title=key.title) if key.title else tr("subtitles.names.titles")
-                )
+                kept = value.get(key.title) is not Wanted.NOT_HERE
+                shown["title"] = key.title
+                shown["title_kept"] = kept
+                if not key.title:
+                    shown["kept"] = tr("subtitles.names.titles")
+                else:
+                    shown["kept"] = tr(
+                        "subtitles.names.title" if kept else "subtitles.names.title_off", title=key.title
+                    )
             if name == "cleanup":
                 shown["add"] = [
                     {

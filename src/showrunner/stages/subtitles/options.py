@@ -94,7 +94,7 @@ class SubtitlesOptions:
     languages: dict[str, Wanted] = field(default_factory=dict)
     translate: Translate = Translate.WHEN_MISSING
     # Name -> kept or not here: names a translation keeps exactly as they are, besides the show's or movie's title,
-    # which is always kept. Read by translations only.
+    # which is kept unless it is not here. Read by translations only.
     names: dict[str, Wanted] = field(default_factory=dict)
     reference: Reference = field(default_factory=Reference)
     # `starts`, `longest_move`, `sounds` and `text` -> the value as typed; empty is the measured default: the starts of

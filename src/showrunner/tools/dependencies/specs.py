@@ -127,8 +127,9 @@ SPECS: tuple[DependencySpec, ...] = (
         version_pattern=rf"tesseract v?{_VERSION}",
         min_version="5.0",
         official_url="https://github.com/UB-Mannheim/tesseract/wiki",
+        # The UB Mannheim Windows installers are published on Tesseract's own releases; not every release carries one.
         source=GitHubRelease(
-            "UB-Mannheim/tesseract",
+            "tesseract-ocr/tesseract",
             (Variant("default", (r"tesseract-ocr-w64-setup-[\w.]+\.exe",), Archive.INSTALLER),),
         ),
         features=(Feature.OCR,),

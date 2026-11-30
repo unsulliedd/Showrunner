@@ -230,18 +230,20 @@ Item {
                                         onClicked: app.pick_wanted_language()
                                     }
 
-                                    InputField {
-                                        objectName: "nameAdd"
+                                    ActionButton {
+                                        objectName: "namesEdit"
                                         visible: row.modelData.key === "names"
-                                        implicitWidth: Theme.matrix_label
-                                        implicitHeight: Theme.row_sm
-                                        label: Strings.t("subtitles.names.add")
-                                        placeholderText: Strings.t("subtitles.names.add")
-                                        enabled: !app.locked
-                                        onAccepted: {
-                                            app.add_translation_name(text)
-                                            text = ""
-                                        }
+                                        kind: "ghost"
+                                        size: Theme.row_sm
+                                        iconName: "plus"
+                                        text: Strings.t("subtitles.names.edit")
+                                        onClicked: namesDialog.open()
+                                    }
+
+                                    KeptNamesDialog {
+                                        id: namesDialog
+
+                                        row: row.modelData
                                     }
 
                                     UiText {
@@ -288,14 +290,9 @@ Item {
                                     UiText {
                                         objectName: "cleanupCount"
                                         visible: row.modelData.key === "cleanup" && (row.modelData.count ?? "") !== ""
+                                        height: Theme.row_sm
+                                        verticalAlignment: Text.AlignVCenter
                                         text: row.modelData.count ?? ""
-                                        color: Theme.muted
-                                        font.pixelSize: Theme.text_sm
-                                    }
-
-                                    UiText {
-                                        visible: (row.modelData.items ?? []).length === 0 && (row.modelData.empty ?? "") !== "" && row.modelData.key !== "wanted"
-                                        text: row.modelData.empty ?? ""
                                         color: Theme.muted
                                         font.pixelSize: Theme.text_sm
                                     }
@@ -375,7 +372,10 @@ Item {
                                     visible: true
                                     horizontalAlignment: Text.AlignRight
                                     verticalAlignment: Text.AlignVCenter
-                                    choice: app.field_marks["subtitles." + row.modelData.key] || ({})
+                                    // A list row with nothing in it says "as it is" here, in the column of where values come from.
+                                    readonly property var mark: app.field_marks["subtitles." + row.modelData.key] || ({})
+                                    readonly property bool empty: (row.modelData.items ?? []).length === 0 && (row.modelData.empty ?? "") !== "" && row.modelData.key !== "wanted"
+                                    choice: empty && !mark.from && !mark.over ? ({"from": row.modelData.empty}) : mark
                                     color: choice.over ? Theme.control : Theme.muted
                                     font.pixelSize: Theme.text_sm
                                 }

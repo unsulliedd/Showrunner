@@ -490,6 +490,15 @@ def test_a_sync_needs_an_engine_that_can_run_and_for_the_audio_one_that_can_list
         assert [f.missing for f in plan.left_out] == [(StepKind.SYNC,)]
 
 
+def test_against_the_audio_a_waiting_re_split_leaves_the_sync_to_run(b: SimpleNamespace) -> None:
+    options = SubtitlesOptions(
+        sync=SyncEngine.FFSUBSYNC, lines=Lines.BY_TIMING, reference=Reference(ReferenceKind.AUDIO)
+    )
+    plan = plan_subtitles(episode(b, b.subtitle(2)), options, ADD_TURKISH)
+    assert [[step.kind for step in f.steps] for f in plan.finished] == [[StepKind.SYNC]]
+    assert plan.cannot == ()
+
+
 GERMAN = SubtitlesOptions(languages={"de": Wanted.WANTED})
 INSTALLED = AiModels("sample:9b", ("other:3b", "sample:9b"))
 
@@ -533,6 +542,9 @@ def test_a_translation_keeps_the_title_and_the_place_s_kept_names(b: SimpleNames
 def test_a_movie_keeps_its_own_title(b: SimpleNamespace) -> None:
     item = replace(episode(b, b.subtitle(2)), identity=Movie("Movie Name", 2020))
     assert glossary(item, SubtitlesOptions()) == ("Movie Name",)
+    # A place may take the title out: it is then translated like any other word.
+    off = SubtitlesOptions(names={"Movie Name": Wanted.NOT_HERE, "Town Square": Wanted.WANTED})
+    assert glossary(item, off) == ("Town Square",)
 
 
 ENGLISH = SubtitleFile(Path("Show Name - S01E01.en.srt"), Language("eng"))

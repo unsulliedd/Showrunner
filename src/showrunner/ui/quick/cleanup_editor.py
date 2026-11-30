@@ -423,10 +423,14 @@ class CleanupEditor(QObject):
         if loaded is not None:
             cues, language, label = loaded
         else:
-            blocks = [b.strip("\n") for b in self._sample.replace("\r\n", "\n").split("\n\n") if b.strip()]
+            if self._source == "examples":
+                blocks = [e.before.strip() for e in (rule.examples if rule is not None else ()) if e.before.strip()]
+            else:
+                blocks = [b.strip("\n") for b in self._sample.replace("\r\n", "\n").split("\n\n") if b.strip()]
             cues = [Cue(float(n), float(n) + 1, block) for n, block in enumerate(blocks)]
             first = Language.parse(rule.languages[0]) if rule is not None and rule.languages else None
-            language, label = first or _ENGLISH, tr("cleanup.test.sample_name")
+            language = first or _ENGLISH
+            label = tr("cleanup.test.examples_name" if self._source == "examples" else "cleanup.test.sample_name")
         subtitles = self._subtitles()
         # The chosen subtitle by its name in the batch, also while a track of a video is still being read.
         chosen = next((text for key, text in subtitles if key == self._subtitle), None)

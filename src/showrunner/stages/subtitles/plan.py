@@ -36,6 +36,7 @@ from showrunner.stages.subtitles.options import (
     SubtitlesOptions,
     SyncEngine,
     Translate,
+    Wanted,
 )
 from showrunner.stages.subtitles.prompt import DEFAULT_CONTEXT, DEFAULT_WINDOW
 from showrunner.stages.tracks import (
@@ -307,11 +308,14 @@ def plan_subtitles(
     windowing = (("context", str(windows.context)), ("window", str(windows.window)))
     resplit: tuple[Step, ...] = ()
     timing = options.timing_settings()
-    if sync and options.lines is Lines.WITH_AI:
+    # Against the audio there are no lines to re-split onto: the Lines row steps aside and its value waits, so the sync
+    # still runs rather than the whole subtitle being left out.
+    lines = Lines.AS_THEY_ARE if options.reference.kind is ReferenceKind.AUDIO else options.lines
+    if sync and lines is Lines.WITH_AI:
         window = options.lines_settings.get("ai.window") or windowing[1][1]
         settings = tuple(sorted((*timing, *sounds, ("window", window))))
         resplit = (Step(StepKind.RESPLIT, settings=settings, model=model, way=Lines.WITH_AI),)
-    elif sync and options.lines is Lines.BY_TIMING:
+    elif sync and lines is Lines.BY_TIMING:
         # No model, so a model chosen elsewhere does not run it again.
         resplit = (Step(StepKind.RESPLIT, settings=tuple(sorted((*timing, *sounds))), way=Lines.BY_TIMING),)
     every = options.approval is Approval.EVERY
@@ -710,12 +714,13 @@ def _missing(
 
 
 def glossary(item: MediaItem, options: SubtitlesOptions) -> tuple[str, ...]:
-    """The names a translation of the file keeps as they are: the show's or movie's title, then the place's kept names,
-    each once whatever its case."""
+    """The names a translation of the file keeps as they are: the show's or movie's title unless the place takes it
+    out, then the place's kept names, each once whatever its case."""
     identity = item.identity
     title = identity.title if isinstance(identity, Movie) else identity.show
+    titles = () if options.names.get(title) is Wanted.NOT_HERE else (title,)
     found: dict[str, str] = {}
-    for name in (title, *options.kept_names()):
+    for name in (*titles, *options.kept_names()):
         if name.strip():
             found.setdefault(name.strip().casefold(), name.strip())
     return tuple(found.values())

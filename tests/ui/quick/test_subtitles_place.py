@@ -404,8 +404,16 @@ def test_kept_names_are_typed_on_the_show_and_taken_back_on_a_season(
     controller.add_translation_name("   ")
     qtbot.waitUntil(lambda: [item["label"] for item in row(controller, "names")["items"]] == ["Town Square"])
     names = row(controller, "names")
-    assert names["kept"] == f"{library.items[2].identity.show} is always kept"
+    show = library.items[2].identity.show
+    assert (names["kept"], names["title"], names["title_kept"]) == (f"{show} is kept", show, True)
     assert names["help"] == "subtitles_names"
+    # The title can be taken out here and kept again; it never shows as a chip.
+    controller.toggle_title_name()
+    qtbot.waitUntil(lambda: row(controller, "names")["title_kept"] is False)
+    assert row(controller, "names")["kept"] == f"{show} is translated here"
+    assert [item["label"] for item in row(controller, "names")["items"]] == ["Town Square"]
+    controller.toggle_title_name()
+    qtbot.waitUntil(lambda: row(controller, "names")["title_kept"] is True)
 
     controller.select(season)
     qtbot.waitUntil(lambda: row(controller, "names")["items"][0]["mark"]["from"] == "From the show")

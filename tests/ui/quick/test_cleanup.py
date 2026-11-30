@@ -206,12 +206,19 @@ def test_the_test_runs_the_whole_set_on_the_sample_and_says_what_the_rule_did(
     editor.set_sample("a cat\n\nvisit sub.example\n\nnothing")
     test = editor.view["test"]
     assert [r["state"] for r in test["rows"]] == ["changed", "dropped", "kept"]
-    assert test["summary"] == "This rule changes 1 line and drops 0 lines in the sample"
+    assert test["summary"] == "This rule changes 1 line and drops 0 lines in the text tried out"
     editor.set_only_mine(True)
     assert len(editor.view["test"]["rows"]) == 1
     editor.select_rule(1)  # a rule seeds the sample with its own examples
     editor.set_sample("a cat\n\nvisit sub.example\n\nnothing")
-    assert editor.view["test"]["summary"] == "This rule changes 0 lines and drops 1 line in the sample"
+    assert editor.view["test"]["summary"] == "This rule changes 0 lines and drops 1 line in the text tried out"
+    # The Examples tab runs the rule over the rule's own examples.
+    editor.add_example()
+    editor.set_example(0, "before", "visit sub.example now")
+    editor.set_source("examples")
+    test = editor.view["test"]
+    assert test["summary"] == "This rule changes 0 lines and drops 1 line in the examples"
+    assert [r["state"] for r in test["rows"]] == ["dropped"]
 
 
 def test_a_subtitle_of_the_batch_is_the_test_text(tmp_path: Path) -> None:
