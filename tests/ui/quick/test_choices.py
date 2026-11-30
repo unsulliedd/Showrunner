@@ -199,6 +199,24 @@ def test_the_tree_marks_files_with_planned_changes(
     assert controller.tree.index_of(str(library.items[2].file.path)).data(PLANNED)
 
 
+def test_a_season_not_opened_since_the_library_was_read_shows_its_planned_marks(
+    controller: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    open_season(controller, library, qtbot)
+    controller.toggle_keep(COMMENTARY)
+    settle(controller, qtbot)
+    # As after a restart: no dots yet, another place open, and the library read again.
+    controller.workspace.marks.clear()
+    controller.model.set_plan_marks({})
+    controller.select(controller.tree.index_of(str(library.items[-3].file.path)))
+    settle(controller, qtbot)
+    assert not controller.tree.index_of(str(library.items[2].file.path)).data(PLANNED)
+    controller.model.set_library(library)
+    qtbot.waitUntil(lambda: bool(controller.tree.index_of(str(library.items[2].file.path)).data(PLANNED)))
+    season = controller.tree.index_of(str(library.items[2].file.path)).parent()
+    assert season.data(PLANNED)
+
+
 def test_the_open_season_keeps_its_planned_mark_beside_a_file_that_needs_a_look(
     controller: WindowController, library: Library, qtbot: QtBot
 ) -> None:

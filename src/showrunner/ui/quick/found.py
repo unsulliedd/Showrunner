@@ -136,6 +136,7 @@ class FoundPrograms(QObject):
         self._load_languages(programs_from(statuses).mkvmerge)
         self.programs_changed.emit()
         self._workspace.replan()  # which stages plan depends on the programs found
+        self._workspace.sweep()
         if not self._offered:
             # Jobs are offered once the programs are known, since resuming one runs them.
             self._offered = True

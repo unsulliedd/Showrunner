@@ -169,6 +169,11 @@ class Workspace(QObject):
         self.place = "overview"  # the workspace place the window shows
         self._stale: set[str] = set()  # places whose change was not signalled while they were hidden
         self.marks: dict[Path, str] = {}  # tree dots from the live plans of every batch opened
+        # Plans every show and the Movies group once the library or the programs change, so a place not opened since
+        # the window started shows its dots too.
+        self._sweeper = LivePlanner(self)
+        self._sweeper.planned.connect(self._on_swept)
+        self.model.library_changed.connect(self.sweep)
         self._save_timer = QTimer(self)
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(SAVE_DELAY_MS)
@@ -550,15 +555,52 @@ class Workspace(QObject):
         """The dots of the planned files: a refused plan or a kept sync that needs a look, else changes planned. Marked
         again once a sync is accepted, which no plan hears of."""
         for file in self.preview.files if self.preview is not None else ():
-            path = file.item.file.path
-            if file.outcome in _LOOK or sync_looks_of(file):
-                self.marks[path] = _LOOK_DOT
-            elif file.outcome is FileOutcome.CHANGES:
-                self.marks[path] = _PLANNED_DOT
-            else:
-                self.marks.pop(path, None)
+            self._mark(file)
         self.model.set_plan_marks(self.marks)
         self.refresh()
+
+    def _mark(self, file: FilePreview) -> None:
+        path = file.item.file.path
+        if file.outcome in _LOOK or sync_looks_of(file):
+            self.marks[path] = _LOOK_DOT
+        elif file.outcome is FileOutcome.CHANGES:
+            self.marks[path] = _PLANNED_DOT
+        else:
+            self.marks.pop(path, None)
+
+    def _sweep_token(self) -> tuple[Any, ...]:
+        return (tuple(i.file.path for i in self.model.library.items), repr(self.statuses), self.rules_revision)
+
+    def sweep(self) -> None:
+        """Plan every file of the library in the background, each by its own place in its show or the Movies group,
+        for the tree's dots. Waits for the programs, without which the stages that need them would plan nothing."""
+        if self.statuses is None:
+            return
+        groups: list[tuple[tuple[MediaItem, ...], dict[Path, Profile]]] = []
+        for row in range(self.model.rowCount()):
+            index = self.model.index(row, 0)
+            items = tuple(i for p in self.model.video_paths(index) if (i := self.model.library.item(p)) is not None)
+            if not items:
+                continue
+            kind = self.model.kind(index)
+            show = BatchKey.of(items[0], whole_show=True) if kind is Kind.SHOW else None
+            groups.append((items, self.batches.file_profiles(items, place_key(kind, items[0], show))))
+        stages = tuple(self.make_pipeline(self.statuses))
+
+        def work() -> list[Preview]:
+            return [preview_each(items, profiles, stages, stamped=False) for items, profiles in groups]
+
+        self._sweeper.request(self._sweep_token(), work)
+
+    def _on_swept(self, token: object, previews: list[Preview]) -> None:
+        if token != self._sweep_token():
+            return  # the library or the programs changed while it was planned; a newer sweep is on its way
+        live = {f.item.file.path for f in self.current_files()}  # the open place's own plan is newer
+        for preview in previews:
+            for file in preview.files:
+                if file.item.file.path not in live:
+                    self._mark(file)
+        self.model.set_plan_marks(self.marks)
 
     def refresh(self) -> None:
         """Build what QML reads about the batch from its items, its choices and the live plan if it is current. What
