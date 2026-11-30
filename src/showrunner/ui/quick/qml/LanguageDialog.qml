@@ -18,7 +18,7 @@ Popup {
     padding: Theme.space_xl
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onAboutToShow: more = current.script !== ""
     onOpened: {
         languages.focusField()

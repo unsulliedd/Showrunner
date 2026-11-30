@@ -241,7 +241,8 @@ Item {
                             Layout.fillWidth: true
                             Layout.leftMargin: fileColumn.width + Theme.space_lg
                             text: modelData
-                            color: row.modelData.state === "failed" ? Theme.drop : Theme.muted
+                            color: row.modelData.state === "failed" ? Theme.drop
+                                 : row.modelData.review.indexOf(modelData) >= 0 ? Theme.change : Theme.muted
                             font.pixelSize: Theme.text_sm
                             wrapMode: Text.WordWrap
                         }

@@ -17,6 +17,7 @@ MenuItem {
     // The line and the space around it belong to the row, so the menu needs no item of another kind between its rows.
     topInset: groupStart ? 2 * Theme.space_sm + Theme.stroke : 0
     topPadding: topInset
+    bottomPadding: 0
     implicitHeight: Theme.row_md + topInset
     implicitWidth: Theme.menu_width
 
@@ -49,6 +50,7 @@ MenuItem {
     contentItem: UiText {
         leftPadding: row.checkable ? Theme.icon_sm + Theme.space_md : 0
         text: row.text
+        verticalAlignment: Text.AlignVCenter
         color: row.enabled && row.available ? Theme.ink : Theme.faint
     }
 

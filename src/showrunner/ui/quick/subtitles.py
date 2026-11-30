@@ -423,6 +423,10 @@ class SubtitleSettings(QObject):
                 for choice in shown["choices"]:
                     if choice["key"] == Approval.TRANSLATIONS.value:
                         choice.update(enabled=False, tip=tr("subtitles.approval.translations.untranslated"))
+                # With nothing translated, Translations first waits for nothing: the row shows what applies, and the
+                # stored choice stays for when translating is turned back on.
+                if shown["value"] == Approval.TRANSLATIONS.value:
+                    shown["value"] = Approval.NONE.value
         if not hidden:
             return ""
         reason = "audio" if audio else "untranslated" if no_model else "names"

@@ -22,7 +22,7 @@ Popup {
     padding: Theme.space_xl
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onAboutToShow: answered = false
     onOpened: yesButton.forceActiveFocus()
     // Escape closes the popup without a button; that is a no.

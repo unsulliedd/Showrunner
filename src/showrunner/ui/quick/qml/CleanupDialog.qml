@@ -30,7 +30,7 @@ Popup {
     padding: Theme.space_xl
     modal: true
     focus: true
-    closePolicy: Popup.CloseOnEscape
+    closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
 
     Overlay.modal: Rectangle {
         color: Theme.ground
@@ -544,34 +544,37 @@ Popup {
                             onPicked: key => dialog.editor.set_field("match", key)
                         }
 
-                        Repeater {
-                            model: ["ignorecase", "multiline"]
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.space_xl
 
-                            delegate: RowLayout {
-                                id: flagRow
+                            Repeater {
+                                model: ["ignorecase", "multiline"]
 
-                                required property string modelData
+                                delegate: RowLayout {
+                                    id: flagRow
 
-                                Layout.fillWidth: true
-                                spacing: Theme.space_md
+                                    required property string modelData
 
-                                Toggle {
-                                    objectName: "cleanupFlag_" + flagRow.modelData
-                                    label: Strings.t("cleanup.flag." + flagRow.modelData)
-                                    enabled: !dialog.readOnly
-                                    checked: dialog.rule[flagRow.modelData] === true
-                                    onToggled: dialog.editor.set_flag(flagRow.modelData, checked)
-                                }
+                                    spacing: Theme.space_md
 
-                                UiText {
-                                    Layout.fillWidth: true
-                                    text: Strings.t("cleanup.flag." + flagRow.modelData)
-                                    font.pixelSize: Theme.text_sm
-                                    ToolTip.visible: flagTip.hovered
-                                    ToolTip.text: Strings.t("cleanup.flag." + flagRow.modelData + "_hint")
+                                    Toggle {
+                                        objectName: "cleanupFlag_" + flagRow.modelData
+                                        label: Strings.t("cleanup.flag." + flagRow.modelData)
+                                        enabled: !dialog.readOnly
+                                        checked: dialog.rule[flagRow.modelData] === true
+                                        onToggled: dialog.editor.set_flag(flagRow.modelData, checked)
+                                    }
 
-                                    HoverHandler {
-                                        id: flagTip
+                                    UiText {
+                                        text: Strings.t("cleanup.flag." + flagRow.modelData)
+                                        font.pixelSize: Theme.text_sm
+                                        ToolTip.visible: flagTip.hovered
+                                        ToolTip.text: Strings.t("cleanup.flag." + flagRow.modelData + "_hint")
+
+                                        HoverHandler {
+                                            id: flagTip
+                                        }
                                     }
                                 }
                             }
@@ -975,7 +978,7 @@ Popup {
         padding: Theme.space_xl
         modal: true
         focus: true
-        closePolicy: Popup.CloseOnEscape
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onOpened: {
             nameField.text = ""
             problem.text = ""
@@ -1071,7 +1074,7 @@ Popup {
         padding: Theme.space_xl
         modal: true
         focus: true
-        closePolicy: Popup.CloseOnEscape
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         onClosed: dialog.editor.cancel_import()
 
         background: Rectangle {

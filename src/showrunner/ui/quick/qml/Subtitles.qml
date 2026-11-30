@@ -34,7 +34,7 @@ Item {
 
     // A column keeps its least width, and leaves the other one and the plan column theirs.
     function clampColumn(width, other) {
-        const room = listColumn.width - 2 * Theme.space_md - 2 * Theme.space_md - other - Theme.column_min_width
+        const room = listColumn.width - 2 * Theme.space_md - 3 * Theme.space_md - Theme.row_md - other - Theme.column_min_width
         return Math.max(Theme.column_min_width, Math.min(width, room))
     }
 
@@ -575,6 +575,13 @@ Item {
                     spacing: Theme.space_md
 
                     UiText {
+                        Layout.preferredWidth: Theme.row_md
+                        text: Strings.t("subtitles.list.number")
+                        color: Theme.faint
+                        font.pixelSize: Theme.text_xs
+                    }
+
+                    UiText {
                         Layout.preferredWidth: place.fileWidth
                         text: Strings.t("subtitles.list.file")
                         color: Theme.faint
@@ -662,8 +669,16 @@ Item {
                                     spacing: Theme.space_md
 
                                     UiText {
+                                        Layout.preferredWidth: Theme.row_md
+                                        mono: true
+                                        text: file.modelData.number
+                                        color: Theme.faint
+                                        font.pixelSize: Theme.text_sm
+                                    }
+
+                                    UiText {
                                         Layout.preferredWidth: place.fileWidth
-                                        text: file.modelData.number !== "" ? file.modelData.number + "  " + file.modelData.file : file.modelData.file
+                                        text: file.modelData.file
                                         elide: Text.ElideMiddle
                                         font.pixelSize: Theme.text_sm
                                     }
@@ -755,7 +770,7 @@ Item {
 
             WidthSplit {
                 objectName: "subtitleFileDivider"
-                x: listColumn.x + Theme.space_md + place.fileWidth
+                x: listColumn.x + Theme.space_md + Theme.row_md + Theme.space_md + place.fileWidth
                 y: listColumn.y + headings.y
                 height: headings.height
                 name: Strings.t("subtitles.list.file_divider")
@@ -766,7 +781,7 @@ Item {
 
             WidthSplit {
                 objectName: "subtitleNowDivider"
-                x: listColumn.x + Theme.space_md + place.fileWidth + Theme.space_md + place.nowWidth
+                x: listColumn.x + Theme.space_md + Theme.row_md + Theme.space_md + place.fileWidth + Theme.space_md + place.nowWidth
                 y: listColumn.y + headings.y
                 height: headings.height
                 name: Strings.t("subtitles.list.now_divider")

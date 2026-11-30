@@ -126,21 +126,24 @@ def starts_text(plan: SubtitlePlan) -> list[str]:
     return [tr("jobs.result.starts", found=starts_found(report))] if report is not None else []
 
 
-def sync_text(plan: SubtitlePlan) -> list[str]:
-    """What the sync of each finished subtitle found, from the results the run kept."""
+def sync_text(plan: SubtitlePlan, *, looks: bool = False) -> list[str]:
+    """What the sync of each finished subtitle found, from the results the run kept; with `looks`, only the syncs
+    that need a look."""
     lines = []
     for finished in plan.finished:
-        if (report := kept_sync(plan, finished)) is not None:
+        if (report := kept_sync(plan, finished)) is not None and (report.needs_look or not looks):
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
             lines.append(tr("jobs.result.sync", language=language, found=sync_found(report)))
     return lines
 
 
-def translate_text(plan: SubtitlePlan) -> list[str]:
-    """What the translation of each finished subtitle did, from the reports the run kept."""
+def translate_text(plan: SubtitlePlan, *, looks: bool = False) -> list[str]:
+    """What the translation of each finished subtitle did, from the reports the run kept; with `looks`, only the
+    translations that need a look."""
     lines = []
     for finished in plan.finished:
-        if (report := kept_translation(plan, finished)) is not None and (found := translation_found(report)):
+        report = kept_translation(plan, finished)
+        if report is not None and (report.needs_review or not looks) and (found := translation_found(report)):
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
             key = "jobs.result.translate_next" if finished.existing else "jobs.result.translate"
             lines.append(tr(key, language=language, found=found))
@@ -361,7 +364,9 @@ class JobProgress:
             "state": state,
             "phases": phases,
             "time": time_text,
-            "result": self._result_lines(file, state),
+            "result": (result := self._result_lines(file, state)),
+            # The result lines to draw as a warning.
+            "review": self._look_lines(file) if result else [],
             "looks": self._looks(file) if state == "done" and not self.running else [],
         }
 
@@ -469,6 +474,15 @@ class JobProgress:
                 lines.append(tr("jobs.result.done"))
             else:
                 lines.append(tr("jobs.result.failed", message=reason_text(record.message)))
+        return lines
+
+    def _look_lines(self, file: FileRun) -> list[str]:
+        lines: list[str] = []
+        for position in file.steps:
+            record = self.records.get(position)
+            work = self.job.steps[position].plan.plan
+            if record is not None and record.state is StepState.DONE and isinstance(work, SubtitlePlan):
+                lines += sync_text(work, looks=True) + translate_text(work, looks=True)
         return lines
 
 

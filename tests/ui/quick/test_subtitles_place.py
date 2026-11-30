@@ -517,9 +517,12 @@ def test_rows_no_file_can_act_on_step_aside_by_each_file_s_own_place(
     show = episode.parent().parent()
     controller.select(show)
     controller.set_subtitle_choice("lines", "resplit")
+    controller.set_subtitle_choice("approval", "translations")
     controller.pick_reference("audio")
     settle(controller, qtbot)
     assert hidden(controller) == {"translate", "names", "lines", "model"}
+    # Translations first waits for nothing here, so the row shows Mux at once.
+    assert row(controller, "approval")["value"] == ""
     assert controller.subtitles["hidden"].startswith("Translate, Kept names, Lines and Translate with hidden")
     translations = next(c for c in row(controller, "approval")["choices"] if c["key"] == "translations")
     assert translations["enabled"] is False
@@ -550,6 +553,7 @@ def test_translate_never_hides_the_rows_only_translation_uses(
     controller = engines
     open_season(controller, library, qtbot)
     add_language(controller, "de")
+    controller.set_subtitle_choice("approval", "translations")
     controller.set_subtitle_choice("translate", "never")
     settle(controller, qtbot)
     assert hidden(controller) == {"names", "model"}

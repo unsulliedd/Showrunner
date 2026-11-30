@@ -1480,6 +1480,7 @@
   "subtitles.output.video.tip": "Finished subtitles go into the new video file.",
   "subtitles.output.replace.tip": "Written beside the video in place of its subtitle file. The old file goes to the Recycle Bin once the new one is checked.",
   "subtitles.output.new_file.tip": "Written beside the video as a new file, with the text from Settings before the language code. The old file stays.",
+  "subtitles.list.number": "#",
   "subtitles.list.file": "FILE",
   "subtitles.list.now": "SUBTITLES NOW",
   "subtitles.list.now_tip": "The subtitles each file has now, by language. ENG is a subtitle track inside the video. +TUR is a subtitle file beside the video.",

@@ -175,6 +175,7 @@ def test_the_jobs_drawer_says_what_the_sync_found_and_offers_accept_and_open(
     job.finish(JobResult(()), 2.0)
     row = job.view(2.0)["rows"][0]
     assert "Turkish subtitle: moved +2.00 s · needs review: score 0.05" in row["result"]
+    assert row["review"] == ["Turkish subtitle: moved +2.00 s · needs review: score 0.05"]
     assert row["looks"] == [{"position": 0, "number": 0, "language": "Turkish"}]
     assert job.looks() == {path}
     # The drawer's job keeps the file under Needs a look, whatever its next plan holds.
