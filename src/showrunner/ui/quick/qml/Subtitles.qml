@@ -651,23 +651,8 @@ Item {
                                     }
                                 }
 
-                                TapHandler {
-                                    acceptedButtons: Qt.RightButton
-                                    onTapped: point => fileMenu.popup(file, point.position.x, point.position.y)
-                                }
-
-                                ActionMenu {
-                                    id: fileMenu
-
-                                    objectName: "subtitleFileMenu_" + file.index
-                                    actions: [
-                                        {"key": "open", "text": Strings.t("file.open"), "tip": Strings.t("file.open_tip"), "enabled": true},
-                                        {"key": "show", "text": Strings.t("file.show"), "tip": Strings.t("file.show_tip"), "enabled": true}
-                                    ]
-                                    onPicked: key => {
-                                        const path = file.modelData.path
-                                        Qt.callLater(() => key === "open" ? app.open_file(path) : app.show_file(path))
-                                    }
+                                FileMenu {
+                                    path: file.modelData.path
                                 }
 
                                 RowLayout {

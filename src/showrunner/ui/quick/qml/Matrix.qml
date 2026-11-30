@@ -395,6 +395,10 @@ Item {
                                     }
                                 }
 
+                                FileMenu {
+                                    path: (number.file.paths ?? [""])[0]
+                                }
+
                                 Tip {
                                     visible: pointer.hovered
                                     text: number.file.tip

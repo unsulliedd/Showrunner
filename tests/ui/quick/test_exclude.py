@@ -177,10 +177,21 @@ def test_the_menu_and_the_palette_offer_exclude_or_include(
     controller: WindowController, library: Library, qtbot: QtBot
 ) -> None:
     open_season(controller, library, qtbot)
-    assert [a["key"] for a in controller.place_actions] == ["discard", "keep", "exclude", "queue", "remove", "refresh"]
+    assert [a["key"] for a in controller.place_actions] == [
+        "open",
+        "show",
+        "discard",
+        "keep",
+        "exclude",
+        "queue",
+        "remove",
+        "refresh",
+    ]
     controller.place_action("exclude")
     assert controller.place_excluded
     assert [(a["key"], a["text"]) for a in controller.place_actions] == [
+        ("open", "Open"),
+        ("show", "Show in folder"),
         ("discard", "Discard changes"),
         ("keep", "Keep these files as they are"),
         ("include", "Include"),
@@ -221,7 +232,7 @@ def test_the_right_click_menu_and_the_header_exclude_and_the_row_shows_the_mark(
     menu = _named(window, "libraryMenu")
     _click(window, _row(root, season), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
-    entry = _evaluate(menu, "itemAt(2)")
+    entry = _evaluate(menu, "itemAt(4)")
     assert (entry.property("text"), entry.property("enabled")) == ("Exclude", True)
     _click(window, entry)
     qtbot.waitUntil(lambda: controller.place_excluded)
@@ -266,17 +277,26 @@ def test_the_row_marks_and_the_needs_a_look_button_say_what_they_mean(
 def test_an_episode_s_menu_opens_its_file_or_its_folder(
     controller: WindowController, library: Library, qtbot: QtBot, monkeypatch: Any
 ) -> None:
+    from pathlib import Path
+
     from showrunner.ui.quick import places
 
     open_season(controller, library, qtbot)
-    assert "open" not in [a["key"] for a in controller.place_actions]  # a season is not one file
+    shown: list[object] = []
+    monkeypatch.setattr(places, "show_in_folder", lambda path: shown.append(path) or True)
+    # A season shows the folder that holds its files; its menu is grouped, each group after the first marked.
+    actions = controller.place_actions
+    assert [a["key"] for a in actions][:2] == ["open", "show"]
+    assert [a["key"] for a in actions if a.get("group")] == ["discard", "queue", "remove"]
+    controller.place_action("show")
+    folder = Path(path_of(library, 2)).parent
+    assert [Path(str(p)) for p in shown] == [folder]
+    shown.clear()
     controller.select(controller.tree.index_of(path_of(library, 2)))
     qtbot.waitUntil(lambda: len(controller.workspace.items) == 1)
     assert [a["key"] for a in controller.place_actions][:2] == ["open", "show"]
     opened: list[str] = []
-    shown: list[object] = []
     monkeypatch.setattr(places.QDesktopServices, "openUrl", lambda url: opened.append(url.toLocalFile()) or True)
-    monkeypatch.setattr(places, "show_in_folder", lambda path: shown.append(path) or True)
     controller.place_action("open")
     controller.place_action("show")
     assert opened == [path_of(library, 2).replace("\\", "/")]

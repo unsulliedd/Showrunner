@@ -453,6 +453,10 @@ Item {
                 Accessible.name: modelData.now + " " + modelData.after + " " + modelData.note
                 onClicked: app.focus_file(modelData.path)
 
+                FileMenu {
+                    path: row.modelData.path
+                }
+
                 background: Rectangle {
                     radius: Theme.radius_md
                     color: row.modelData.focused ? Theme.select : row.hovered ? Theme.panel_2 : "transparent"

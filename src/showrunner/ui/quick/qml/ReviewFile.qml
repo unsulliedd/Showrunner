@@ -330,4 +330,8 @@ Item {
             }
         }
     }
+
+    FileMenu {
+        path: card.file.path
+    }
 }

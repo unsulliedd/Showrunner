@@ -280,6 +280,10 @@ Item {
                 Accessible.name: modelData.title + " " + modelData.changes_text
                 onClicked: app.focus_file(modelData.path)
 
+                FileMenu {
+                    path: row.modelData.path
+                }
+
                 background: Rectangle {
                     radius: Theme.radius_md
                     color: row.focused ? Theme.select : row.hovered ? Theme.panel_2 : "transparent"

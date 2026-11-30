@@ -5,6 +5,7 @@ files, or its folder."""
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,6 @@ from showrunner.app.jobs.groups import TITLE_TEMPLATE, TRACK_TEMPLATES
 from showrunner.app.profiles.errors import ProfileError, ProfileExistsError
 from showrunner.app.profiles.store import DEFAULT_PROFILE_NAME
 from showrunner.stages.subtitles import SubtitlePlan
-from showrunner.tools.process import ProcessError
 from showrunner.tools.shell import show_in_folder
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.facts import heading
@@ -44,16 +44,30 @@ _MARKED_FIELDS: tuple[tuple[str, str], ...] = (
 )
 
 
-# The places that are one file each, whose library row offers to open it.
+# The places that are one file each: their library row opens the file; any other place opens its files' folder.
 _FILE_PLACES = frozenset({BatchKind.EPISODE, BatchKind.EXTRA, BatchKind.MOVIE})
 
 
-def file_actions() -> list[dict[str, Any]]:
-    """Open and Show in folder, as a file's right-click menu offers them."""
+def file_actions(folder: bool = False) -> list[dict[str, Any]]:
+    """Open and Show in folder, as a file's or a folder's right-click menu offers them."""
     return [
-        {"key": "open", "text": tr("file.open"), "tip": tr("file.open_tip"), "enabled": True},
+        {
+            "key": "open",
+            "text": tr("file.open"),
+            "tip": tr("file.open_folder_tip" if folder else "file.open_tip"),
+            "enabled": True,
+        },
         {"key": "show", "text": tr("file.show"), "tip": tr("file.show_tip"), "enabled": True},
     ]
+
+
+def _grouped(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The groups' actions in one list, the first of each group after the first marked to draw a line above it."""
+    actions: list[dict[str, Any]] = []
+    for group in groups:
+        if group:
+            actions += [{**group[0], "group": bool(actions)}, *group[1:]]
+    return actions
 
 
 class Places(QObject):
@@ -165,7 +179,8 @@ class Places(QObject):
         """What the right-click menu of a library row offers for the selected place."""
         key = self._workspace.key
         excluded = self.place_excluded
-        actions: list[dict[str, Any]] = [
+        opening = file_actions(folder=not self._place_is_file()) if self._place_path() is not None else []
+        changes: list[dict[str, Any]] = [
             {"key": "discard", "text": tr("workspace.discard"), "enabled": self.can_discard},
             {
                 "key": "include" if excluded else "exclude",
@@ -175,12 +190,11 @@ class Places(QObject):
             },
         ]
         if key is not None and key.parent is not None:
-            actions.insert(1, {"key": "keep", "text": tr("workspace.keep"), "enabled": self.can_keep})
-        if key is not None and key.kind in _FILE_PLACES and len(self._workspace.items) == 1:
-            actions[:0] = file_actions()
-        actions.append({"key": "queue", "text": tr("queue.add"), "enabled": self._run.can_queue})
+            changes.insert(1, {"key": "keep", "text": tr("workspace.keep"), "enabled": self.can_keep})
+        queue = [{"key": "queue", "text": tr("queue.add"), "enabled": self._run.can_queue}]
+        library: list[dict[str, Any]] = []
         if key is not None:
-            actions.append(
+            library.append(
                 {
                     "key": "remove",
                     "text": tr("workspace.remove"),
@@ -188,10 +202,9 @@ class Places(QObject):
                     "enabled": self._folders.can_change_library,
                 }
             )
-        if key is not None:
             sources = self._folders.sources(i.file.path for i in self._workspace.items)
             names = tr("common.list_separator").join(f.name or str(f) for f in sources)
-            actions.append(
+            library.append(
                 {
                     "key": "refresh",
                     "text": tr("library.refresh"),
@@ -201,7 +214,7 @@ class Places(QObject):
             )
         if folders := self._folders.folders_of_place():
             names = tr("common.list_separator").join(f.name or str(f) for f in folders)
-            actions.append(
+            library.append(
                 {
                     "key": "close",
                     "text": tr("library.close"),
@@ -209,7 +222,20 @@ class Places(QObject):
                     "enabled": self._folders.can_change_library,
                 }
             )
-        return actions
+        return _grouped(opening, changes, queue, library)
+
+    def _place_is_file(self) -> bool:
+        key = self._workspace.key
+        return key is not None and key.kind in _FILE_PLACES and len(self._workspace.items) == 1
+
+    def _place_path(self) -> str | None:
+        """The selected place's file, or for a place of several files the folder that holds them all."""
+        items = self._workspace.items
+        if not items:
+            return None
+        if self._place_is_file():
+            return str(items[0].file.path)
+        return os.path.commonpath([str(item.file.path.parent) for item in items])
 
     def place_action(self, key: str) -> None:
         if key == "discard":
@@ -226,8 +252,7 @@ class Places(QObject):
             self._folders.refresh_place()
         elif key == "close":
             self._folders.close_place_folders()
-        elif key in ("open", "show") and len(self._workspace.items) == 1:
-            path = str(self._workspace.items[0].file.path)
+        elif key in ("open", "show") and (path := self._place_path()) is not None:
             if key == "open":
                 self.open_file(path)
             else:
@@ -259,11 +284,12 @@ class Places(QObject):
         return subtitle_work(file)
 
     def show_file(self, path: str) -> None:
-        """Open the file's folder with the file selected; where the system cannot select it, the folder alone."""
+        """Open the folder that holds the file or folder, with it selected; where the system cannot select it, that
+        folder alone."""
         try:
             if show_in_folder(Path(path)):
                 return
-        except ProcessError as error:
+        except OSError as error:
             _log.error("File Explorer did not open for %s: %s", path, error)
         QDesktopServices.openUrl(QUrl.fromLocalFile(str(Path(path).parent)))
 

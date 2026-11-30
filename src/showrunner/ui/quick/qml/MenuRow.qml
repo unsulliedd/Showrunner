@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Controls.Basic
 import Showrunner
 
-// One row of a themed menu; a checkable row shows a check mark when chosen.
+// One row of a themed menu; a checkable row shows a check mark when chosen. The first row of a group after the first
+// draws a line above itself, so a menu's rows read in groups.
 MenuItem {
     id: row
 
@@ -11,8 +12,12 @@ MenuItem {
     // False draws the row greyed out while it stays hoverable, so its tip can say why it cannot be picked; a disabled
     // item gets no hover at all. The menu decides what picking it does.
     property bool available: true
+    property bool groupStart: false
 
-    implicitHeight: Theme.row_md
+    // The line and the space around it belong to the row, so the menu needs no item of another kind between its rows.
+    topInset: groupStart ? 2 * Theme.space_sm + Theme.stroke : 0
+    topPadding: topInset
+    implicitHeight: Theme.row_md + topInset
     implicitWidth: Theme.menu_width
 
     // Beside the menu rather than under the row, which would cover the rows below. Also shown for the highlighted row,
@@ -24,9 +29,17 @@ MenuItem {
         text: row.tip
     }
 
+    Rectangle {
+        visible: row.groupStart
+        y: Theme.space_sm
+        width: row.width
+        height: Theme.stroke
+        color: Theme.line
+    }
+
     indicator: Icon {
         x: Theme.space_md
-        anchors.verticalCenter: parent.verticalCenter
+        y: row.topInset + (row.height - row.topInset - height) / 2
         visible: row.checked
         name: "check"
         size: Theme.icon_sm
