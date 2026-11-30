@@ -367,6 +367,7 @@ SIZES: dict[str, int] = {
     "strip_run": 40,  # the least width of a run of files that follow every track, folded into one
     "window_min_width": 1024,
     "window_min_height": 640,
+    "pulse_ms": 700,  # not a size: one half of a loading placeholder's pulse, in milliseconds
 }
 
 # Compact density: the sizes that change, for long seasons on small screens. Rows and panel headers get shorter;

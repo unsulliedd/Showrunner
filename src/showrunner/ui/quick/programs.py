@@ -70,6 +70,7 @@ def row(spec: DependencySpec, status: DependencyStatus | None, has_user_path: bo
         "name": tr(spec.name_key),
         "state": state,
         "tone": tone,
+        "checking": status is None,
         "details": details,
         "unlocks": tr(
             "dependencies.unlocks",

@@ -449,7 +449,13 @@ def ai_model(finished: FinishedSubtitle) -> str:
 
 
 def backend_name() -> str:
-    return tr(f"dependency.{AI.backend.name}")
+    """The backend in use; while none answers and none is picked in Settings, every one, so a message about a stopped
+    server does not name only the first."""
+    status = AI.status()
+    if status is None or status.running:
+        return tr(f"dependency.{AI.backend.name}")
+    *rest, last = [tr(f"dependency.{name}") for name in AI.to_start()]
+    return tr("common.list_or", list=tr("common.list_separator").join(rest), last=last) if rest else last
 
 
 def left_out(files: Sequence[FilePreview]) -> dict[tuple[str, str], int]:

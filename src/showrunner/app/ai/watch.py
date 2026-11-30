@@ -53,6 +53,12 @@ class AiWatch:
         with self._lock:
             return tuple(name for name, status in self._answers.items() if status.running)
 
+    def to_start(self) -> tuple[str, ...]:
+        """The backends to name while none answers: the one picked in Settings, else every one, as any would do."""
+        preferred = self._preferred()
+        names = tuple(backend.name for backend in self.backends)
+        return (preferred,) if preferred in names else names
+
     def stale(self) -> bool:
         with self._lock:
             return self._status is None or time.monotonic() - self._checked > FRESH_SECONDS

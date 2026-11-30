@@ -99,3 +99,11 @@ def test_a_new_preference_takes_effect_without_asking_the_servers() -> None:
     preferred = "llama_cpp"
     assert watch.choose() == AiStatus("llama_cpp", True, ("model.gguf",))
     assert watch.backend is llama
+
+
+def test_while_none_answers_the_picked_backend_is_named_else_every_one() -> None:
+    preferred = ""
+    watch = AiWatch((Server(), LlamaServer()), lambda: preferred)
+    assert watch.to_start() == ("ollama", "llama_cpp")
+    preferred = "llama_cpp"
+    assert watch.to_start() == ("llama_cpp",)

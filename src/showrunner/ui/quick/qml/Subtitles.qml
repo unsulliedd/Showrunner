@@ -133,10 +133,12 @@ Item {
                                     onGetAsked: program => app.get_program(program)
                                 }
 
+                                // Its lines are small controls: the first one is centred on the label's line.
                                 Flow {
                                     visible: row.modelData.items !== undefined
                                     Layout.fillWidth: true
                                     Layout.alignment: Qt.AlignTop
+                                    Layout.topMargin: (Theme.row_lg - Theme.row_sm) / 2
                                     spacing: Theme.space_sm
 
                                     Repeater {
@@ -459,6 +461,8 @@ Item {
                                         required property int index
                                         readonly property var modelData: row.modelData.settings[index]
 
+                                        // One height for fields and choices alike, so a line's labels share a centre.
+                                        height: Math.max(implicitHeight, Theme.row_lg)
                                         spacing: Theme.space_sm
 
                                         UiText {

@@ -10,6 +10,7 @@
   "appearance.export_failed": "The theme could not be saved: {error}",
   "common.cancel": "Cancel",
   "common.list_separator": ", ",
+  "common.list_or": "{list} or {last}",
   "common.size_mb": "{value} MB",
   "dependencies.intro": "Showrunner uses these programs when they are present. A missing one turns off only the features listed under it.",
   "dependencies.unlocks": "Turns on: {features}",

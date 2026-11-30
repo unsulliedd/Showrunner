@@ -70,6 +70,8 @@ Popup {
             property: "text"
             value: field.value
             when: !field.activeFocus
+            // Kept as typed when the field takes focus: restoring would bring back an older text.
+            restoreMode: Binding.RestoreNone
         }
     }
 
@@ -121,7 +123,7 @@ Popup {
 
             ActionButton {
                 objectName: "cleanupYaml"
-                kind: "ghost"
+                kind: "outline"
                 iconName: "terminal"
                 text: Strings.t(dialog.current.yaml_shown ? "cleanup.dialog.hide_yaml" : "cleanup.dialog.show_yaml")
                 visible: dialog.current.name !== undefined
@@ -129,7 +131,7 @@ Popup {
             }
 
             ActionButton {
-                kind: "ghost"
+                kind: "outline"
                 iconName: "folder"
                 text: Strings.t("cleanup.dialog.open_folder")
                 onClicked: dialog.editor.open_folder()
@@ -225,7 +227,7 @@ Popup {
 
                     ActionButton {
                         objectName: "cleanupNew"
-                        kind: "ghost"
+                        kind: "outline"
                         iconName: "plus"
                         text: Strings.t("cleanup.dialog.new_set")
                         enabled: !(dialog.view.locked ?? false)
@@ -237,7 +239,7 @@ Popup {
 
                     ActionButton {
                         objectName: "cleanupImport"
-                        kind: "ghost"
+                        kind: "outline"
                         iconName: "upload"
                         text: Strings.t("cleanup.dialog.import")
                         enabled: !(dialog.view.locked ?? false)
@@ -271,7 +273,7 @@ Popup {
 
                     ActionButton {
                         objectName: "cleanupDuplicate"
-                        kind: "ghost"
+                        kind: "outline"
                         text: Strings.t("cleanup.dialog.duplicate")
                         visible: dialog.current.name !== undefined
                         enabled: !(dialog.view.locked ?? false)
@@ -283,7 +285,7 @@ Popup {
 
                     ActionButton {
                         objectName: "cleanupDelete"
-                        kind: "ghost"
+                        kind: "outline"
                         text: Strings.t("cleanup.dialog.delete")
                         visible: dialog.current.name !== undefined && !dialog.current.builtin
                         enabled: !(dialog.view.locked ?? false)
@@ -411,7 +413,7 @@ Popup {
 
                     ActionButton {
                         objectName: "cleanupAddRule"
-                        kind: "ghost"
+                        kind: "outline"
                         iconName: "plus"
                         text: Strings.t("cleanup.rule.add")
                         onClicked: dialog.editor.add_rule()
@@ -419,7 +421,7 @@ Popup {
 
                     ActionButton {
                         objectName: "cleanupRemoveRule"
-                        kind: "ghost"
+                        kind: "outline"
                         iconName: "x"
                         text: Strings.t("cleanup.rule.remove")
                         enabled: ruleList.count > 1
@@ -521,6 +523,7 @@ Popup {
                                 property: "text"
                                 value: dialog.rule.patterns ?? ""
                                 when: !pattern.activeFocus
+                                restoreMode: Binding.RestoreNone
                             }
 
                             background: Rectangle {
@@ -671,7 +674,7 @@ Popup {
                             ActionButton {
                                 objectName: "cleanupLanguageAdd"
                                 visible: !dialog.readOnly
-                                kind: "ghost"
+                                kind: "outline"
                                 size: Theme.row_sm
                                 iconName: "plus"
                                 text: Strings.t("cleanup.field.languages_add")
@@ -717,6 +720,7 @@ Popup {
                                         property: "text"
                                         value: example.modelData.before ?? ""
                                         when: !before.activeFocus
+                                        restoreMode: Binding.RestoreNone
                                     }
                                 }
 
@@ -733,6 +737,7 @@ Popup {
                                         property: "text"
                                         value: example.modelData.after ?? ""
                                         when: !after.activeFocus
+                                        restoreMode: Binding.RestoreNone
                                     }
                                 }
 
@@ -750,7 +755,7 @@ Popup {
                         ActionButton {
                             objectName: "cleanupExampleAdd"
                             visible: !dialog.readOnly
-                            kind: "ghost"
+                            kind: "outline"
                             size: Theme.row_sm
                             iconName: "plus"
                             text: Strings.t("cleanup.example.add")
@@ -884,6 +889,7 @@ Popup {
                             property: "text"
                             value: dialog.test.sample ?? ""
                             when: !sample.activeFocus
+                            restoreMode: Binding.RestoreNone
                         }
 
                         background: Rectangle {

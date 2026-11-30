@@ -88,6 +88,42 @@ SettingsPage {
                     }
                 }
 
+                // While the program is checked, its version and place lines are held by pulsing bars, so the card
+                // keeps its height when they arrive.
+                Repeater {
+                    model: card.modelData.checking ? 2 : 0
+
+                    delegate: UiText {
+                        required property int index
+
+                        // Empty, it still takes one line's height.
+                        Layout.fillWidth: true
+                        font.pixelSize: Theme.text_sm
+
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width * (parent.index === 0 ? 0.25 : 0.55)
+                            height: parent.font.pixelSize
+                            radius: Theme.radius_sm
+                            color: Theme.line
+
+                            SequentialAnimation on opacity {
+                                loops: Animation.Infinite
+
+                                NumberAnimation {
+                                    to: 0.35
+                                    duration: Theme.pulse_ms
+                                }
+
+                                NumberAnimation {
+                                    to: 1
+                                    duration: Theme.pulse_ms
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Hint {
                     text: card.modelData.unlocks
                 }

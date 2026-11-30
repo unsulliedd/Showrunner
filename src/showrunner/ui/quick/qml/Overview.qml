@@ -215,9 +215,9 @@ Item {
                     id: headings
 
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space_md
-                    Layout.rightMargin: Theme.space_md
-                    spacing: Theme.space_lg
+                    Layout.leftMargin: Theme.space_sm
+                    Layout.rightMargin: Theme.space_sm
+                    spacing: Theme.space_md
 
                     component Heading: UiText {
                         color: Theme.faint
@@ -326,10 +326,10 @@ Item {
                         }
 
                         contentItem: RowLayout {
-                            spacing: Theme.space_lg
+                            spacing: Theme.space_md
 
                             UiText {
-                                Layout.leftMargin: Theme.space_md
+                                Layout.leftMargin: Theme.space_sm
                                 Layout.preferredWidth: Theme.row_md
                                 mono: true
                                 text: row.modelData.number
@@ -428,7 +428,7 @@ Item {
 
                             UiText {
                                 Layout.preferredWidth: Theme.matrix_column
-                                Layout.rightMargin: Theme.space_md
+                                Layout.rightMargin: Theme.space_sm
                                 text: row.modelData.changes_text
                                 color: row.modelData.changes > 0 ? Theme.change : Theme.faint
                                 font.pixelSize: Theme.text_sm
