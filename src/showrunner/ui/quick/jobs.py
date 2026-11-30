@@ -34,6 +34,7 @@ from showrunner.ui.quick.review import (
     accept_sync,
     backend_name,
     clock,
+    held_before,
     kept_resplit,
     kept_starts,
     kept_sync,
@@ -105,13 +106,18 @@ def mux_text(plan: MuxPlan | None, result: MuxResult) -> list[str]:
 def beside_text(plan: SubtitlePlan) -> list[str]:
     """The subtitle files a finished step wrote beside the video, by name, from its stored plan: a resumed job does
     not hold the results of the steps an earlier run finished."""
-    return [
-        tr("jobs.result.beside_unchanged", name=finished.target.name)
-        if left_as_it_was(plan, finished)
-        else tr("jobs.result.beside_replaced" if finished.replaces else "jobs.result.beside", name=finished.target.name)
-        for finished in plan.finished
-        if finished.target is not None
-    ]
+    lines = []
+    for finished in plan.finished:
+        if finished.target is None:
+            continue
+        if left_as_it_was(plan, finished):
+            lines.append(tr("jobs.result.beside_unchanged", name=finished.target.name))
+        elif (held := held_before(plan, finished)) is not None:
+            lines.append(tr("jobs.result.beside_held", name=finished.target.name, file=held.name))
+        else:
+            key = "jobs.result.beside_replaced" if finished.replaces else "jobs.result.beside"
+            lines.append(tr(key, name=finished.target.name))
+    return lines
 
 
 def starts_text(plan: SubtitlePlan) -> list[str]:

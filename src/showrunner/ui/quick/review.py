@@ -40,7 +40,7 @@ from showrunner.stages.subtitles import (
     SubtitlePlan,
     checks_speech,
 )
-from showrunner.stages.subtitles.beside import reads_as_original
+from showrunner.stages.subtitles.beside import numbered_of, reads_as_original, written_before
 from showrunner.stages.subtitles.plan import PGS
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.starts import StartsReport
@@ -414,6 +414,25 @@ def left_as_it_was(plan: SubtitlePlan, finished: FinishedSubtitle, store: Result
     return reads_as_original(result, finished.paired.path, finished.language)
 
 
+def held_before(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None) -> Path | None:
+    """The file beside the video that already holds a numbered new file's kept result, so nothing is written for it.
+    Known once the steps have run."""
+    if finished.target is None or finished.replaces:
+        return None
+    result = (store or ResultStore(results_dir())).final(plan, finished)
+    try:
+        return written_before(result, finished.target, plan.video, finished.language) if result.is_file() else None
+    except Exception:  # a result or folder that cannot be read holds nothing to compare
+        return None
+
+
+def taken_note(plan: SubtitlePlan, finished: FinishedSubtitle) -> str:
+    """Why a new file is written under a number: the name it would have had is taken by an earlier run's file."""
+    if finished.target is None or finished.replaces or (numbered := numbered_of(finished.target, plan.video)) is None:
+        return ""
+    return tr("subtitles.list.numbered", taken=numbered[0].name, file=finished.target.name)
+
+
 def missing_phases(finished: FinishedSubtitle) -> list[str]:
     """The phases of the work a left-out subtitle misses, its own steps first: "sync" says more than the reading of
     the reference it also needs. A reading that is not one of its steps is the reference's."""
@@ -766,6 +785,10 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
             sentence = tr("review.subtitle.into_video", language=language)
         elif work is not None and left_as_it_was(work, finished):
             sentence = tr("review.subtitle.unchanged", language=language)
+        elif work is not None and (held := held_before(work, finished)) is not None:
+            sentence = tr("review.subtitle.held_before", language=language, file=held.name)
+        elif work is not None and (note := taken_note(work, finished)):
+            sentence = tr("review.subtitle.numbered", language=language, note=note)
         else:
             key = "review.subtitle.replaces" if finished.replaces else "review.subtitle.beside"
             key = "review.subtitle.beside_next" if finished.existing else key

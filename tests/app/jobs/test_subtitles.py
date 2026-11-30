@@ -4,6 +4,7 @@ a resume while those hold, and work no engine can do left out while the file's o
 from __future__ import annotations
 
 import os
+import shutil
 import threading
 from collections import Counter
 from collections.abc import Sequence
@@ -45,6 +46,7 @@ from showrunner.stages.subtitles import (
     SyncEngine,
     Wanted,
 )
+from showrunner.stages.subtitles.beside import written_before
 from showrunner.stages.subtitles.sync import sync_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.stages.tracks import PairedFile, TracksOptions
@@ -585,3 +587,73 @@ def test_a_changed_threshold_judges_a_paired_references_sync_to_the_audio_again(
     assert [cue.start for cue in read_cues(apply({"ffsubsync.in_sync_below": "0.5"}))] == [1.0]
     assert [cue.start for cue in read_cues(apply({}))] == [1.4]
     assert engine.to_audio == 1
+
+
+def test_a_changed_result_is_written_under_the_next_free_number(setup, tmp_path: Path) -> None:
+    item, _, engines, results = setup
+    profile = beside(Output.NEW_FILE)
+    given = beside_stages(engines, results, Bin(tmp_path / "bin"))
+    # An earlier run with other settings wrote a result that differs from this one.
+    earlier = tmp_path / "Show Name - S01E01_cleaned.tr.srt"
+    write_cues(earlier, [Cue(1.0, 2.0, "other")])
+    again = replace(item, subtitles=(*item.subtitles, SubtitleFile(earlier, Language("tur"))))
+    (file,) = preview([again], profile, given).files
+    subtitles = file.plan_for("subtitles")
+    assert subtitles is not None
+    (finished,) = subtitles.plan.finished
+    assert finished.target == tmp_path / "Show Name - S01E01_cleaned (2).tr.srt"
+    assert run(JobStore(tmp_path / "jobs.sqlite3"), again, profile, given) == (StepState.DONE, "")
+    assert texts(finished.target) == ["MERHABA"]
+    assert texts(earlier) == ["other"]
+    # Run again with the same settings: the numbered copy is the earlier result, so nothing more is written.
+    numbered = SubtitleFile(finished.target, Language("tur"))
+    third = replace(again, subtitles=(*again.subtitles, numbered))
+    (file,) = preview([third], profile, given).files
+    subtitles = file.plan_for("subtitles")
+    assert subtitles is not None
+    assert (subtitles.state, [f.target for f in subtitles.plan.written_earlier]) == (
+        PlanState.UNCHANGED,
+        [finished.target],
+    )
+
+
+def test_a_pruned_result_that_comes_out_the_same_writes_nothing(setup, tmp_path: Path) -> None:
+    item, _, engines, results = setup
+    profile = beside(Output.NEW_FILE)
+    given = beside_stages(engines, results, Bin(tmp_path / "bin"))
+    assert run(JobStore(tmp_path / "jobs.sqlite3"), item, profile, given) == (StepState.DONE, "")
+    written = tmp_path / "Show Name - S01E01_cleaned.tr.srt"
+    shutil.rmtree(results.root)
+    again = replace(item, subtitles=(*item.subtitles, SubtitleFile(written, Language("tur"))))
+    stage = given[1]
+    plan = stage.plan(again, profile)
+    (finished,) = plan.plan.finished
+    assert finished.target == tmp_path / "Show Name - S01E01_cleaned (2).tr.srt"
+    assert stage.apply(plan, None).ok
+    assert not finished.target.exists()
+    kept = results.final(plan.plan, finished)
+    assert written_before(kept, finished.target, item.file.path, finished.language) == written
+
+
+def test_a_synced_new_file_run_again_with_the_same_settings_plans_nothing(setup, tmp_path: Path) -> None:
+    item, _, engines, results = setup
+    profile = Profile.defaults("Test").with_options("subtitles", replace(WORK, output=Output.NEW_FILE))
+    given = beside_stages(engines, results, Bin(tmp_path / "bin"))
+    assert run(JobStore(tmp_path / "jobs.sqlite3"), item, profile, given) == (StepState.DONE, "")
+    written = SubtitleFile(tmp_path / "Show Name - S01E01_cleaned.tr.srt", Language("tur"))
+    assert written.path.is_file()
+    again = replace(item, subtitles=(*item.subtitles, written))
+    plan = given[1].plan(again, profile)
+    assert (plan.state, [f.target for f in plan.plan.written_earlier]) == (PlanState.UNCHANGED, [written.path])
+
+
+def test_replacing_a_numbered_name_of_the_users_own_still_replaces_it(setup, tmp_path: Path) -> None:
+    item, _, engines, results = setup
+    # The user's own copy, named with a number, beside a file that already reads as the cleaned result.
+    copy = item.subtitles[0].path.rename(tmp_path / "Show Name - S01E01 (2).tr.srt")
+    write_cues(tmp_path / "Show Name - S01E01.tr.srt", [Cue(1.0, 2.0, "MERHABA")])
+    item = replace(item, subtitles=(SubtitleFile(copy, Language("tur")),))
+    stage = beside_stages(engines, results, Bin(tmp_path / "bin"))[1]
+    plan = stage.plan(item, beside(Output.REPLACE))
+    assert stage.apply(plan, None).ok
+    assert texts(copy) == ["MERHABA"]

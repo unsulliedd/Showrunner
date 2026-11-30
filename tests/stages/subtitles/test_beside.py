@@ -19,8 +19,11 @@ from showrunner.stages.subtitles.beside import (
     is_result,
     language_name,
     new_file_name,
+    numbered_name,
+    numbered_of,
     partial_path,
     write_beside,
+    written_before,
 )
 from showrunner.stages.subtitles.options import bad_new_file_text, text_problem
 
@@ -170,3 +173,41 @@ def test_a_stop_after_the_recycle_is_finished_by_the_rename(tmp_path: Path) -> N
     assert finish_replace(original)
     assert [c.text for c in read_cues(original)] == ["CLEAN"]
     assert not partial_path(original).exists()
+
+
+def test_a_numbered_new_file_keeps_its_language_and_reads_as_a_result() -> None:
+    numbered = numbered_name("Show.S01E01_cleaned.tr.forced.srt", 2)
+    assert numbered == "Show.S01E01_cleaned (2).tr.forced.srt"
+    read = parse_subtitle_name(numbered)
+    assert (read.language, read.forced) == (Language("tur"), True)
+    assert is_result(numbered, "_cleaned")
+    # A number alone makes no result: the user's own file stays a subtitle to work on.
+    assert not is_result("Show.S01E01 (2).tr.srt", "_cleaned")
+    video = Path("Show.S01E01.mkv")
+    assert numbered_of(Path(numbered), video) == (Path("Show.S01E01_cleaned.tr.forced.srt"), 2)
+    assert numbered_of(Path("Show.S01E01_cleaned.tr.srt"), video) is None
+
+
+def test_a_year_in_the_video_name_is_no_number() -> None:
+    assert numbered_of(Path("Movie (2019).tr.srt"), Path("Movie (2019).mkv")) is None
+
+
+def test_a_numbered_new_file_pairs_with_its_own_video() -> None:
+    videos = name_keys(["Show.S01E01", "Show.S01E02"])
+    subtitles = name_keys([parse_subtitle_name("Show.S01E02_cleaned (2).tr.srt").base])
+    (match,) = pair(videos, subtitles, [1, 1])
+    assert match.video == 1
+
+
+def test_the_file_that_already_holds_a_result_is_found_under_any_number(tmp_path: Path) -> None:
+    result = tmp_path / "kept.srt"
+    write_cues(result, [Cue(1.0, 2.0, "same")])
+    write_cues(tmp_path / "Show.S01E01_cleaned.tr.srt", [Cue(1.0, 2.0, "other")])
+    held = tmp_path / "Show.S01E01_cleaned (2).tr.srt"
+    write_cues(held, [Cue(1.0, 2.0, "same")])
+    target = tmp_path / "Show.S01E01_cleaned (3).tr.srt"
+    video = tmp_path / "Show.S01E01.mkv"
+    assert written_before(result, target, video, None) == held
+    assert written_before(result, tmp_path / "Show.S01E01_cleaned.tr.srt", video, None) is None
+    write_cues(held, [Cue(1.0, 2.0, "changed")])
+    assert written_before(result, target, video, None) is None

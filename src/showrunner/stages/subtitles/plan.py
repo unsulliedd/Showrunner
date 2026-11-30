@@ -11,16 +11,17 @@ is kept where the place asks for it and no text subtitle of the file is in its l
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
+from itertools import count
 from pathlib import Path
 
 from showrunner.core.cue import FORMATS
 from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
 from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, flags_with_name
-from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name
+from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name, numbered_name, numbered_of
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
     KEEP,
@@ -251,6 +252,10 @@ class SubtitlePlan:
         return tuple(finished.target for finished in self.finished if finished.target is not None)
 
 
+# Whether the kept result of a finished subtitle's steps, in the plan it is part of, reads as the file at the path.
+type KeptAs = Callable[[SubtitlePlan, FinishedSubtitle, Path], bool]
+
+
 def plan_subtitles(
     item: MediaItem,
     options: SubtitlesOptions,
@@ -262,21 +267,24 @@ def plan_subtitles(
     ocr_languages: Collection[str] | None = None,
     syncs: Mapping[SyncEngine, bool] | None = None,
     ai: AiModels | None = None,
+    kept_as: KeptAs | None = None,
 ) -> SubtitlePlan:
     """The finished subtitles the place's options ask for in this file. Into the video, the paired files are the ones
     the track plan adds, so a run that leaves the track choices out leaves their subtitle work out too; beside the
     video, every text file paired with the video is worked on, but for the ones an earlier run named with the new-file
     text. A new file the scan already paired with the video was written by an earlier run, so its original plans no work
-    (`written_earlier`); any other target that names a file the scan paired with the video, other than the one it
-    replaces, or another subtitle's target, cannot be written. The plan reads nothing from disk, so Apply checks again
-    before it writes. `prefer` is the language Automatic looks for first in the reference. `available` are the kinds of
-    work that can run: a finished subtitle that needs another one is left out. `rule_sets` are the cleanup sets that
-    exist, by name: a subtitle is cleaned with the chosen sets whose rules cover its language. `ocr_languages` are the
-    Tesseract models installed, so a picture reference in a language with none cannot be read; None leaves that
-    unchecked. `syncs` are the sync engines that can run, each with whether it can work against the audio; a sync with
-    another engine, or against the audio with one that cannot, is left out. None leaves that unchecked. `ai` gives a
-    place that chooses no model the Settings one, and the work of a model that is not installed is left out; None leaves
-    both as the place has them."""
+    (`written_earlier`), where `kept_as` finds its kept result reads as that file or one of its numbered copies; where
+    it does not, the work is planned again under the next free number (`Show_cleaned (2).tr.srt`). None takes every
+    such file as the earlier result. Any other target that names a file the scan paired with the video, other than the
+    one it replaces, or another subtitle's target, cannot be written. The plan reads nothing from disk but through
+    `kept_as`, so Apply checks again before it writes. `prefer` is the language Automatic looks for first in the
+    reference. `available` are the kinds of work that can run: a finished subtitle that needs another one is left out.
+    `rule_sets` are the cleanup sets that exist, by name: a subtitle is cleaned with the chosen sets whose rules cover
+    its language. `ocr_languages` are the Tesseract models installed, so a picture reference in a language with none
+    cannot be read; None leaves that unchecked. `syncs` are the sync engines that can run, each with whether it can work
+    against the audio; a sync with another engine, or against the audio with one that cannot, is left out. None leaves
+    that unchecked. `ai` gives a place that chooses no model the Settings one, and the work of a model that is not
+    installed is left out; None leaves both as the place has them."""
     rule_sets = rule_sets or {}
     video = item.file.path
     if options == _NOTHING:
@@ -312,8 +320,11 @@ def plan_subtitles(
     found: list[FinishedSubtitle] = []
 
     def add_paired(paired: SubtitleFile) -> None:
-        # A translation an earlier run wrote beside the video is a result, never a source to work on again.
-        if is_result(paired.path.name, options.ai_file_text):
+        # A translation an earlier run wrote beside the video is a result, never a source to work on again; so is a
+        # numbered new file, whatever the Output.
+        if is_result(paired.path.name, options.ai_file_text) or (
+            is_result(paired.path.name, options.new_file_text) and numbered_of(paired.path, video) is not None
+        ):
             return
         format_ = FORMATS.get(paired.path.suffix.casefold())
         # A picture file beside the video has no text to clean, sync or re-split.
@@ -419,6 +430,26 @@ def plan_subtitles(
             # result of an earlier run.
             named = options.output is Output.NEW_FILE and finished.paired is not None
             result = key in scanned and (named or (always and finished.source is Source.TRANSLATION))
+            if result and named and kept_as is not None:
+                # The reference as it stands here, not as the plan ends: a rerun that plans nothing drops it, and the
+                # kept result was made with it.
+                # shortcut: where no planned work uses the reference in the end, a subtitle that does not use it is
+                # looked up under another key than Apply's and planned again; Apply then finds the copy and writes
+                # nothing.
+                made = SubtitlePlan(video, reference=reference)
+                copies = sorted(
+                    (of[1], s.path)
+                    for s in item.subtitles
+                    if (of := numbered_of(s.path, video)) is not None and str(of[0]).casefold() == key
+                )
+                same = next((p for p in (finished.target, *(p for _, p in copies)) if kept_as(made, finished, p)), None)
+                if same is None:
+                    names = (finished.target.with_name(numbered_name(finished.target.name, n)) for n in count(2))
+                    finished = replace(finished, target=next(p for p in names if str(p).casefold() not in taken))
+                    key = str(finished.target).casefold()
+                    result = False
+                else:
+                    finished = replace(finished, target=same)
             if result:
                 earlier.append(finished)
                 taken.add(key)

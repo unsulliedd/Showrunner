@@ -8,6 +8,7 @@ point leaves the original either in place or in the Recycle Bin with the checked
 
 from __future__ import annotations
 
+import re
 import shutil
 from collections.abc import Callable, Sequence
 from enum import StrEnum
@@ -23,6 +24,8 @@ type Recycle = Callable[[Sequence[Path]], None]
 # Marks the name a subtitle is written and checked under; the dot name keeps it out of a scan, and the extension
 # stays, since reading it back as cues goes by the extension.
 _PARTIAL = ".showrunner-partial"
+# The base of a new file written under the next free number, since its name was taken.
+_NUMBERED = re.compile(r"(.*) \((\d+)\)")
 
 
 def new_file_name(name: str, text: str) -> str:
@@ -33,9 +36,29 @@ def new_file_name(name: str, text: str) -> str:
 
 
 def is_result(name: str, text: str) -> bool:
-    """Whether the file was named with the new-file text, so it is a result of an earlier run and not worked on
-    again."""
-    return bool(text) and parse_subtitle_name(name).base.casefold().endswith(text.casefold())
+    """Whether the file was named with the new-file text, numbered or not (`Show_cleaned (2).tr.srt`), so it is a
+    result of an earlier run and not worked on again."""
+    base = parse_subtitle_name(name).base
+    if (match := _NUMBERED.fullmatch(base)) is not None:
+        base = match[1]
+    return bool(text) and base.casefold().endswith(text.casefold())
+
+
+def numbered_name(name: str, number: int) -> str:
+    """`Show_cleaned.tr.srt` numbered 2 gives `Show_cleaned (2).tr.srt`: the number goes before the language and flag
+    words, so a scan still reads them and pairs the file with the same video."""
+    base = parse_subtitle_name(name).base
+    return f"{base} ({number}){name[len(base) :]}"
+
+
+def numbered_of(path: Path, video: Path) -> tuple[Path, int] | None:
+    """The file a numbered new file was written beside since its own name was taken, with its number; None for a name
+    with no number. A name whose base is the video's own (`Movie (2019).tr.srt`) carries no number of the app's."""
+    name = parse_subtitle_name(path.name)
+    match = _NUMBERED.fullmatch(name.base)
+    if match is None or name.base.casefold() == video.stem.casefold():
+        return None
+    return path.with_name(f"{match[1]}{path.name[len(name.base) :]}"), int(match[2])
 
 
 def language_name(
@@ -117,6 +140,22 @@ def write_beside(
         if not recycled:
             partial.unlink(missing_ok=True)
         raise
+
+
+def written_before(result: Path, target: Path, video: Path, language: Language | None) -> Path | None:
+    """The file that already holds the kept `result` where `target` is a numbered new file: the one whose name was
+    taken, or one of its other numbers. None where none does, or `target` has no number."""
+    numbered = numbered_of(target, video)
+    if numbered is None:
+        return None
+    plain = numbered[0].name.casefold()
+    wanted = read_cues(result, language)
+    for path in sorted(target.parent.iterdir()):
+        of = numbered_of(path, video)
+        same_name = path.name.casefold() == plain or (of is not None and of[0].name.casefold() == plain)
+        if path != target and same_name and _reads_as(path, wanted, language):
+            return path
+    return None
 
 
 def reads_as_original(result: Path, original: Path, language: Language | None) -> bool:

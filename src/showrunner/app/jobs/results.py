@@ -21,6 +21,7 @@ from pathlib import Path
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.beside import reads_as_original
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
 from showrunner.stages.subtitles.resplit import REVISION as RESPLIT_REVISION
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
@@ -68,6 +69,12 @@ class ResultStore:
     def final(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path:
         """The result that goes into the new file: the last step's."""
         return self.output(plan, finished, len(finished.steps) - 1)
+
+    def reads_as(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
+        """Whether the finished subtitle's kept result reads as the file at `path`; False before it ran or after it
+        was pruned."""
+        result = self.final(plan, finished)
+        return result.is_file() and reads_as_original(result, path, finished.language)
 
     def sync_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> SyncReport | None:
         """What the finished subtitle's sync step found, once it has run; None before, or for one with no sync."""

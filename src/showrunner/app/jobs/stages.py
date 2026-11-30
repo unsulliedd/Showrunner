@@ -41,6 +41,7 @@ from showrunner.stages.subtitles.beside import (
     finish_replace,
     reads_as_original,
     write_beside,
+    written_before,
 )
 from showrunner.stages.subtitles.clean import clean_runner
 from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runner
@@ -279,7 +280,10 @@ def subtitle_plan(
     models: tuple[str, ...] | None = None,
     syncs: SyncSupport | None = None,
     ai: AiModels | None = None,
+    results: ResultStore | None = None,
 ) -> SubtitlePlan:
+    """The file's subtitle plan; with `results`, a new file an earlier run wrote is checked against the kept result, so
+    one that changed is planned again under the next free number."""
     return plan_subtitles(
         item,
         profile.for_stage("subtitles"),
@@ -289,6 +293,7 @@ def subtitle_plan(
         ocr_languages=models,
         syncs=None if syncs is None else dict(syncs),
         ai=ai,
+        kept_as=results.reads_as if results is not None else None,
     )
 
 
@@ -460,7 +465,9 @@ class SubtitlesStage:
     remuxes: ClassVar[bool] = False
 
     def plan(self, item: MediaItem, profile: Profile) -> StagePlan:
-        result = subtitle_plan(item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai)
+        result = subtitle_plan(
+            item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai, self.results
+        )
         if result.finished:
             return StagePlan(self.id, PlanState.CHANGES, result, writes=True, needs_remux=bool(result.into_video))
         return StagePlan(self.id, PlanState.REFUSED if result.cannot else PlanState.UNCHANGED, result)
@@ -612,6 +619,10 @@ class SubtitlesStage:
             if finished.paired is not None and reads_as_original(result, finished.paired.path, finished.language):
                 continue
             try:
+                # The kept result the plan compared with can be pruned, so a rerun of the same work comes here with a
+                # numbered target; the file that already holds it stays the only one.
+                if not finished.replaces and written_before(result, finished.target, work.video, finished.language):
+                    continue
                 write_beside(
                     result,
                     finished.target,

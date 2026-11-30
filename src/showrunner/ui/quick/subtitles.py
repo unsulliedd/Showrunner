@@ -64,6 +64,7 @@ from showrunner.ui.quick.review import (
     audio_text,
     backend_name,
     group_text,
+    held_before,
     kept_resplit,
     kept_sync,
     kept_translation,
@@ -75,6 +76,7 @@ from showrunner.ui.quick.review import (
     set_label,
     speech_unchecked,
     sync_found,
+    taken_note,
     translation_found,
     works_against,
     written_earlier,
@@ -906,11 +908,13 @@ class SubtitleSettings(QObject):
                 reasons = [tr(f"subtitles.cannot.{reason.value}") for reason in finished.cannot]
                 reasons += [unavailable(phase, ai_model(finished)) for phase in missing_phases(finished)[:1]]
                 joined = tr("subtitles.list.steps_separator").join(steps)
-                if finished.target is not None and not (
-                    work is not None and finished in work.finished and left_as_it_was(work, finished)
-                ):
-                    joined = tr("subtitles.list.to_file", steps=joined, file=finished.target.name)
                 done = work is not None and finished in work.finished
+                held = held_before(work, finished) if work is not None and done else None
+                if finished.target is not None and held is None and not (done and left_as_it_was(work, finished)):
+                    joined = tr("subtitles.list.to_file", steps=joined, file=finished.target.name)
+                note = tr("subtitles.list.held_before", file=held.name) if held is not None else ""
+                note = note or (taken_note(work, finished) if work is not None else "")
+                joined = f"{joined} {tr('status.separator')} {note}" if note else joined
                 report = kept_sync(work, finished) if done else None
                 translated = kept_translation(work, finished) if done else None
                 found = [sync_found(report)] if report is not None else []
