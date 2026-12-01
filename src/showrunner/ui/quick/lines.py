@@ -5,15 +5,19 @@ time it is shown, and kept for as long as the video is as it was."""
 
 from __future__ import annotations
 
+import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import QObject, Signal, Slot
 
 from showrunner.app.dependencies.service import programs_from
 from showrunner.app.jobs.hashing import stamp
+from showrunner.app.jobs.results import subtitle_key
 from showrunner.app.library.loader import BackgroundJob
+from showrunner.app.review.actions import LineActions
 from showrunner.app.rules import RULES, RuleStore
 from showrunner.app.rules.effect import Effect, cues_effect, file_effect
 from showrunner.core.cue import Cue, read_cues
@@ -21,15 +25,21 @@ from showrunner.core.language import Language
 from showrunner.core.media import MediaItem
 from showrunner.core.naming.names import codec_display
 from showrunner.core.track import ObjectAudio, Track
+from showrunner.stages.scan.names import parse_subtitle_name
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.beside import is_result
+from showrunner.stages.subtitles.edits import Decline
 from showrunner.stages.subtitles.read import track_cues
 from showrunner.tools.cleanit import CueResult, RuleBook
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.jobs import quality_text
-from showrunner.ui.quick.review import ai_model, missing_phases, subtitle_work, track_text
+from showrunner.ui.quick.preview import ai_model, missing_phases, subtitle_work, track_text
 from showrunner.ui.quick.subtitles import STAGE, set_label, unavailable
 from showrunner.ui.quick.tracks import code
 from showrunner.ui.quick.workspace import Workspace
+
+if TYPE_CHECKING:
+    from showrunner.ui.quick.review import FinishedLines
 
 # The lines drawn at most: a feature film has about two thousand, and a longer list is no longer read line by line.
 _SHOWN = 3000
@@ -65,9 +75,15 @@ class Shown:
         return finished.track is not None and finished.track == self.track
 
 
-def shown_in(item: MediaItem) -> list[Shown]:
-    """The subtitles of the file: its paired files, then its text tracks."""
-    found = [Shown(code(s.language), s.path.name, s.language, path=s.path) for s in item.subtitles]
+def shown_in(item: MediaItem, results: Sequence[str] = ()) -> list[Shown]:
+    """The subtitles of the file: its paired files, then its text tracks. A paired file named with one of `results`
+    (the place's new-file and AI texts) is the app's own result of an earlier run, never an input, so it is left out;
+    its subtitle shows as the finished one of the source it was made of."""
+    found = [
+        Shown(code(s.language), s.path.name, s.language, path=s.path)
+        for s in item.subtitles
+        if not any(is_result(s.path.name, text) for text in results)
+    ]
     found += [
         Shown(f"{code(t.language)} {codec_display(t.codec, ObjectAudio.NONE)}", track_text(t), t.language, track=t)
         for t in item.file.subtitle_tracks
@@ -80,10 +96,20 @@ class LinesPanel(QObject):
     lines_changed = Signal()
     track_read = Signal()  # a text track of a video was taken out, so it can be shown and tested
 
-    def __init__(self, workspace: Workspace, rules: RuleStore = RULES, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        workspace: Workspace,
+        rules: RuleStore = RULES,
+        parent: QObject | None = None,
+        finished: FinishedLines | None = None,
+    ) -> None:
         super().__init__(parent)
         self._workspace = workspace
         self._rules = rules
+        # Once the shown subtitle is made, the panel shows its finished lines with the Review screen's actions.
+        self.finished = finished
+        if finished is not None:
+            finished.changed.connect(self._changed)
         self._index = 0  # which of the file's subtitles
         self._path = ""
         self._built: dict[str, Any] | None = None
@@ -111,6 +137,33 @@ class LinesPanel(QObject):
         if built != self._built:
             self._built = built
             self.lines_changed.emit()
+
+    def _changed(self) -> None:
+        self._built = None
+        self._follow()
+
+    @Slot(str, str, bool)
+    def decline(self, rule: str, text: str, declined: bool) -> None:
+        """Decline a cleanup change of the shown subtitle, or accept it again: the same edit layer the Review screen
+        writes, so the file's clean step keeps the line at the next Apply."""
+        found = self._current()
+        made = self._finished(*found) if found is not None else None
+        if made is None or self._workspace.locked:
+            return
+        key = subtitle_key(made[0].video, made[1])
+        if LineActions(self._workspace.batches.edits).decline(key, Decline(rule, text), declined):
+            self._workspace.save_soon()
+            self._workspace.replan()
+            self._built = None
+            self._follow()
+
+    def _finished(self, item: MediaItem, shown: Shown) -> tuple[SubtitlePlan, FinishedSubtitle] | None:
+        """The file's subtitle plan and the finished subtitle made of the shown one, if the plan makes one."""
+        file = next((f for f in self._workspace.current_files() if f.item.file.path == item.file.path), None)
+        work = subtitle_work(file)
+        every = (*work.finished, *work.written_earlier) if work is not None else ()
+        found = next((f for f in every if shown.is_finished(f)), None)
+        return (work, found) if work is not None and found is not None else None
 
     @Slot(int)
     def pick(self, index: int) -> None:
@@ -180,6 +233,13 @@ class LinesPanel(QObject):
         self._follow()
         self.track_read.emit()
 
+    def _results(self, item: MediaItem) -> tuple[str, ...]:
+        """The texts the file's place names its results with, which the panel's picker leaves out."""
+        if self._workspace.key is None:
+            return ()
+        options = self._workspace.batches.file_profiles([item], self._workspace.key)[item.file.path].for_stage(STAGE)
+        return (options.new_file_text, options.ai_file_text)
+
     def _keyed(self, key: str) -> tuple[MediaItem, Shown] | None:
         path, _, index = key.rpartition("\n")
         item = next((i for i in self._workspace.items if str(i.file.path) == path), None) if path else None
@@ -190,7 +250,7 @@ class LinesPanel(QObject):
         item = self._workspace.focus or (self._workspace.items[0] if self._workspace.items else None)
         if item is None:
             return None
-        found = shown_in(item)
+        found = shown_in(item, self._results(item))
         if not found:
             return None
         if str(item.file.path) != self._path:
@@ -227,21 +287,42 @@ class LinesPanel(QObject):
         if found is None:
             return {"empty": tr("lines.none"), "languages": [], "rows": [], "quality": quality}
         item, shown = found
-        every = shown_in(item)
-        languages = [{"label": s.label, "name": s.name, "current": s == shown} for s in every]
+        every = shown_in(item, self._results(item))
+        languages = [
+            {"label": label, "name": s.name, "current": s == shown}
+            for s, label in zip(every, _labels(every), strict=True)
+        ]
+        made = self._finished(item, shown)
+        rows = self.finished.show(item, *made) if self.finished is not None and made is not None else None
+        if rows is not None:
+            return {
+                "finished": True,
+                "path": str(item.file.path),
+                "file": shown.name,
+                "languages": languages,
+                "index": every.index(shown),
+                "summary": "",
+                "rows": rows[:_SHOWN],
+                "more": max(0, len(rows) - _SHOWN),
+                "quality": quality,
+            }
         names, why = self._sets(item, shown)
         book = self._rules.book()
         effect = self._effect(item, shown, names, book)
         if effect is None:
             return {"empty": self._missing(item, shown), "languages": languages, "rows": [], "quality": quality}
+        key = subtitle_key(made[0].video, made[1]) if made is not None else ""
+        held = self._workspace.batches.edits.of(key).declines if made is not None else frozenset()
         return {
+            "path": str(item.file.path),
+            "can_decline": made is not None and bool(names),
             "empty": "",
             "file": shown.name,
             "languages": languages,
             "index": every.index(shown),
             "sets": tr("common.list_separator").join(set_label(n) for n in names),
             "summary": self._summary(effect) if names else why,
-            "rows": [_row(result) for result in effect.results[:_SHOWN]],
+            "rows": [_row(result, held) for result in effect.results[:_SHOWN]],
             "more": max(0, len(effect.results) - _SHOWN),
             "quality": quality,
         }
@@ -285,9 +366,28 @@ class LinesPanel(QObject):
         )
 
 
-def _row(result: CueResult) -> dict[str, Any]:
+def _labels(every: Sequence[Shown]) -> list[str]:
+    """Each subtitle's pill: its language and kind, and where several share that, what sets its file's name apart
+    from theirs (`TUR · _cleaned (2)`), the plain one keeping the label alone."""
+    out = []
+    for shown in every:
+        alike = [s for s in every if s.label == shown.label and s.path is not None]
+        if shown.path is None or len(alike) < 2:
+            out.append(shown.label)
+            continue
+        stems = [parse_subtitle_name(s.path.name).base for s in alike]
+        common = os.path.commonprefix(stems)  # noqa: RUF071 (names, not paths: the characters they share)
+        rest = parse_subtitle_name(shown.path.name).base[len(common) :].strip()
+        out.append(tr("lines.file_label", label=shown.label, rest=rest) if rest else shown.label)
+    return out
+
+
+def _row(result: CueResult, declines: frozenset[Decline] = frozenset()) -> dict[str, Any]:
     state = "looped" if result.looped else "dropped" if result.dropped else "changed" if result.changed else "kept"
     return {
+        "rule_key": result.rules[0] if result.rules else "",
+        "before": result.cue.text,
+        "declined": any(Decline(rule, result.cue.text) in declines for rule in result.rules),
         "time": clock(result.cue.start),
         "text": result.cue.text.replace("\n", " ⏎ "),
         "after": (result.text or "").replace("\n", " ⏎ ") if state == "changed" else "",

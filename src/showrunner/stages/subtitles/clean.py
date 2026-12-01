@@ -8,8 +8,10 @@ from collections.abc import Callable, Sequence
 
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
+from showrunner.stages.subtitles.edits import Decline
+from showrunner.stages.subtitles.plan import declines_of
 from showrunner.stages.subtitles.work import Runner, StepWork
-from showrunner.tools.cleanit import RuleBook, clean_cues, kept_cues
+from showrunner.tools.cleanit import CueResult, RuleBook, clean_cues, kept_cues
 
 
 def clean_runner(book: Callable[[], RuleBook]) -> Runner:
@@ -21,10 +23,22 @@ def clean_runner(book: Callable[[], RuleBook]) -> Runner:
         if work.source is None:
             raise ValueError("cleaning needs the subtitle it works on")
         compiled = book().compile(work.step.sets, work.language)
-        cues = kept_cues(clean_cues(read_cues(work.source, work.language), compiled))
+        results = clean_cues(read_cues(work.source, work.language), compiled)
+        cues = kept_cues(keep_declined(results, declines_of(work.step)))
         write_cues(work.output, cues, like=work.source, language=work.language)
 
     return run
+
+
+def keep_declined(results: Sequence[CueResult], declines: frozenset[Decline]) -> list[CueResult]:
+    """The results with each declined change undone: a line a declined rule dropped or changed keeps its text. A
+    decline names its line by the text before cleanup, since the times are not yet synced."""
+    if not declines:
+        return list(results)
+    return [
+        CueResult(r.cue, r.cue.text) if any(Decline(rule, r.cue.text) in declines for rule in r.rules) else r
+        for r in results
+    ]
 
 
 def fix_ocr(cues: Sequence[Cue], language: Language | None, book: RuleBook) -> list[Cue]:

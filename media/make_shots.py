@@ -21,7 +21,7 @@ from PySide6.QtGui import QImage
 
 REPO = Path(__file__).resolve().parent.parent
 SIZE = (1280, 800)
-PLACES = ("overview", "tracks", "names", "review")
+PLACES = ("overview", "tracks", "names", "preview")
 
 # The sample library and the program statuses come from the UI tests' fixtures module; it needs no pytest run.
 _FIXTURES = REPO / "tests" / "ui" / "quick" / "conftest.py"

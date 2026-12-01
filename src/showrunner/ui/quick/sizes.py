@@ -93,6 +93,20 @@ class Sizes:
         except OSError:
             _log.exception("Could not save the column widths of the subtitle files")
 
+    def line_columns(self) -> dict[str, int]:
+        """The widths the user gave the columns of a finished subtitle's lines, by column; empty when none."""
+        return dict(load_settings().value.line_widths)
+
+    def save_line_columns(self, columns: dict[str, Any]) -> None:
+        settings = load_settings().value
+        found = {str(k): int(v) for k, v in columns.items() if isinstance(v, int | float) and v > 0}
+        if found == settings.line_widths:
+            return
+        try:
+            save_settings(replace(settings, line_widths=found))
+        except OSError:
+            _log.exception("Could not save the column widths of the lines")
+
     def matrix_files(self) -> str:
         """Which files the Tracks strip shows, as the user last chose: `all`, `differ`, or empty for none chosen."""
         return load_settings().value.matrix_files

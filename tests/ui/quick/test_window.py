@@ -86,13 +86,13 @@ def test_an_episode_opens_its_own_place(controller: WindowController, library: L
         {"key": "chapters", "count": 8},
         {"key": "attachments", "count": 2},
     ]
-    assert controller.side_tabs("review") == []
+    assert controller.side_tabs("preview") == []
     assert [tab["key"] for tab in controller.workspace_tabs][:5] == [
         "overview",
         "tracks",
         "subtitles",
         "names",
-        "review",
+        "preview",
     ]
 
 

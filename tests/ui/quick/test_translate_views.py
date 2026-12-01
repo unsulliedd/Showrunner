@@ -14,9 +14,9 @@ from showrunner.core.language import Language
 from showrunner.core.track import SubtitleProperties, Track, TrackKind
 from showrunner.stages.subtitles import FinishedSubtitle, ReferenceTrack, Source, Step, StepKind, SubtitlePlan
 from showrunner.stages.subtitles.translate import TranslateReport, write_report
-from showrunner.ui.quick import review
+from showrunner.ui.quick import preview
 from showrunner.ui.quick.jobs import reason_text, translate_text, window_text
-from showrunner.ui.quick.review import translation_found
+from showrunner.ui.quick.preview import translation_found
 
 ENGLISH = Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties())
 TURKISH = FinishedSubtitle(
@@ -27,7 +27,7 @@ PLAN = SubtitlePlan(Path("Show.mkv"), (TURKISH,), ReferenceTrack(ENGLISH))
 
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ResultStore:
-    monkeypatch.setattr(review, "results_dir", lambda: tmp_path)
+    monkeypatch.setattr(preview, "results_dir", lambda: tmp_path)
     return ResultStore(tmp_path)
 
 
@@ -73,7 +73,7 @@ class Preview:
 
 def test_review_names_the_model_and_what_the_last_run_found(store: ResultStore) -> None:
     def translation() -> str:
-        rows = review._subtitle_lines(Preview(), False)  # type: ignore[arg-type]
+        rows = preview._subtitle_lines(Preview(), False)  # type: ignore[arg-type]
         return next(str(row["text"]) for row in rows if row["label"] == "Translation")
 
     assert translation() == "Turkish is translated from the reference with sample:9b"
@@ -98,7 +98,7 @@ def test_a_translation_made_always_says_it_is_new_next_to_the_existing_subtitle(
     always = replace(TURKISH, existing=True, name="AI translation")
     beside = replace(always, target=Path("Show_ai.tr.srt"))
     plan = SubtitlePlan(Path("Show.mkv"), (always, beside), ReferenceTrack(ENGLISH))
-    texts = [row["text"] for row in review._subtitle_lines(Planned(plan), False)][:2]  # type: ignore[arg-type]
+    texts = [row["text"] for row in preview._subtitle_lines(Planned(plan), False)][:2]  # type: ignore[arg-type]
     assert texts == [
         "Turkish: goes into the new file as an extra track named AI translation, next to the subtitle already there.",
         "Turkish: written beside the video as Show_ai.tr.srt, next to the subtitle already there.",
@@ -114,5 +114,5 @@ def test_a_translation_made_always_says_it_is_new_next_to_the_existing_subtitle(
 def test_a_translation_an_earlier_run_put_into_the_video_names_its_track() -> None:
     earlier = replace(TURKISH, existing=True, name="AI translation")
     plan = SubtitlePlan(Path("Show.mkv"), written_earlier=(earlier,))
-    (row,) = review._subtitle_lines(Planned(plan), False)  # type: ignore[arg-type]
+    (row,) = preview._subtitle_lines(Planned(plan), False)  # type: ignore[arg-type]
     assert row["text"] == "Written earlier: the track AI translation"

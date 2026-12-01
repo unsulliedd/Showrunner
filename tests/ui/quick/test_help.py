@@ -125,7 +125,7 @@ def test_each_place_shows_its_tips_named_for_a_reader(
     names |= {"rulesTip": "Help: Track rules", "firstKeptTip": "Help: First kept"}
     for object_name, name in names.items():
         assert _evaluate(_visible(root, object_name), "Accessible.name") == name
-    window.setProperty("place", "review")
+    window.setProperty("place", "preview")
     assert _evaluate(_visible(root, "discardTip"), "Accessible.name") == "Help: Discard changes"
     controller.add_token()
     controller.rename_token(0, "code")

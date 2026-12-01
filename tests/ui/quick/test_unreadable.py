@@ -1,4 +1,4 @@
-"""A file whose tracks could not be read says why on Overview, in the Inspector and in Review's Needs a look; one
+"""A file whose tracks could not be read says why on Overview, in the Inspector and in Preview's Needs a look; one
 not read yet says so without a problem."""
 
 from __future__ import annotations
@@ -64,8 +64,8 @@ def test_the_inspector_gives_the_read_problem(controller: WindowController, seas
 def test_review_puts_the_file_under_needs_a_look_with_the_reason(
     controller: WindowController, season: Library, qtbot: QtBot
 ) -> None:
-    controller.show_place("review")
-    review = controller.review
+    controller.show_place("preview")
+    review = controller.preview
     (look,) = (f for f in review["filters"] if f["key"] == "look")
     assert look["count"] == 2  # and Episode Seven, whose subtitle pairing is unsure
     row = review["rows"][2]
@@ -80,10 +80,10 @@ def test_review_needs_a_look_at_the_files_the_library_counts(
     controller.model.set_library(library)
     controller.select(controller.tree.index_of(str(library.items[0].file.path)).parent())
     settle(controller, qtbot)
-    controller.show_place("review")
-    (look,) = (f for f in controller.review["filters"] if f["key"] == "look")
+    controller.show_place("preview")
+    (look,) = (f for f in controller.preview["filters"] if f["key"] == "look")
     assert look["count"] == controller.model.needs_look_count() == 1
-    row = controller.review["rows"][6]
+    row = controller.preview["rows"][6]
     assert (row["title"], row["state"]) == ("Episode Seven", "look")
     assert row["warning"] == "More than one subtitle file fits this video. Check the pairing."
 
@@ -106,8 +106,8 @@ def test_a_file_a_cancelled_read_did_not_reach_says_not_read_without_a_problem(
     ]  # Episode Seven only, as for a failed file
     controller.focus_file(str(third.file.path))
     assert controller.inspector["unread"] == "Not read"
-    controller.show_place("review")
-    row = controller.review["rows"][2]
+    controller.show_place("preview")
+    row = controller.preview["rows"][2]
     assert (row["state"], row["summary"]) == ("in", "Not read")
 
 

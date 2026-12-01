@@ -112,7 +112,7 @@ def test_a_chip_click_becomes_a_rule_and_the_plan_follows(
     assert controller.matrix["headers"][COMMENTARY]["state"] == "dropped"
     assert controller.change_text == "10 changes in 10 files"
     tabs = {tab["key"]: tab["count"] for tab in controller.workspace_tabs}
-    assert (tabs["tracks"], tabs["names"], tabs["review"]) == (10, 0, 10)
+    assert (tabs["tracks"], tabs["names"], tabs["preview"]) == (10, 0, 10)
     # The rule is an ordinary one among the season's own choices.
     assert controller.workspace.key is not None
     (rule,) = controller.batches.profile(controller.workspace.key).for_stage("tracks").rules
@@ -286,8 +286,8 @@ def test_the_implied_flags_switch_writes_into_the_working_copy(
     settle(controller, qtbot)
     tabs = {tab["key"]: tab["count"] for tab in controller.workspace_tabs}
     # Each fixture file has a track whose name implies a flag it does not have: the change shows on Tracks and in
-    # Review's flag lines, and Names, which shows no template changing, counts none.
-    assert (tabs["tracks"], tabs["names"], tabs["review"]) == (10, 0, 10)
+    # Preview's flag lines, and Names, which shows no template changing, counts none.
+    assert (tabs["tracks"], tabs["names"], tabs["preview"]) == (10, 0, 10)
     assert not controller.implied_nothing
     controller.set_write_implied_flags(False)
     assert controller.batches.own(controller.workspace.key) == {}
@@ -331,10 +331,10 @@ def test_moving_a_column_sets_the_track_order_of_the_new_files(
     settle(controller, qtbot)
     # Every episode with Turkish audio gets a new file with its own order; Episode Seven has none, so stays as it is.
     assert controller.change_text == "18 changes in 9 files"
-    tracks = controller.review["groups"][0]
+    tracks = controller.preview["groups"][0]
     assert {line["label"]: line["count"] for line in tracks["lines"]} == {"New file": 9, "Track order": 9}
     assert [t["code"] for t in controller.inspector["tracks"] if t["kind"] == "audio"] == ["TUR", "ENG", "ENG"]
-    assert "track order" in controller.review["rows"][0]["summary"]
+    assert "track order" in controller.preview["rows"][0]["summary"]
 
 
 def test_a_column_moves_only_among_its_kind_and_back_again(

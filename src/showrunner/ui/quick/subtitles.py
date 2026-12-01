@@ -58,7 +58,7 @@ from showrunner.tools.dependencies.specs import SPEC_BY_ID
 from showrunner.tools.sync import ENGINES, IN_SYNC_BELOW, UNSURE_BELOW, Setting, SettingKind
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.languages import LanguagePicker
-from showrunner.ui.quick.review import (
+from showrunner.ui.quick.preview import (
     NEEDS,
     ai_flagged,
     ai_model,

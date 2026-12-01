@@ -103,7 +103,7 @@ def test_qml_reaches_the_controller(
     assert not controller.panel_state("columns").isEmpty()
     assert load.run('columns.restoreState(app.panel_state("columns"))') is True
     # Every place, and the drawer pulled up.
-    for place in ("tracks", "names", "review", "overview"):
+    for place in ("tracks", "names", "preview", "overview"):
         load.window.setProperty("place", place)
         assert load() == [], place
     load.window.setProperty("drawerOpen", True)
@@ -710,7 +710,7 @@ def test_a_show_and_a_selection_keep_their_batch_when_a_row_is_picked(
 def test_review_apply_and_the_job_offer_draw_without_warnings(
     qapp: QApplication, qtbot: QtBot, tmp_path: Path, qt_warnings: Any
 ) -> None:
-    """Review with a kind and a file unticked by clicks, Apply from its button, the job in the drawer while
+    """Preview with a kind and a file unticked by clicks, Apply from its button, the job in the drawer while
     it holds half way, then finished, and the offer of a cancelled job in a second window."""
     from .conftest import program_statuses
     from .test_apply import COMMENTARY, StandInMux, make_setup
@@ -721,14 +721,14 @@ def test_review_apply_and_the_job_offer_draw_without_warnings(
     engine = build_engine(controller, on_warnings=lambda errors: warnings.extend(e.toString() for e in errors))
     window = engine.rootObjects()[0]
     qtbot.waitUntil(window.isExposed)
-    window.setProperty("place", "review")
+    window.setProperty("place", "preview")
     drawn(window, qtbot)
     root = window.contentItem()
     controller.start_template("title_template")
     qtbot.waitUntil(lambda: not controller.planning)
     drawn(window, qtbot)
     _click(window, _item(root, "inRun_names"))
-    qtbot.waitUntil(lambda: not controller.planning and not controller.review["groups"][1]["in_run"])
+    qtbot.waitUntil(lambda: not controller.planning and not controller.preview["groups"][1]["in_run"])
     drawn(window, qtbot)
     _click(window, _items(root, "tickFile")[1])
     assert controller.workspace.files_out() == {made.season[1]}
@@ -741,7 +741,7 @@ def test_review_apply_and_the_job_offer_draw_without_warnings(
     _click(window, _item(root, "expandAll"))
     drawn(window, qtbot)
     card = _items(root, "expand")[1].parentItem()
-    while "ReviewFile" not in card.metaObject().className():
+    while "PreviewFile" not in card.metaObject().className():
         card = card.parentItem()
     assert card.property("expanded") is True
     _click(window, _items(root, "expand")[1])
@@ -1254,7 +1254,7 @@ def test_a_narrow_compact_window_and_the_palette_by_pointer(
         assert load() == [], section
     load.run("settings.close()")
     qtbot.waitUntil(lambda: not dialog.property("visible"))
-    for place in ("overview", "tracks", "names", "review"):
+    for place in ("overview", "tracks", "names", "preview"):
         window.setProperty("place", place)
         assert load() == [], place
     # A click on a palette result runs it.
@@ -1384,7 +1384,7 @@ def test_long_names_give_way_at_1440_in_the_header_and_the_inspector(
 def test_queue_names_are_cut_in_the_middle_and_review_lines_break_at_words() -> None:
     queue = (QML_DIR / "QueuePanel.qml").read_text(encoding="utf-8")
     assert re.search(r'objectName: "queueName"[^}]*elide: Text\.ElideMiddle', queue)
-    review = (QML_DIR / "ReviewFile.qml").read_text(encoding="utf-8")
+    review = (QML_DIR / "PreviewFile.qml").read_text(encoding="utf-8")
     assert "Text.WrapAnywhere" not in review
 
 

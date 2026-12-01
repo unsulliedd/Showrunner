@@ -328,7 +328,7 @@ SIZES: dict[str, int] = {
     "quick_window_height": 900,
     "list_row": 46,  # an episode row of Overview, a file row of the track matrix
     "pill": 20,  # a track pill in an episode row, a code badge
-    "matrix_label": 150,  # the narrowest the matrix's file names get; Overview, Review and Jobs size their names by it
+    "matrix_label": 150,  # the narrowest the matrix's file names get; Overview, Preview and Jobs size their names by it
     "jobs_file": 420,  # the file name that starts each row of the Jobs drawer
     "jobs_phase": 200,  # one step of a Jobs row: its name over its progress line
     "matrix_column": 82,  # a track chip's least width in an Overview row
@@ -348,6 +348,10 @@ SIZES: dict[str, int] = {
     "rules_list_width": 300,  # its list of the rules of a set
     "rule_test_height": 220,  # its live test
     "cue_time_width": 96,  # the time of a line in the Lines panel and in the rule test
+    "line_time_width": 84,  # a line's start or end in the lines table, "1:02:03.4"
+    "line_marks_width": 150,  # a line's quality: "Too fast to read", edited, accept and decline
+    "cell_pad_x": 10,  # the room inside a cell of the lines table, left and right
+    "cell_pad_y": 6,  # and above and below
     "language_list_height": 304,  # its list of languages
     "language_side_height": 120,  # each of its short lists, regions and scripts
     "tracks_min_height": 160,  # the least a box above a separator keeps: Overview's tracks, Subtitles' settings

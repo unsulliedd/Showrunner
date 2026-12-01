@@ -93,7 +93,7 @@ def test_a_new_rule_is_written_to_the_working_copy_and_the_plan_follows(
     assert (rule.from_choice, rule.enabled) == (False, True)
     assert controller.batches.own(controller.workspace.key)  # type: ignore[arg-type]
     settle(controller, qtbot)
-    # The live plan, Overview's chips and Review follow like for any choice.
+    # The live plan, Overview's chips and Preview follow like for any choice.
     assert controller.matrix["headers"][FORCED]["state"] == "dropped"
     assert controller.change_text == "18 changes in 9 files"
 

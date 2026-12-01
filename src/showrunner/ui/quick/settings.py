@@ -24,8 +24,8 @@ from showrunner.stages.mux.options import MuxOptions, Original, check_names
 from showrunner.stages.subtitles.options import SubtitlesOptions, bad_new_file_text
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.look import Look
+from showrunner.ui.quick.preview import backend_name
 from showrunner.ui.quick.programs import Programs
-from showrunner.ui.quick.review import backend_name
 
 if TYPE_CHECKING:
     from showrunner.ui.quick.window import WindowController
@@ -78,7 +78,9 @@ LINKS: dict[str, str] = {
 
 def mux_problems(options: MuxOptions) -> dict[str, str]:
     """The keep folder or suffix that cannot be part of a file name, worded, by field."""
-    return {name.value: tr(f"review.blocked.{name.value}", folder=options.keep_folder) for name in check_names(options)}
+    return {
+        name.value: tr(f"preview.blocked.{name.value}", folder=options.keep_folder) for name in check_names(options)
+    }
 
 
 # The kinds of quality findings a Settings switch counts as needing a look, as `AppSettings` names them.
@@ -287,11 +289,11 @@ class Settings(QObject):
         subtitles: SubtitlesOptions = saved.for_stage("subtitles")
         problems = mux_problems(mux)
         if bad_new_file_text(subtitles.new_file_text):
-            problems["new_file_text"] = tr("review.blocked.new_file_text")
+            problems["new_file_text"] = tr("preview.blocked.new_file_text")
         if bad_new_file_text(subtitles.ai_file_text):
-            problems["ai_file_text"] = tr("review.blocked.ai_file_text")
+            problems["ai_file_text"] = tr("preview.blocked.ai_file_text")
         if not subtitles.ai_track_name.strip():
-            problems["ai_track_name"] = tr("review.blocked.ai_track_name")
+            problems["ai_track_name"] = tr("preview.blocked.ai_track_name")
         return {
             "name": name,
             "readable": True,

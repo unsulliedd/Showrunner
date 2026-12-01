@@ -11,7 +11,7 @@ from showrunner.core.media import MediaFile, MediaItem, SubtitleFile
 from showrunner.core.track import Track, TrackKind, VideoProperties
 from showrunner.stages.subtitles import Output, SubtitlesOptions, SyncEngine, plan_subtitles
 from showrunner.stages.tracks import TracksOptions
-from showrunner.ui.quick import jobs, review
+from showrunner.ui.quick import jobs, preview
 
 from .test_sync_text import _Preview
 
@@ -31,8 +31,8 @@ def numbered_plan():
 def test_the_file_list_and_review_say_the_name_is_taken_and_which_number_is_written() -> None:
     plan = numbered_plan()
     (finished,) = plan.finished
-    assert review.taken_note(plan, finished) == "a_cleaned.tr.srt exists: written as a_cleaned (2).tr.srt"
-    sentences = [r["text"] for r in review._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
+    assert preview.taken_note(plan, finished) == "a_cleaned.tr.srt exists: written as a_cleaned (2).tr.srt"
+    sentences = [r["text"] for r in preview._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
     assert sentences == ["Turkish: a_cleaned.tr.srt exists: written as a_cleaned (2).tr.srt."]
 
 
@@ -44,6 +44,6 @@ def test_jobs_and_review_say_nothing_was_written_where_an_earlier_file_holds_the
     assert jobs.beside_text(plan) == [
         "a_cleaned (2).tr.srt not written: a_cleaned.tr.srt already holds the same subtitle."
     ]
-    monkeypatch.setattr(review, "held_before", lambda work, finished: Path("a_cleaned.tr.srt"))
-    sentences = [r["text"] for r in review._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
+    monkeypatch.setattr(preview, "held_before", lambda work, finished: Path("a_cleaned.tr.srt"))
+    sentences = [r["text"] for r in preview._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
     assert sentences == ["Turkish: a_cleaned.tr.srt already holds this result, so no file is written beside the video."]

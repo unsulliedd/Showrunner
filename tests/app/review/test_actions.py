@@ -1,0 +1,94 @@
+"""The line actions every view shares: they write the edit layer, undo across views, edits that no longer fit."""
+
+from __future__ import annotations
+
+from showrunner.app.batches.edits import EditLayer
+from showrunner.app.jobs.results import ResultStore
+from showrunner.app.review.actions import LineActions, needing_look, next_needing_look, save_new_file
+from showrunner.core.cue import Cue, read_cues, write_cues
+from showrunner.core.language import Language
+from showrunner.stages.subtitles import FinishedSubtitle, Source, Step, StepKind, SubtitlePlan
+
+BASE = [Cue(1.0, 2.0, "One."), Cue(2.1, 4.0, "Two words"), Cue(4.3, 6.0, "Three.")]
+
+
+def texts(actions: LineActions) -> list[str]:
+    return [c.text for c in actions.laid("a", BASE).cues]
+
+
+def test_an_action_writes_the_layer_and_undo_and_redo_step_through_it() -> None:
+    actions = LineActions(EditLayer())
+    assert actions.edit("a", BASE, 0, "Uno.")
+    assert actions.merge("a", BASE, 1)
+    assert texts(actions) == ["Uno.", "Two words\nThree."]
+    assert actions.undo("a")
+    assert texts(actions) == ["Uno.", "Two words", "Three."]
+    assert actions.undo("a")
+    assert not actions.undo("a")
+    assert actions.redo("a")
+    assert texts(actions)[0] == "Uno."
+
+
+def test_the_end_moves_against_the_laid_neighbour_and_the_first_line_has_none_before_it() -> None:
+    actions = LineActions(EditLayer())
+    assert actions.end("a", BASE, 1, later=True)
+    assert actions.laid("a", BASE).cues[1].end == 4.1
+    assert actions.end("a", BASE, 1, later=True)
+    assert actions.laid("a", BASE).cues[1].end == 4.2
+    assert actions.end("a", BASE, 1, later=True)
+    assert actions.laid("a", BASE).cues[1].end == 4.22  # 4.3 less the gap
+    assert not actions.end("a", BASE, 1, later=True)
+    assert not actions.words_to_previous("a", BASE, 0, 2)
+    assert actions.start("a", BASE, 0, later=False)
+    assert actions.laid("a", BASE).cues[0].start == 0.9
+
+
+def test_revert_takes_a_line_or_the_whole_file_back_to_the_steps() -> None:
+    actions = LineActions(EditLayer())
+    actions.edit("a", BASE, 0, "Uno.")
+    actions.delete("a", BASE, 2)
+    assert actions.revert_line("a", BASE, 0)
+    assert not actions.revert_line("a", BASE, 0)
+    assert texts(actions) == ["One.", "Two words"]
+    assert actions.revert_file("a")
+    assert texts(actions) == [c.text for c in BASE]
+
+
+def test_an_edit_that_no_longer_fits_is_listed_then_placed_or_dropped() -> None:
+    actions = LineActions(EditLayer())
+    actions.edit("a", BASE, 1, "Two changed")
+    rerun = [BASE[0], Cue(2.1, 4.0, "Two other words"), BASE[2]]
+    (unfit,) = actions.unfit("a", rerun)
+    assert (unfit.before, unfit.after) == ("Two words", "Two changed")
+    assert actions.place_unfit("a", rerun, unfit.number, 1)
+    assert [c.text for c in actions.laid("a", rerun).cues] == ["One.", "Two changed", "Three."]
+    assert actions.unfit("a", rerun) == []
+    actions.undo("a")
+    assert actions.drop_unfit("a", 0)
+    assert [c.text for c in actions.laid("a", rerun).cues] == [c.text for c in rerun]
+
+
+def test_f8_finds_the_next_line_that_needs_a_look_and_wraps_round() -> None:
+    cues = [Cue(0, 3, "ok"), Cue(3.1, 3.5, "short"), Cue(4, 8, "fine"), Cue(9, 9.2, "a")]
+    assert needing_look(cues) == [1, 3]
+    assert next_needing_look(cues, 1) == 3
+    assert next_needing_look(cues, 3) == 1
+    assert next_needing_look(cues, 2, forward=False) == 1
+    assert next_needing_look(cues[:1], 0) is None
+
+
+def test_save_as_new_file_writes_the_laid_subtitle_as_the_next_free_number(tmp_path) -> None:
+    video = tmp_path / "Show - S01E01.mkv"
+    video.write_bytes(b"")
+    finished = FinishedSubtitle(Source.EMBEDDED, Language("tur"), (Step(StepKind.READ),), "srt")
+    plan = SubtitlePlan(video, (finished,))
+    results = ResultStore(tmp_path / "results")
+    results.final(plan, finished).parent.mkdir(parents=True)
+    write_cues(results.final(plan, finished), BASE)
+    (tmp_path / "Show - S01E01 (2).tr.srt").write_text("taken", encoding="utf-8")
+    actions = LineActions(EditLayer())
+    actions.edit("a", BASE, 0, "Uno.")
+    written = save_new_file(results, plan, finished, actions.layer.of("a").edits)
+    assert written.name == "Show - S01E01 (3).tr.srt"
+    assert [c.text for c in read_cues(written)] == ["Uno.", "Two words", "Three."]
+    assert read_cues(results.final(plan, finished))[0].text == "One."

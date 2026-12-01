@@ -23,7 +23,7 @@ from showrunner.stages.subtitles.sync import sync_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.stages.tracks import PairedFile, TracksOptions
 from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, Setting, SyncOutcome, SyncRequest
-from showrunner.ui.quick.review import left_as_it_was
+from showrunner.ui.quick.preview import left_as_it_was
 
 TRACKS = (
     Track(0, TrackKind.VIDEO, "V_MPEGH/ISO/HEVC", video=VideoProperties(1920, 1080)),

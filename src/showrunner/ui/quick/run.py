@@ -1,4 +1,4 @@
-"""Review's run and Apply: what goes into the run, starting it, the queue hand-off, and reading written files again.
+"""Preview's run and Apply: what goes into the run, starting it, the queue hand-off, and reading written files again.
 
 Apply never runs from a live plan: it plans the batch again with stamps on a pool thread, refuses to start when a
 file changed since it was read, stores the job and hands it to `Jobs`, which runs it on a pool thread too. The batch is
@@ -34,8 +34,8 @@ from showrunner.tools.probe import probe
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.facts import heading
 from showrunner.ui.quick.jobs import Jobs
+from showrunner.ui.quick.preview import FILTERS, preview_page
 from showrunner.ui.quick.queue import Queue
-from showrunner.ui.quick.review import FILTERS, review
 from showrunner.ui.quick.tracks import item_number, item_title
 from showrunner.ui.quick.workspace import Workspace
 
@@ -58,7 +58,7 @@ class _Applying:
 
 
 class Run(QObject):
-    """Review's choices for this run, Apply and Add to queue, the job and the queue, and the lock they hold."""
+    """Preview's choices for this run, Apply and Add to queue, the job and the queue, and the lock they hold."""
 
     def __init__(
         self, workspace: Workspace, store: JobStore, read: Read | None = None, parent: QObject | None = None
@@ -75,21 +75,21 @@ class Run(QObject):
         self.jobs.looks_changed.connect(self._on_looks)
         self.queue = Queue(self.jobs, parent=self)
 
-    # Review: what goes into the run
+    # Preview: what goes into the run
 
     @property
-    def review(self) -> dict[str, Any]:
-        given = self._workspace.shown.get("review_input")
-        return self._workspace.part("review", lambda: review(given)) if given is not None else {}
+    def preview(self) -> dict[str, Any]:
+        given = self._workspace.shown.get("preview_input")
+        return self._workspace.part("preview", lambda: preview_page(given)) if given is not None else {}
 
     @property
-    def review_filter(self) -> str:
-        return self._workspace.review_filter
+    def preview_filter(self) -> str:
+        return self._workspace.preview_filter
 
-    @review_filter.setter
-    def review_filter(self, key: str) -> None:
-        if key in FILTERS and key != self._workspace.review_filter:
-            self._workspace.review_filter = key
+    @preview_filter.setter
+    def preview_filter(self, key: str) -> None:
+        if key in FILTERS and key != self._workspace.preview_filter:
+            self._workspace.preview_filter = key
             self._workspace.refresh()
 
     def set_in_run(self, group: str, on: bool) -> None:
@@ -102,7 +102,7 @@ class Run(QObject):
         workspace.replan()
 
     def set_file_in_run(self, path: str, on: bool) -> None:
-        """A file's tick box in Review, a value of its own place: left out of this run only, nothing saved; its choices
+        """A file's tick box in Preview, a value of its own place: left out of this run only, nothing saved; its choices
         and exclusion stay."""
         workspace = self._workspace
         item = workspace.file_item(path)
@@ -183,7 +183,7 @@ class Run(QObject):
         workspace = self._workspace
         key = workspace.key
         assert key is not None
-        stages = tuple(workspace.make_pipeline(workspace.statuses or {}))
+        stages = workspace.stages(workspace.statuses or {})
         items = tuple(workspace.items)
         # The groups this run leaves out of a file are emptied in its own options, which the job stores.
         profiles = workspace.run_profiles(items, workspace.batches.file_profiles(items, key))
@@ -225,12 +225,12 @@ class Run(QObject):
             or f.item.file.modified_ns not in (0, f.stamp.mtime_ns)
         ]
         message = ""
-        refused = "queue.refused" if given.live is None else "review.refused"
+        refused = "queue.refused" if given.live is None else "preview.refused"
         if changed:
             message = tr_plural(f"{refused}.changed", len(changed))
             self._read_again({path: path for path in changed})
         elif given.live is not None and any(f.plans != given.live.get(f.item.file.path) for f in in_run):
-            message = tr("review.refused.plans")
+            message = tr("preview.refused.plans")
         elif not any(f.writes for f in in_run):
             message = tr(f"{refused}.nothing")
         elif given.live is None:
@@ -259,10 +259,10 @@ class Run(QObject):
                     left_out_files=given.out,
                 )
             except StalePreviewError:
-                message = tr("review.refused.plans")
+                message = tr("preview.refused.plans")
             except (OSError, sqlite3.Error) as error:
                 _log.exception("Could not store the job")
-                message = tr("review.refused.error", error=error)
+                message = tr("preview.refused.error", error=error)
             else:
                 self.jobs.start(job_id, given.name)
                 # The run took what was unticked; the next one starts with every box ticked.
@@ -279,7 +279,7 @@ class Run(QObject):
         _log.error("The preview for Apply failed: %s", error)
         given, self._applying = self._applying, None
         message = tr(
-            "queue.refused.error" if given is not None and given.live is None else "review.refused.error",
+            "queue.refused.error" if given is not None and given.live is None else "preview.refused.error",
             error=str(error) or type(error).__name__,
         )
         if given is not None and given.live is None:
@@ -297,7 +297,7 @@ class Run(QObject):
 
     def _job_pipeline(self) -> tuple[Sequence[Stage], Read]:
         """The stages and the reader a job runs with: those of the programs found now."""
-        return tuple(self._workspace.make_pipeline(self._workspace.statuses or {})), self._reader()
+        return self._workspace.stages(self._workspace.statuses or {}), self._reader()
 
     def _reader(self) -> Read:
         """A reader that holds what it needs: it runs on a pool thread, which must never reach this object."""
@@ -311,7 +311,7 @@ class Run(QObject):
         return (item_number(item), item_title(item)) if item is not None else ("", path.name)
 
     def sync_accepted(self) -> None:
-        """A sync was accepted in Review: the job that made it, if the drawer shows it, says so too."""
+        """A sync was accepted in Preview: the job that made it, if the drawer shows it, says so too."""
         self.jobs.sync_accepted()
 
     def _on_looks(self) -> None:

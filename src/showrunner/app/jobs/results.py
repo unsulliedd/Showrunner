@@ -20,10 +20,12 @@ from pathlib import Path
 
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
+from showrunner.core.cue import read_cues, write_cues
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
-from showrunner.stages.subtitles.beside import reads_as_original
+from showrunner.stages.subtitles.beside import reads_as_cues, reads_as_original
+from showrunner.stages.subtitles.edits import Edit, Layered, lay
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
-from showrunner.stages.subtitles.quality import QualityReport
+from showrunner.stages.subtitles.quality import QualityReport, check
 from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.resplit import REVISION as RESPLIT_REVISION
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
@@ -46,13 +48,7 @@ class ResultStore:
 
     def output(self, plan: SubtitlePlan, finished: FinishedSubtitle, index: int) -> Path:
         """Where step `index` of the finished subtitle keeps its result."""
-        made_of = (
-            str(plan.video),
-            finished.source.value,
-            finished.language.ietf if finished.language else "",
-            str(finished.paired.path) if finished.paired else "",
-            finished.track.id if finished.track else None,
-        )
+        made_of = _made_of(plan.video, finished)
         # A sync's thresholds only judge its result, so they are left out: a changed one judges the kept result again.
         steps = tuple(engine_step(step) for step in finished.steps[: index + 1])
         # The reference matters to the steps that work against it, so another reference, or one cleaned with other
@@ -69,14 +65,49 @@ class ResultStore:
         return self.root / _digest(made_of) / f"{_digest(key)}.{finished.format}"
 
     def final(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path:
-        """The result that goes into the new file: the last step's."""
+        """The steps' last result, before the user's edits are laid over it."""
         return self.output(plan, finished, len(finished.steps) - 1)
 
+    def laid(self, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> Layered | None:
+        """The steps' last result with the edits laid over it; None before it is made."""
+        result = self.final(plan, finished)
+        try:
+            return lay(read_cues(result, finished.language), edits) if result.is_file() else None
+        except (OSError, ValueError):
+            return None
+
+    def edited(self, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> Path:
+        """Where the subtitle as it goes out is written: the steps' last result itself without edits, else a file of
+        its own beside it, named by the edits, so the kept result is never rewritten."""
+        final = self.final(plan, finished)
+        return final.with_name(f"{final.stem}.{_digest(tuple(edits))}{final.suffix}") if edits else final
+
+    def write_edited(self, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> Path | None:
+        """Write the subtitle as laid where `edited` names it; None while the steps' result is missing."""
+        target = self.edited(plan, finished, edits)
+        if not edits:
+            return target if target.is_file() else None
+        layered = self.laid(plan, finished, edits)
+        if layered is None:
+            return None
+        write_cues(target, layered.cues, like=self.final(plan, finished), language=finished.language)
+        return target
+
     def reads_as(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
-        """Whether the finished subtitle's kept result reads as the file at `path`; False before it ran or after it
-        was pruned."""
+        """Whether the finished subtitle's kept result, with its edits laid over it, reads as the file at `path`;
+        False before it ran or after it was pruned."""
+        if finished.edits:
+            layered = self.laid(plan, finished, finished.edits)
+            return layered is not None and reads_as_cues(path, layered.cues, finished.language)
         result = self.final(plan, finished)
         return result.is_file() and reads_as_original(result, path, finished.language)
+
+    def own_earlier(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
+        """Whether the file at `path` still reads as one of the app's own results of these steps: the kept result,
+        or the subtitle as laid with earlier edits, so the subtitle as now laid may take its place."""
+        final = self.final(plan, finished)
+        earlier = [final, *final.parent.glob(f"{final.stem}.*{final.suffix}")] if final.parent.is_dir() else []
+        return any(p.is_file() and reads_as_original(p, path, finished.language) for p in earlier)
 
     def sync_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> SyncReport | None:
         """What the finished subtitle's sync step found, once it has run; None before, or for one with no sync."""
@@ -115,7 +146,14 @@ class ResultStore:
 
     def quality_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> QualityReport | None:
         """The checks of the finished subtitle's result, once it is finished; None before, or for one with no steps."""
-        return read_quality(self.final(plan, finished)) if finished.steps else None
+        if not finished.steps:
+            return None
+        found = read_quality(self.edited(plan, finished, finished.edits))
+        if found is None and finished.edits:
+            # Edited since the last Apply: counted on the subtitle as it will be written.
+            layered = self.laid(plan, finished, finished.edits)
+            return check(layered.cues) if layered is not None else None
+        return found
 
     def reference(self, plan: SubtitlePlan, rules: str = "") -> Path:
         """Where the file's reference is kept once read, as text. `rules` is the fingerprint of the rules the reading
@@ -187,6 +225,22 @@ class ResultStore:
                     shutil.rmtree(folder)
             except OSError:
                 continue  # in use or gone; tried again next time
+
+
+def subtitle_key(video: Path, finished: FinishedSubtitle) -> str:
+    """The name of a finished subtitle that holds through every rerun: what it is made of, not how. The edit layer
+    keeps the user's work under it."""
+    return json.dumps(_made_of(video, finished), ensure_ascii=False)
+
+
+def _made_of(video: Path, finished: FinishedSubtitle) -> tuple[object, ...]:
+    return (
+        str(video),
+        finished.source.value,
+        finished.language.ietf if finished.language else "",
+        str(finished.paired.path) if finished.paired else "",
+        finished.track.id if finished.track else None,
+    )
 
 
 def _reference_key(plan: SubtitlePlan) -> object:

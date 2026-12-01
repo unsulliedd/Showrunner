@@ -34,7 +34,7 @@ def open_show(controller: WindowController, qtbot: QtBot) -> None:
 
 @pytest.fixture
 def built(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
-    """How often the Names place, Review and the batch's rows were built."""
+    """How often the Names place, Preview and the batch's rows were built."""
     calls: Counter[str] = Counter()
 
     def counted(name: str, build: Callable[..., Any]) -> Callable[..., Any]:
@@ -45,7 +45,7 @@ def built(monkeypatch: pytest.MonkeyPatch) -> Counter[str]:
         return wrapper
 
     monkeypatch.setattr(names, "place", counted("names", names.place))
-    monkeypatch.setattr(run, "review", counted("review", run.review))
+    monkeypatch.setattr(run, "preview_page", counted("preview", run.preview_page))
     monkeypatch.setattr(BatchView, "rows", counted("rows", BatchView.rows))
     return calls
 
@@ -56,16 +56,16 @@ def test_names_and_review_are_built_only_while_they_show(
     open_show(controller, qtbot)
     controller.toggle_keep(COMMENTARY)
     settle(controller, qtbot)
-    assert (built["names"], built["review"]) == (0, 0)
-    assert controller.change_count == 300  # the top bar's count needs no Review cards
+    assert (built["names"], built["preview"]) == (0, 0)
+    assert controller.change_count == 300  # the top bar's count needs no Preview cards
     with qtbot.waitSignal(controller.names_changed):
         controller.show_place("names")
     assert built["names"] == 1
-    with qtbot.waitSignal(controller.review_changed):
-        controller.show_place("review")
-    assert controller.review["count"] == controller.change_count
-    controller.review  # noqa: B018  # a second read is the built one
-    assert built["review"] == 1
+    with qtbot.waitSignal(controller.preview_changed):
+        controller.show_place("preview")
+    assert controller.preview["count"] == controller.change_count
+    controller.preview  # noqa: B018  # a second read is the built one
+    assert built["preview"] == 1
 
 
 def test_a_hidden_place_still_reads_as_it_is(controller: WindowController, qtbot: QtBot) -> None:
@@ -75,7 +75,7 @@ def test_a_hidden_place_still_reads_as_it_is(controller: WindowController, qtbot
     settle(controller, qtbot)
     assert controller.matrix["headers"][COMMENTARY]["state"] == "dropped"
     assert len(controller.names["rows"]) == 300
-    assert controller.review["count"] == controller.change_count > 300
+    assert controller.preview["count"] == controller.change_count > 300
 
 
 def test_a_focus_click_rebuilds_no_rows(controller: WindowController, qtbot: QtBot, built: Counter[str]) -> None:
@@ -98,7 +98,7 @@ def test_the_window_builds_only_the_place_it_shows(
     open_show(controller, qtbot)
     controller.toggle_keep(COMMENTARY)
     settle(controller, qtbot)
-    assert (built["names"], built["review"]) == (0, 0)  # Overview shows: no hidden place reads its data
+    assert (built["names"], built["preview"]) == (0, 0)  # Overview shows: no hidden place reads its data
     root.setProperty("place", "tracks")
     root.findChild(QQuickItem, "matrix").setProperty("chosen", "all")
     drawn(root, qtbot)
@@ -112,7 +112,7 @@ def test_the_window_builds_only_the_place_it_shows(
     drawn(root, qtbot)
     assert rows.property("contentX") == 3000.0
     assert 0 < len(_named(rows, "stripNumber")) < 100
-    assert (built["names"], built["review"]) == (0, 0)
+    assert (built["names"], built["preview"]) == (0, 0)
     close_engine(engine, qtbot)
 
 
@@ -144,9 +144,9 @@ def test_long_lists_show_a_scrollbar_and_keep_their_place(controller: WindowCont
     settle(controller, qtbot)
     drawn(root, qtbot)
     assert rows.property("contentY") == 3000.0
-    root.setProperty("place", "review")
+    root.setProperty("place", "preview")
     drawn(root, qtbot)
-    files = root.findChild(QQuickItem, "reviewFiles")
+    files = root.findChild(QQuickItem, "previewFiles")
     files.setProperty("contentY", 3000.0)
     controller.set_file_in_run(str(controller.workspace.items[100].file.path), False)
     settle(controller, qtbot)
@@ -181,7 +181,7 @@ def test_another_batch_with_as_many_rows_starts_at_the_top(controller: WindowCon
     root.findChild(QQuickItem, "matrix").setProperty("chosen", "all")
     # The Tracks strip runs sideways: another batch starts at its first file.
     for place, name, axis in (("overview", "overviewRows", "contentY"), ("tracks", "trackRows", "contentX"),
-                              ("review", "reviewFiles", "contentY"), ("names", "nameRows", "contentY")):  # fmt: skip
+                              ("preview", "previewFiles", "contentY"), ("names", "nameRows", "contentY")):  # fmt: skip
         root.setProperty("place", place)
         controller.select(seasons[0])
         settle(controller, qtbot)
@@ -203,12 +203,12 @@ def test_lists_that_shrink_while_they_show_read_no_missing_row(controller: Windo
     root = engine.rootObjects()[0]
     qtbot.waitUntil(root.isExposed)
     open_show(controller, qtbot)
-    root.setProperty("place", "review")
+    root.setProperty("place", "preview")
     controller.set_file_in_run(str(controller.workspace.items[3].file.path), False)
     settle(controller, qtbot)
-    controller.review_filter = "out"  # 300 cards become 1
+    controller.preview_filter = "out"  # 300 cards become 1
     drawn(root, qtbot)
-    controller.review_filter = "all"
+    controller.preview_filter = "all"
     drawn(root, qtbot)
     root.setProperty("place", "names")
     controller.start_template("title_template")

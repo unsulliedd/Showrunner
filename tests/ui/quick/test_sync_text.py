@@ -20,8 +20,8 @@ from showrunner.core.track import AudioProperties, SubtitleProperties, Track, Tr
 from showrunner.stages.subtitles import Output, StepKind, SubtitlePlan, SubtitlesOptions, SyncEngine, plan_subtitles
 from showrunner.stages.subtitles.sync import SyncReport
 from showrunner.stages.tracks import PairedFile, TracksOptions
-from showrunner.ui.quick import jobs, review, subtitles
-from showrunner.ui.quick.review import missing_phases, sync_found
+from showrunner.ui.quick import jobs, preview, subtitles
+from showrunner.ui.quick.preview import missing_phases, sync_found
 from showrunner.ui.quick.window import WindowController
 from showrunner.ui.quick.workspace import Statuses
 
@@ -97,8 +97,8 @@ def test_jobs_and_review_say_no_file_was_written_for_a_subtitle_that_came_out_as
     assert [line.endswith("a_cleaned.tr.srt.") for line in jobs.beside_text(plan)] == [True]
     monkeypatch.setattr(jobs, "left_as_it_was", lambda work, finished: True)
     assert jobs.beside_text(plan) == ["a_cleaned.tr.srt not written: the subtitle came out as it went in."]
-    monkeypatch.setattr(review, "left_as_it_was", lambda work, finished: True)
-    sentences = [r["text"] for r in review._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
+    monkeypatch.setattr(preview, "left_as_it_was", lambda work, finished: True)
+    sentences = [r["text"] for r in preview._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
     assert sentences == ["Turkish: came out as it went in, so no file is written beside the video."]
 
 
@@ -150,5 +150,5 @@ def test_a_sync_whose_speech_has_no_centre_channel_says_it_is_not_checked() -> N
         file = MediaFile(Path("a.mkv"), "matroska", tracks=(video, audio, english))
         return plan_subtitles(MediaItem(None, file, (paired,)), SubtitlesOptions(sync=SyncEngine.ALASS), tracks)  # type: ignore[arg-type]
 
-    assert review.speech_unchecked(plan(2)) == "not checked against the speech: its audio has no centre channel"
-    assert review.speech_unchecked(plan(6)) == ""
+    assert preview.speech_unchecked(plan(2)) == "not checked against the speech: its audio has no centre channel"
+    assert preview.speech_unchecked(plan(6)) == ""

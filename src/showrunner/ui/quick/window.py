@@ -4,7 +4,7 @@ It holds no logic of its own. It builds the parts of the window, each a concern 
 forwards every property and slot QML uses to the part that owns it. The parts:
 
 - `Workspace`: the open place, its live plan and what the workspace views show of it; every other part reads it.
-- `Run`: Review's run, Apply, the queue hand-off and reading written files again.
+- `Run`: Preview's run, Apply, the queue hand-off and reading written files again.
 - `Folders`: reading folders, the filter, Home, Recent, Close folder and Remove from list.
 - `Places`: the profile pill, the library row's menu, keep, exclude and Discard changes.
 - `Choices`: track choices and rules; `Templates`: the Names place and Tokens panel.
@@ -43,6 +43,7 @@ from showrunner.ui.quick.library import LibraryTree
 from showrunner.ui.quick.lines import LinesPanel
 from showrunner.ui.quick.places import Places
 from showrunner.ui.quick.queue import Queue
+from showrunner.ui.quick.review import FinishedLines, ReviewScreen
 from showrunner.ui.quick.rule_editor import RuleEditor
 from showrunner.ui.quick.run import Run
 from showrunner.ui.quick.settings import Settings
@@ -96,7 +97,7 @@ class WindowController(QObject):
     # What one place shows changed; each is emitted only while its place shows, and on switching to it.
     overview_changed = Signal()
     matrix_changed = Signal()
-    review_changed = Signal()
+    preview_changed = Signal()
     apply_changed = Signal()  # whether Apply can start, or why it did not
     palette_changed = Signal()
     palette_asked = Signal(str, str)  # the palette asks the window for a place ("place", key) or the drawer
@@ -133,7 +134,9 @@ class WindowController(QObject):
         self.choices = Choices(workspace, self._language_picker, parent=self)
         self.templates = Templates(workspace, parent=self)
         self.subtitle_settings = SubtitleSettings(workspace, self._language_picker, parent=self)
-        self.lines_panel = LinesPanel(workspace, parent=self)
+        self.review_screen = ReviewScreen(workspace, parent=self)
+        self._finished_lines = FinishedLines(workspace, lambda: self.review_screen.store(), parent=self)
+        self.lines_panel = LinesPanel(workspace, parent=self, finished=self._finished_lines)
         self._cleanup_editor = CleanupEditor(
             self.lines_panel.loaded,
             lambda: workspace.locked,
@@ -155,9 +158,10 @@ class WindowController(QObject):
         workspace.place_left.connect(self._rule_editor.close)  # as does the rule being written
         self.folders = Folders(workspace, self.run, loader=loader, clock=clock, parent=self)
         self.places = Places(workspace, self.run, self.folders, parent=self)
+        self.places.review_asked.connect(lambda path: self.review_screen.open(path, -1))
         for source, names in (
             (workspace, ("batch_changed", "plans_changed", "planning_changed", "apply_changed", "loading_changed")),
-            (workspace, ("overview_changed", "matrix_changed", "review_changed")),
+            (workspace, ("overview_changed", "matrix_changed", "preview_changed")),
             (self.folders, ("filter_changed", "recent_changed", "home_changed")),
             (self.places, ("discard_asked", "revert_asked")),
             (self.templates, ("names_changed",)),
@@ -244,6 +248,16 @@ class WindowController(QObject):
     def settings(self) -> Settings:
         """The Settings dialog's side: General, Profiles, Programs, Appearance, Shortcuts and About."""
         return self._settings
+
+    @Property(QObject, constant=True)
+    def review(self) -> ReviewScreen:
+        """The Review screen: the finished subtitles' lines, their edits and the line actions."""
+        return self.review_screen
+
+    @Property(QObject, constant=True)
+    def lines_actions(self) -> FinishedLines:
+        """The line actions of the Lines panel, on the finished subtitle it shows."""
+        return self._finished_lines
 
     @Property(QObject, constant=True)
     def jobs(self) -> Jobs:
@@ -405,6 +419,7 @@ class WindowController(QObject):
     edit_rule_sets = _slot("subtitle_settings", "edit_rule_sets", str, qt_name="edit_rule_sets")
     lines = _property("QVariantMap", "lines_panel", "view", lines_changed)
     pick_lines_file = _slot("lines_panel", "pick", int, qt_name="pick_lines_file")
+    decline_line = _slot("lines_panel", "decline", str, str, bool, qt_name="decline_line")
 
     # Names
 
@@ -435,10 +450,10 @@ class WindowController(QObject):
     set_token_source = _slot("templates", "set_token_source", int, str)
     remove_token = _slot("templates", "remove_token", int)
 
-    # Review and Apply
+    # Preview and Apply
 
-    review = _property("QVariantMap", "run", "review", review_changed)
-    review_filter = _property(str, "run", "review_filter", plans_changed, writable=True)
+    preview = _property("QVariantMap", "run", "preview", preview_changed)
+    preview_filter = _property(str, "run", "preview_filter", plans_changed, writable=True)
     applying = _property(bool, "run", "applying", apply_changed)
     can_apply = _property(bool, "run", "can_apply", apply_changed)
     apply_message = _property(str, "run", "apply_message", apply_changed)
@@ -477,6 +492,8 @@ class WindowController(QObject):
     subtitles_file_width = _slot("sizes", "subtitles_file_width", result=int)
     subtitles_now_width = _slot("sizes", "subtitles_now_width", result=int)
     save_subtitles_columns = _slot("sizes", "save_subtitles_columns", int, int)
+    line_columns = _slot("sizes", "line_columns", result="QVariantMap")
+    save_line_columns = _slot("sizes", "save_line_columns", "QVariantMap")
     matrix_files = _slot("sizes", "matrix_files", result=str)
     save_matrix_files = _slot("sizes", "save_matrix_files", str)
     panel_state = _slot("sizes", "panel_state", str, result=QByteArray)

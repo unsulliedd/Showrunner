@@ -2,16 +2,19 @@ import QtQuick
 import QtQuick.Layouts
 import Showrunner
 
-// The app name, the profile pill and the Home button, the search field in the middle, the drawer and settings buttons, the change
-// count and the way to Review.
+// The app name, the profile pill, the Home button and the Review tab, the search field in the middle, the drawer and
+// settings buttons, the change count and the way to Preview.
 Item {
     id: bar
 
     property bool drawerOpen: false
+    property bool reviewShown: false
     property alias search: search
 
     signal drawerToggled()
-    signal reviewAsked()
+    signal previewAsked()
+    signal reviewToggled()
+    signal homeAsked()
     signal settingsAsked()
 
     implicitHeight: Theme.top_bar
@@ -51,11 +54,25 @@ Item {
         IconButton {
             objectName: "homeButton"
             visible: app.loaded
-            enabled: !app.home_shown
+            enabled: !app.home_shown || bar.reviewShown
             iconName: "home"
             label: Strings.t("workspace.home")
             tip: Strings.t("workspace.home_tip")
-            onClicked: app.go_home()
+            onClicked: {
+                bar.homeAsked()
+                app.go_home()
+            }
+        }
+
+        // The Review screen's tab: the finished subtitles' lines, their fixes and approval.
+        ActionButton {
+            objectName: "reviewTab"
+            visible: app.loaded
+            enabled: app.has_batch
+            kind: bar.reviewShown ? "outline" : "ghost"
+            iconName: "eye"
+            text: Strings.t("review.tab")
+            onClicked: bar.reviewToggled()
         }
 
         Item {
@@ -100,11 +117,11 @@ Item {
 
         ActionButton {
             visible: !app.jobs.running
-            text: app.change_count > 0 ? Strings.t("top.review_apply") : Strings.t("top.review")
+            text: app.change_count > 0 ? Strings.t("top.preview_apply") : Strings.t("top.preview")
             kind: app.change_count > 0 ? "primary" : "outline"
             iconName: app.change_count > 0 ? "arrow" : ""
             enabled: app.has_batch
-            onClicked: bar.reviewAsked()
+            onClicked: bar.previewAsked()
         }
 
         Rectangle {

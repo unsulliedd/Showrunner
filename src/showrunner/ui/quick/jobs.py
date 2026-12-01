@@ -31,7 +31,7 @@ from showrunner.stages.subtitles.beside import BesideFailure
 from showrunner.stages.subtitles.translate import NOT_TRANSLATED
 from showrunner.tools.ai import ErrorKind
 from showrunner.ui.i18n.catalog import tr, tr_plural
-from showrunner.ui.quick.review import (
+from showrunner.ui.quick.preview import (
     accept_sync,
     backend_name,
     clock,
@@ -674,7 +674,7 @@ class Jobs(QObject):
             self.sync_accepted()
 
     def sync_accepted(self) -> None:
-        """A sync was accepted, here or in Review: the drawer and the marks say so."""
+        """A sync was accepted, here or in Preview: the drawer and the marks say so."""
         self._changed()
         self.looks_changed.emit()
 

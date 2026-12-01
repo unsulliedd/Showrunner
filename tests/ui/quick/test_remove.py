@@ -382,10 +382,11 @@ def test_the_library_menu_lists_remove_and_close_with_tips_and_remove_takes_the_
     menu = _named(window, "libraryMenu")
     _click(window, _row(root, controller.tree.row_id(index)), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
-    entries = {_evaluate(menu, f"itemAt({i})").property("text"): _evaluate(menu, f"itemAt({i})") for i in range(8)}
+    entries = {_evaluate(menu, f"itemAt({i})").property("text"): _evaluate(menu, f"itemAt({i})") for i in range(9)}
     assert list(entries) == [
         "Open",
         "Show in folder",
+        "Open in Review",
         "Discard changes",
         "Exclude",
         "Add to queue",

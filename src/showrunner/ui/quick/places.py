@@ -21,7 +21,7 @@ from showrunner.tools.shell import show_in_folder
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.facts import heading
 from showrunner.ui.quick.folders import Folders
-from showrunner.ui.quick.review import accept_sync, subtitle_work, synced_file
+from showrunner.ui.quick.preview import accept_sync, subtitle_work, synced_file
 from showrunner.ui.quick.run import Run
 from showrunner.ui.quick.workspace import Workspace
 
@@ -72,6 +72,7 @@ def _grouped(*groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 class Places(QObject):
     discard_asked = Signal()  # Discard changes was chosen: the window asks its question
+    review_asked = Signal(str)  # Open in Review was chosen: the screen opens on the place's file, or its first
     revert_asked = Signal()  # the profile pill's Revert was chosen: the window asks its question
 
     def __init__(self, workspace: Workspace, run: Run, folders: Folders, parent: QObject | None = None) -> None:
@@ -180,6 +181,8 @@ class Places(QObject):
         key = self._workspace.key
         excluded = self.place_excluded
         opening = file_actions(folder=not self._place_is_file()) if self._place_path() is not None else []
+        if key is not None:
+            opening.append({"key": "review", "text": tr("review.open"), "enabled": True})
         changes: list[dict[str, Any]] = [
             {"key": "discard", "text": tr("workspace.discard"), "enabled": self.can_discard},
             {
@@ -252,6 +255,8 @@ class Places(QObject):
             self._folders.refresh_place()
         elif key == "close":
             self._folders.close_place_folders()
+        elif key == "review":
+            self.review_asked.emit(str(self._workspace.items[0].file.path) if self._place_is_file() else "")
         elif key in ("open", "show") and (path := self._place_path()) is not None:
             if key == "open":
                 self.open_file(path)

@@ -16,7 +16,7 @@ from showrunner.core.options.serialization import Loaded, LoadWarning, WarningKi
 FORMAT_VERSION = 1
 RECENT_LIMIT = 8
 # Fields that earlier versions wrote and nothing reads any more; dropped on load so old files load without warnings.
-_RETIRED_KEYS = ("active_profile", "batch_source", "library_splitter", "sheet_splitter")
+_RETIRED_KEYS = ("active_profile", "batch_source", "library_splitter", "sheet_splitter", "line_columns")
 
 
 class ThemeMode(StrEnum):
@@ -52,6 +52,9 @@ class AppSettings:
     # Widths of the file and subtitles-now columns of the Subtitles file list, set by their dividers; 0 until moved.
     subtitles_file_width: int = 0
     subtitles_now_width: int = 0
+    # The columns of a finished subtitle's lines (Review, Lines), set by their dividers: start, end, duration and
+    # quality by width, reference as the thousandths of the room it shares with the finished text; none until moved.
+    line_widths: dict[str, int] = field(default_factory=dict)
     # Which files the Tracks strip shows: "all", "differ" (each run of files that follow every track as one), or ""
     # until the user picks, when it folds the runs only where every file would not fit.
     matrix_files: str = ""

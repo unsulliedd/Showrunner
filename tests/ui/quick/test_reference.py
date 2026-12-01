@@ -18,7 +18,7 @@ from showrunner.core.language import Language
 from showrunner.core.track import SubtitleProperties, Track, TrackKind
 from showrunner.stages.subtitles import NoStarts, ReferenceTrack, Step, StepKind, SubtitlePlan, Wanted
 from showrunner.ui.quick import lines as lines_module
-from showrunner.ui.quick.review import unavailable_text, works_against
+from showrunner.ui.quick.preview import unavailable_text, works_against
 from showrunner.ui.quick.subtitles import unavailable
 from showrunner.ui.quick.window import WindowController
 
@@ -184,7 +184,7 @@ def test_review_names_the_reference_a_file_works_against(engines: WindowControll
         ),
     )
     settle(controller, qtbot)
-    detail = controller.review["rows"][0]["detail"]
+    detail = controller.preview["rows"][0]["detail"]
     assert [line["text"] for line in detail if line["label"] == "Reference"] == [
         "Works against: English SubRip (SDH), starts at the speech."
     ]

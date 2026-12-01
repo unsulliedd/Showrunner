@@ -1,4 +1,4 @@
-"""Review and Apply through the window controller: leave out, a stamped preview at Apply, the job on a pool thread,
+"""Preview and Apply through the window controller: leave out, a stamped preview at Apply, the job on a pool thread,
 the lock, Cancel, the unfinished-job offer and the files read again. The season lives in `tmp_path` as small
 placeholder files; a stand-in mux stage writes and checks nothing real. A last test remuxes a real file."""
 
@@ -129,7 +129,7 @@ def test_apply_writes_the_run_and_leaves_out_a_file(setup: Setup, qtbot: QtBot) 
     controller, ninth = setup.controller, setup.season[8]
     every = controller.change_count
     controller.set_file_in_run(str(ninth), False)
-    assert controller.change_count == every - controller.review["rows"][0]["count"]
+    assert controller.change_count == every - controller.preview["rows"][0]["count"]
     assert controller.can_apply
     with qtbot.waitSignal(controller.jobs.ended, timeout=10_000):
         controller.apply()
@@ -152,14 +152,14 @@ def test_apply_skips_an_excluded_file_until_it_is_included_again(setup: Setup, q
     controller, ninth = setup.controller, setup.season[8]
     every = controller.change_count
     controller.exclude_file(str(ninth), True)
-    assert controller.change_count == every - controller.review["rows"][0]["count"]
+    assert controller.change_count == every - controller.preview["rows"][0]["count"]
     with qtbot.waitSignal(controller.jobs.ended, timeout=10_000):
         controller.apply()
     assert [r["state"] for r in controller.jobs.view["rows"]] == ["done"] * 9
     assert ninth.read_bytes() == b"original"
     assert sorted(p.name for p in setup.bin.iterdir()) == sorted(p.name for p in setup.season if p != ninth)
     # Excluded still after the run: exclusion is not a choice a run uses up.
-    assert next(r for r in controller.review["rows"] if r["path"] == str(ninth))["state"] == "excluded"
+    assert next(r for r in controller.preview["rows"] if r["path"] == str(ninth))["state"] == "excluded"
 
 
 def test_a_left_out_group_is_not_written_and_its_options_stay(setup: Setup, qtbot: QtBot) -> None:
@@ -168,7 +168,7 @@ def test_a_left_out_group_is_not_written_and_its_options_stay(setup: Setup, qtbo
     controller.set_in_run("tracks", False)
     qtbot.waitUntil(lambda: not controller.planning)
     assert controller.change_count < before
-    assert controller.review["groups"][0]["in_run"] is False
+    assert controller.preview["groups"][0]["in_run"] is False
     assert controller.rules  # the choices stay in the working copy
     assert not controller.can_apply  # nothing else is planned: Names has no template here
 
@@ -178,7 +178,7 @@ def test_every_box_is_ticked_again_after_apply(setup: Setup, qtbot: QtBot) -> No
     controller.set_file_in_run(str(ninth), False)
     controller.set_in_run("names", False)
     qtbot.waitUntil(lambda: not controller.planning)
-    shown = controller.review
+    shown = controller.preview
     assert shown["apply_text"] == "Apply 1 of 1 kind to 9 files"  # Names plans nothing here
     assert [g["in_run"] for g in shown["groups"]] == [True, False]
     assert next(r for r in shown["rows"] if r["path"] == str(ninth))["state"] == "out"
@@ -186,8 +186,8 @@ def test_every_box_is_ticked_again_after_apply(setup: Setup, qtbot: QtBot) -> No
         controller.apply()
     qtbot.waitUntil(lambda: not controller.planning)
     assert controller.left_out.empty
-    assert [g["in_run"] for g in controller.review["groups"]] == [True, True]
-    assert all(r["state"] != "out" for r in controller.review["rows"])
+    assert [g["in_run"] for g in controller.preview["groups"]] == [True, True]
+    assert all(r["state"] != "out" for r in controller.preview["rows"])
     assert ninth.read_bytes() == b"original"  # skipped this time, and planned again now
 
 

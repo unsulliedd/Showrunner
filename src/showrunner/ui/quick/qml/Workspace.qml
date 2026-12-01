@@ -102,8 +102,8 @@ Panel {
             ActionButton {
                 objectName: "discardBatch"
                 Layout.alignment: Qt.AlignTop
-                // On Review only, beside what a discard would change; the library's right-click menu offers it anywhere.
-                visible: workspace.place === "review"
+                // On Preview only, beside what a discard would change; the library's right-click menu offers it anywhere.
+                visible: workspace.place === "preview"
                 kind: "ghost"
                 text: Strings.t("workspace.discard")
                 Accessible.description: Strings.t("workspace.discard_help")
@@ -115,7 +115,7 @@ Panel {
                 objectName: "discardTip"
                 Layout.alignment: Qt.AlignTop
                 Layout.topMargin: (Theme.row_md - Theme.help_chip) / 2
-                visible: workspace.place === "review"
+                visible: workspace.place === "preview"
                 topic: "discard"
             }
 
@@ -206,8 +206,8 @@ Panel {
         Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            // A batch being applied keeps its choices until the job ends; Review stays open to read.
-            enabled: !app.locked || workspace.place === "review"
+            // A batch being applied keeps its choices until the job ends; Preview stays open to read.
+            enabled: !app.locked || workspace.place === "preview"
 
             Overview {
                 anchors.fill: parent
@@ -235,9 +235,9 @@ Panel {
                 visible: workspace.place === "names"
             }
 
-            Review {
+            Preview {
                 anchors.fill: parent
-                visible: workspace.place === "review"
+                visible: workspace.place === "preview"
             }
         }
     }

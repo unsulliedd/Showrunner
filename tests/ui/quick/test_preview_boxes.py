@@ -1,4 +1,4 @@
-"""The tick boxes of Review, the flag lines under the implied-flags switch, and what the tab counts show."""
+"""The tick boxes of Preview, the flag lines under the implied-flags switch, and what the tab counts show."""
 
 from __future__ import annotations
 
@@ -78,7 +78,7 @@ def test_a_flag_change_counts_on_tracks_and_in_review_not_on_names(
     controller.set_write_implied_flags(True)
     settle(controller, qtbot)
     assert not controller.implied_nothing
-    assert (tabs(controller)["tracks"], tabs(controller)["names"], tabs(controller)["review"]) == (1, 0, 1)
-    row = next(r for r in controller.review["rows"] if r["count"])
+    assert (tabs(controller)["tracks"], tabs(controller)["names"], tabs(controller)["preview"]) == (1, 0, 1)
+    row = next(r for r in controller.preview["rows"] if r["count"])
     lines = [d["text"] for d in row["detail"] if d["text"]]
     assert lines == ["Commentary flag set on “Commentary”"]

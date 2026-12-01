@@ -1,5 +1,5 @@
 """What this run alone leaves out: groups of planned change, and files, each a value per place that the nearest place
-decides. Review shows them as unticked boxes.
+decides. Preview shows them as unticked boxes.
 
 A left-out group is planned as if its options asked for nothing (`groups.without`). Leaving it out of a season leaves
 it out of every episode of the season, and an episode can put it back for itself, as with exclusion (`Exclusions`,

@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import Showrunner
 
-// One kind of planned change in Review: a tick box with its name and the files it changes, its lines with their
+// One kind of planned change in Preview: a tick box with its name and the files it changes, its lines with their
 // counts, what is in the way, and for Tracks where the originals go. An unticked kind is dashed and its lines struck:
 // they say what it would do.
 Item {
@@ -46,7 +46,7 @@ Item {
                 ticked: group.card.in_run
                 enabled: !group.locked
                 label: group.card.label
-                tip: Strings.t("review.tick_kind")
+                tip: Strings.t("preview.tick_kind")
                 onFlipped: on => app.set_in_run(group.card.key, on)
             }
 
@@ -147,7 +147,7 @@ Item {
                 kind: "outline"
                 size: Theme.row_sm
                 iconName: "upload"
-                text: Strings.t("review.get_mkvtoolnix")
+                text: Strings.t("preview.get_mkvtoolnix")
                 onClicked: app.get_program("mkvtoolnix")
             }
 
@@ -166,7 +166,7 @@ Item {
 
                 Tip {
                     visible: originals.hovered && !menu.visible
-                    text: Strings.t("review.originals_tip")
+                    text: Strings.t("preview.originals_tip")
                 }
 
                 Menu {

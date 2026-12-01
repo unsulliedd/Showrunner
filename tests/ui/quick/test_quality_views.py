@@ -1,4 +1,4 @@
-"""Where the quality report shows: the Review subtitle lines, the job's result and the files that need a look."""
+"""Where the quality report shows: the Preview subtitle lines, the job's result and the files that need a look."""
 
 from __future__ import annotations
 
@@ -18,9 +18,9 @@ from showrunner.stages.subtitles.quality import QualityReport
 from showrunner.stages.subtitles.quality import write_report as write_quality
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import write_report as write_translation
-from showrunner.ui.quick import review
+from showrunner.ui.quick import preview
 from showrunner.ui.quick.jobs import quality_text
-from showrunner.ui.quick.review import quality_found, quality_looks
+from showrunner.ui.quick.preview import quality_found, quality_looks
 from showrunner.ui.quick.window import WindowController
 
 from .test_choices import open_season, settle
@@ -35,7 +35,7 @@ PLAN = SubtitlePlan(Path("Show.mkv"), (TURKISH,), ReferenceTrack(ENGLISH))
 
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ResultStore:
-    monkeypatch.setattr(review, "results_dir", lambda: tmp_path)
+    monkeypatch.setattr(preview, "results_dir", lambda: tmp_path)
     return ResultStore(tmp_path)
 
 
@@ -59,7 +59,7 @@ def test_the_findings_are_counted_in_words() -> None:
 
 def test_the_job_and_review_say_what_the_checks_found(store: ResultStore) -> None:
     def quality_rows() -> list[str]:
-        rows = review._subtitle_lines(Preview(), False)  # type: ignore[arg-type]
+        rows = preview._subtitle_lines(Preview(), False)  # type: ignore[arg-type]
         return [str(row["text"]) for row in rows if row["label"] == "Quality"]
 
     assert quality_text(PLAN) == []
@@ -136,7 +136,7 @@ def test_a_kind_switched_off_in_settings_is_counted_but_no_longer_needs_a_look(
     assert quality == [{"text": "Turkish subtitle: 1 cue too fast to read", "look": False}]
     line = plan_line(controller)
     assert (line["found"].endswith("1 cue too fast to read"), line["review"]) == (True, False)
-    review_text = [str(r["text"]) for r in review._subtitle_lines(file, False) if r["label"] == "Quality"]
+    review_text = [str(r["text"]) for r in preview._subtitle_lines(file, False) if r["label"] == "Quality"]
     assert review_text == ["Turkish: 1 cue too fast to read"]
     # An AI window that fell back counts only while its switch is on.
     translated = store.output(PLAN, TURKISH, 0)

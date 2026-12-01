@@ -16,6 +16,7 @@ HELP_TOPICS: tuple[str, ...] = (
     "language",
     "keep",
     "queue",
+    "review_keys",
     # One per row of the Subtitles place, named by the row's key.
     "subtitles_wanted",
     "subtitles_translate",

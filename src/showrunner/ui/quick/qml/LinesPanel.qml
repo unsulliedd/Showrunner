@@ -21,11 +21,25 @@ Item {
         anchors.margins: Theme.space_lg
         spacing: Theme.space_md
 
-        UiText {
+        RowLayout {
             Layout.fillWidth: true
-            text: panel.view.file ?? ""
-            mono: true
-            elide: Text.ElideMiddle
+            spacing: Theme.space_md
+
+            UiText {
+                Layout.fillWidth: true
+                text: panel.view.file ?? ""
+                mono: true
+                elide: Text.ElideMiddle
+            }
+
+            ActionButton {
+                objectName: "linesOpenReview"
+                visible: (panel.view.path ?? "") !== ""
+                kind: "ghost"
+                size: Theme.row_sm
+                text: Strings.t("review.open")
+                onClicked: app.review.open(panel.view.path, -1)
+            }
         }
 
         // Which of the file's subtitles, when it has several.
@@ -106,15 +120,27 @@ Item {
             wrapMode: Text.WordWrap
         }
 
+        // Once the subtitle is made: its finished lines, with the Review screen's row, keys and actions.
+        LineList {
+            objectName: "linesFinished"
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            visible: panel.view.finished ?? false
+            rows: visible ? panel.rows : []
+            actions: app.lines_actions
+            // The panel is too narrow for six columns: when it starts, what it says, and how it reads.
+            shown: ["start", "finished", "quality"]
+        }
+
         ListView {
             id: list
 
             objectName: "linesList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: panel.rows.length > 0
+            visible: panel.rows.length > 0 && !(panel.view.finished ?? false)
             clip: true
-            model: panel.rows
+            model: visible ? panel.rows : []
             boundsBehavior: Flickable.StopAtBounds
             ScrollBar.vertical: Scroller {}
 
@@ -181,6 +207,29 @@ Item {
                             font.pixelSize: Theme.text_xs
                             elide: Text.ElideRight
                         }
+                    }
+
+                    // Accept and decline, as on the Review screen: a declined change keeps the line at the next Apply.
+                    IconButton {
+                        objectName: "linesAccept"
+                        Layout.alignment: Qt.AlignTop
+                        visible: (panel.view.can_decline ?? false) && (line.modelData.state === "dropped" || line.modelData.state === "changed")
+                        iconName: "check"
+                        active: !line.modelData.declined
+                        label: Strings.t("review.accept")
+                        tip: Strings.t("review.accept_tip")
+                        onClicked: app.decline_line(line.modelData.rule_key, line.modelData.before, false)
+                    }
+
+                    IconButton {
+                        objectName: "linesDecline"
+                        Layout.alignment: Qt.AlignTop
+                        visible: (panel.view.can_decline ?? false) && (line.modelData.state === "dropped" || line.modelData.state === "changed")
+                        iconName: "x"
+                        active: line.modelData.declined
+                        label: Strings.t("review.decline")
+                        tip: Strings.t("review.decline_tip")
+                        onClicked: app.decline_line(line.modelData.rule_key, line.modelData.before, true)
                     }
                 }
             }

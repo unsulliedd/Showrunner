@@ -9,7 +9,9 @@ ApplicationWindow {
 
     property string place: "overview"
     property bool drawerOpen: false
-    readonly property bool sideShown: app.has_batch && app.side_tabs(place).length > 0
+    // The Review screen, opened by its tab next to Home: its place list takes the library's column.
+    property bool reviewShown: false
+    readonly property bool sideShown: app.has_batch && app.side_tabs(place).length > 0 && !reviewShown
 
     // The window's place while it is neither maximized nor minimized, and whether it was maximized, as last seen.
     property rect normal: Qt.rect(x, y, width, height)
@@ -53,8 +55,14 @@ ApplicationWindow {
         id: top
 
         drawerOpen: window.drawerOpen
+        reviewShown: window.reviewShown
         onDrawerToggled: window.drawerOpen = !window.drawerOpen
-        onReviewAsked: window.place = "review"
+        onPreviewAsked: {
+            window.reviewShown = false
+            window.place = "preview"
+        }
+        onReviewToggled: window.reviewShown = !window.reviewShown
+        onHomeAsked: window.reviewShown = false
         onSettingsAsked: settings.show(settings.section)
     }
 
@@ -122,6 +130,7 @@ ApplicationWindow {
         Component.onCompleted: restoreState(app.panel_state("columns"))
 
         LibraryPanel {
+            visible: !window.reviewShown
             SplitView.preferredWidth: Theme.library_width
             SplitView.minimumWidth: Theme.panel_min_width
         }
@@ -145,20 +154,26 @@ ApplicationWindow {
 
                     anchors.fill: parent
                     enabled: !app.reading_open_batch
-                    visible: app.home_shown
+                    visible: app.home_shown && !window.reviewShown
                 }
 
                 Workspace {
                     anchors.fill: parent
                     enabled: !app.reading_open_batch
-                    visible: !app.home_shown && app.has_batch
+                    visible: !app.home_shown && app.has_batch && !window.reviewShown
                     place: window.place
                     onPlacePicked: key => window.place = key
                 }
 
+                Review {
+                    anchors.fill: parent
+                    enabled: !app.reading_open_batch
+                    visible: window.reviewShown
+                }
+
                 Panel {
                     anchors.fill: parent
-                    visible: !app.home_shown && !app.has_batch
+                    visible: !app.home_shown && !app.has_batch && !window.reviewShown
 
                     Placeholder {
                         anchors.fill: parent
@@ -194,6 +209,15 @@ ApplicationWindow {
             place: window.place
             SplitView.preferredWidth: Theme.inspector_width
             SplitView.minimumWidth: Theme.panel_min_width
+        }
+    }
+
+    // Open in Review, from any view: the screen on that file.
+    Connections {
+        target: app.review
+
+        function onOpened() {
+            window.reviewShown = true
         }
     }
 
@@ -279,8 +303,10 @@ ApplicationWindow {
         target: app
 
         function onPalette_asked(what, key) {
-            if (what === "place")
+            if (what === "place") {
+                window.reviewShown = false
                 window.place = key
+            }
             else if (what === "drawer")
                 window.drawerOpen = !window.drawerOpen
         }

@@ -4,11 +4,13 @@ import Showrunner
 
 // A button: "primary" fills with the control color, "outline" sits on a raised fill with a border, "ghost" has
 // neither until the pointer is over it. A checkable one shows its on state with the control colour on its border.
+// `iconAfter` draws the icon after the label, as a button that opens a menu shows its chevron.
 AbstractButton {
     id: control
 
     property string kind: "outline"
     property string iconName: ""
+    property bool iconAfter: false
     property int size: Theme.row_md
     readonly property color ink: !enabled ? Theme.faint : kind === "primary" ? Theme.control_ink : Theme.ink
 
@@ -39,6 +41,7 @@ AbstractButton {
 
             anchors.centerIn: parent
             spacing: Theme.space_md
+            layoutDirection: control.iconAfter ? Qt.RightToLeft : Qt.LeftToRight
 
             Icon {
                 id: glyph

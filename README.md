@@ -43,9 +43,9 @@ Set the title inside each file and the names of its tracks from templates you bu
 - **Your own tokens:** write a token with replacement rules for the values you want worded differently.
 - **Empty means unchanged:** a template that is empty leaves the names the files already have.
 
-## Review and apply
+## Preview and apply
 
-![Review: 48 changes in 10 files, grouped into tracks and new files and names and flags, each group and each file with a tick box, and what stays as it is.](media/review.png)
+![Preview: 48 changes in 10 files, grouped into tracks and new files and names and flags, each group and each file with a tick box, and what stays as it is.](media/preview.png)
 
 Everything planned is listed before anything is written.
 

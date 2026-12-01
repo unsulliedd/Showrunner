@@ -1,4 +1,4 @@
-"""The model choice: Settings' AI models section, the Subtitles tab's Translate with row, and the words Review and the
+"""The model choice: Settings' AI models section, the Subtitles tab's Translate with row, and the words Preview and the
 row use when AI work cannot run."""
 
 from __future__ import annotations
@@ -16,7 +16,7 @@ from showrunner.app.dependencies.service import mkvpropedit_from, programs_from
 from showrunner.app.jobs.stages import Stage, pipeline
 from showrunner.stages.subtitles import AiModels, StepKind, SubtitlePlan, Wanted
 from showrunner.tools.ai import AiError, ChatAnswer, ChatRequest, ErrorKind
-from showrunner.ui.quick.review import ai_model, unavailable_text
+from showrunner.ui.quick.preview import ai_model, unavailable_text
 from showrunner.ui.quick.subtitles import unavailable
 from showrunner.ui.quick.window import WindowController
 from showrunner.ui.quick.workspace import Statuses
@@ -160,7 +160,7 @@ def test_review_and_the_row_say_why_a_translation_is_left_out(
     options = workspace.batches.profile(workspace.key).for_stage("subtitles")
     workspace.set_options("subtitles", replace(options, languages={"de": Wanted.WANTED}))
     settle(controller, qtbot)
-    problems = [line for group in controller.review["groups"] for line in group["problems"]]
+    problems = [line for group in controller.preview["groups"] for line in group["problems"]]
     assert any(line.startswith(said) for line in problems), problems
     assert model_row(controller)["note"] == said.split(",")[0]
 

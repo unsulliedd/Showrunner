@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from dataclasses import fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,13 +30,15 @@ from showrunner.app.jobs.blocked import blocked_stages
 from showrunner.app.jobs.counts import implied_flags, tab_counts
 from showrunner.app.jobs.groups import ChangeGroup, without
 from showrunner.app.jobs.preview import FileOutcome, FilePreview, Preview, preview_each
+from showrunner.app.jobs.results import subtitle_key
 from showrunner.app.jobs.stages import Stage, pipeline
 from showrunner.app.library.library import Library, Mark
 from showrunner.app.profiles.profile import Profile
 from showrunner.app.profiles.store import ProfileStore
 from showrunner.app.settings.app_settings import load_settings
 from showrunner.core.media import MediaItem, SubtitleFile
-from showrunner.stages.subtitles import AiModels
+from showrunner.stages.subtitles import AiModels, FinishedSubtitle
+from showrunner.stages.subtitles.edits import Decline, Edit
 from showrunner.stages.tracks import TrackRule, TracksOptions
 from showrunner.tools.dependencies.detect import DependencyStatus, State
 from showrunner.ui.i18n.catalog import tr, tr_plural
@@ -43,7 +46,7 @@ from showrunner.ui.library.model import Kind, LibraryModel
 from showrunner.ui.quick.facts import Heading, heading
 from showrunner.ui.quick.library import LibraryTree
 from showrunner.ui.quick.plans import LivePlanner
-from showrunner.ui.quick.review import ReviewInput, skipped, sync_looks_of, totals
+from showrunner.ui.quick.preview import PreviewInput, skipped, sync_looks_of, totals
 from showrunner.ui.quick.tracks import BatchView, Column, Received, code
 
 _log = logging.getLogger(__name__)
@@ -55,19 +58,19 @@ WORKSPACE_TABS: tuple[tuple[str, str, bool], ...] = (
     ("tracks", "audio", False),
     ("subtitles", "subs", False),
     ("names", "names", False),
-    ("review", "eye", False),
+    ("preview", "eye", False),
     ("artwork", "image", True),
     ("chapters", "chapters", True),
 )
 # The places whose data is built only while they show, with the signal that tells QML it changed.
-_PLACE_SIGNALS = {"overview": "overview_changed", "tracks": "matrix_changed", "review": "review_changed"}
-# The side panel each place brings; Review takes the whole width.
+_PLACE_SIGNALS = {"overview": "overview_changed", "tracks": "matrix_changed", "preview": "preview_changed"}
+# The side panel each place brings; Preview takes the whole width.
 SIDE_PANELS: dict[str, tuple[str, ...]] = {
     "overview": ("inspector", "chapters", "attachments"),
     "tracks": ("rules", "inspector"),
     "subtitles": ("lines", "inspector"),
     "names": ("tokens", "inspector"),
-    "review": (),
+    "preview": (),
 }
 # A choice is written to the workspace file this long after the last one, so a burst of clicks writes once.
 SAVE_DELAY_MS = 400
@@ -123,7 +126,7 @@ class Workspace(QObject):
     # What one place shows changed; each is emitted only while its place shows, and on switching to it.
     overview_changed = Signal()
     matrix_changed = Signal()
-    review_changed = Signal()
+    preview_changed = Signal()
     place_left = Signal()  # another place opened, or none: what belongs to the one left, like an open editor, closes
     row_selected = Signal()  # a row was selected, the same one again included
     rebuilt = Signal()  # the views were built again, or the focus moved: Names follows
@@ -161,7 +164,7 @@ class Workspace(QObject):
         self.run_preview: Preview | None = None  # the same with the left-out groups emptied, as Apply runs it
         self.left_out = LeftOut()  # what this run alone leaves out; exclusion is saved and lives in `batches`
         self.excluded_files: frozenset[Path] = frozenset()  # every excluded video of the library
-        self.review_filter = "all"
+        self.preview_filter = "all"
         self.view: BatchView | None = None
         self.shown: dict[str, Any] = {}  # what QML reads about the batch, built once per plan or choice
         # The parts of `shown` a single place shows, built on first read after a plan or choice.
@@ -311,7 +314,7 @@ class Workspace(QObject):
             "tracks": counts.get("tracks", 0),
             "subtitles": counts.get("subtitles", 0),
             "names": counts.get("names", 0),
-            "review": self.change_count,
+            "preview": self.change_count,
         }
         return [
             {"key": key, "icon": icon, "count": per_place.get(key, 0), "later": later}
@@ -414,7 +417,7 @@ class Workspace(QObject):
         if item is None:
             return
         self.focus = item
-        # Only the Inspector and the Names result follow the focus; rows, headers and Review stay as built.
+        # Only the Inspector and the Names result follow the focus; rows, headers and Preview stay as built.
         if self.shown:
             self.shown["inspector"] = self._inspector()
         self.plans_changed.emit()
@@ -489,13 +492,24 @@ class Workspace(QObject):
 
     # Live plans
 
+    def stages(self, statuses: Statuses) -> tuple[Stage, ...]:
+        """The stages for the programs found, whose plans carry the user's work on each finished subtitle."""
+        return tuple(
+            replace(stage, edits=self.edits_of) if any(f.name == "edits" for f in fields(stage)) else stage
+            for stage in self.make_pipeline(statuses)
+        )
+
+    def edits_of(self, video: Path, finished: FinishedSubtitle) -> tuple[tuple[Edit, ...], frozenset[Decline]]:
+        held = self.batches.edits.of(subtitle_key(video, finished))
+        return held.edits, held.declines
+
     def replan(self) -> None:
         """Show the choices at once, then plan the batch again in the background."""
         self.refresh()
         if self.key is None:
             return
         statuses = self.statuses or {}
-        stages = tuple(self.make_pipeline(statuses))
+        stages = self.stages(statuses)
         items = tuple(self.items)
         profiles = self.batches.file_profiles(items, self.key)
         run_profiles = self.run_profiles(items, profiles)
@@ -585,7 +599,7 @@ class Workspace(QObject):
             kind = self.model.kind(index)
             show = BatchKey.of(items[0], whole_show=True) if kind is Kind.SHOW else None
             groups.append((items, self.batches.file_profiles(items, place_key(kind, items[0], show))))
-        stages = tuple(self.make_pipeline(self.statuses))
+        stages = self.stages(self.statuses or {})
 
         def work() -> list[Preview]:
             return [preview_each(items, profiles, stages, stamped=False) for items, profiles in groups]
@@ -604,7 +618,7 @@ class Workspace(QObject):
 
     def refresh(self) -> None:
         """Build what QML reads about the batch from its items, its choices and the live plan if it is current. What
-        only one place shows (rows, chips, headers, Review, Names) is built when read, and signalled only while that
+        only one place shows (rows, chips, headers, Preview, Names) is built when read, and signalled only while that
         place shows, so a whole show's 300 rows are not built for places nobody looks at."""
         self._built = {}
         self._stale |= set(_PLACE_SIGNALS)
@@ -633,7 +647,7 @@ class Workspace(QObject):
             if self.key.kind is BatchKind.MOVIE and self.items:
                 groups = self.view.card_groups(self.items[0])
                 self.shown["movie"] = {"groups": groups}
-            self.shown["review_input"] = given = self._review_input()
+            self.shown["preview_input"] = given = self._review_input()
             self.shown["totals"] = totals(given)
             self.shown["skipped"] = skipped(given, self.shown["totals"][0])
         self.plans_changed.emit()
@@ -709,11 +723,11 @@ class Workspace(QObject):
 
     # What goes into the run
 
-    def _review_input(self) -> ReviewInput:
+    def _review_input(self) -> PreviewInput:
         assert self.key is not None
         profile, files = self.batches.profile(self.key), self.current_files()
         status = (self.statuses or {}).get("mkvtoolnix")
-        return ReviewInput(
+        return PreviewInput(
             items=self.items,
             media=self.key.media,
             tracks=profile.for_stage("tracks"),
@@ -727,13 +741,13 @@ class Workspace(QObject):
             blocks=blocked_stages(profile),
             profiles=self.batches.file_profiles(self.items, self.key),
             mkvtoolnix_missing=self.statuses is not None and (status is None or status.state is not State.FOUND),
-            filter=self.review_filter,
+            filter=self.preview_filter,
             failures=self._failures(),
             unsure=frozenset(i.file.path for i in self.items if self.model.library.mark(i.file.path) is Mark.UNSURE),
         )
 
     def files_out(self) -> frozenset[Path]:
-        """The files of the open place that this run leaves out (unticked in Review), by their own places."""
+        """The files of the open place that this run leaves out (unticked in Preview), by their own places."""
         assert self.key is not None
         return frozenset(i.file.path for i in self.items if self.left_out.file_out(BatchKey.file(i).in_show(self.key)))
 

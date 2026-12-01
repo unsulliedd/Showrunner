@@ -96,7 +96,7 @@ def test_review_names_the_episode_whose_own_choice_blocks_a_stage(setup: Setup, 
     controller.profiles_edited()
     qtbot.waitUntil(lambda: not controller.planning)
     episode = item_title(next(i for i in setup.library.items if i.file.path == third))
-    problems = [line for group in controller.review["groups"] for line in group["problems"]]
+    problems = [line for group in controller.preview["groups"] for line in group["problems"]]
     assert any(line.startswith(f"{episode}: ") for line in problems)
 
 
@@ -108,6 +108,7 @@ def test_keep_these_files_as_they_are_cancels_what_comes_from_above_and_discard_
     assert [a["key"] for a in controller.place_actions] == [
         "open",
         "show",
+        "review",
         "discard",
         "exclude",
         "queue",
@@ -128,7 +129,7 @@ def test_keep_these_files_as_they_are_cancels_what_comes_from_above_and_discard_
     # The season and its other episodes keep the season's choices; the kept one plans nothing.
     _open(setup, qtbot)
     assert controller.kept_text == ""
-    assert next(r for r in controller.review["rows"] if r["path"] == str(fourth))["count"] == 0
+    assert next(r for r in controller.preview["rows"] if r["path"] == str(fourth))["count"] == 0
     # Discard on the episode takes the keep back without asking.
     _open(setup, qtbot, fourth, up=0)
     asked: list[bool] = []
@@ -194,19 +195,19 @@ def test_a_group_left_out_on_a_season_stays_out_in_its_episodes_unless_one_puts_
     qtbot.waitUntil(lambda: not controller.planning)
     assert controller.change_count == 0
     _open(setup, qtbot, fourth, up=0)
-    # The unticked change stays planned, and the top bar and Review's row say it is skipped, not that none is planned.
+    # The unticked change stays planned, and the top bar and Preview's row say it is skipped, not that none is planned.
     assert controller.change_text == "1 change skipped this run"
-    assert [r["summary"] for r in controller.review["rows"]] == ["1 change skipped this run"]
-    assert not next(g for g in controller.review["groups"] if g["key"] == "tracks")["in_run"]
+    assert [r["summary"] for r in controller.preview["rows"]] == ["1 change skipped this run"]
+    assert not next(g for g in controller.preview["groups"] if g["key"] == "tracks")["in_run"]
     _open(setup, qtbot, up=2)  # the show's box stays ticked, and says its season holds another value
-    marks = {g["key"]: g["mark"] for g in controller.review["groups"]}
+    marks = {g["key"]: g["mark"] for g in controller.preview["groups"]}
     assert marks == {"tracks": {"from": "", "over": "Set otherwise in 1 place inside"}, "names": {}}
     _open(setup, qtbot, fourth, up=0)
     controller.set_in_run("tracks", True)  # the episode's own value
     qtbot.waitUntil(lambda: not controller.planning)
     assert controller.change_count > 0
     _open(setup, qtbot)
-    counts = {r["path"]: r["count"] for r in controller.review["rows"]}
+    counts = {r["path"]: r["count"] for r in controller.preview["rows"]}
     assert counts[str(fourth)] > 0
     assert all(count == 0 for path, count in counts.items() if path != str(fourth))
     with qtbot.waitSignal(controller.jobs.ended, timeout=10_000):
@@ -223,10 +224,10 @@ def test_not_this_time_is_kept_by_the_file_s_place_in_every_view(setup: Setup, q
     _open(setup, qtbot)
     controller.set_file_in_run(str(fourth), False)
     _open(setup, qtbot, fourth, up=0)
-    assert controller.review["rows"][0]["state"] == "out"
+    assert controller.preview["rows"][0]["state"] == "out"
     _open(setup, qtbot, up=2)
-    assert next(r for r in controller.review["rows"] if r["path"] == str(fourth))["state"] == "out"
-    assert next(r for r in controller.review["rows"] if r["path"] == str(setup.season[0]))["state"] != "out"
+    assert next(r for r in controller.preview["rows"] if r["path"] == str(fourth))["state"] == "out"
+    assert next(r for r in controller.preview["rows"] if r["path"] == str(setup.season[0]))["state"] != "out"
 
 
 def test_the_season_lists_names_when_only_an_episode_sets_a_template(setup: Setup, qtbot: QtBot) -> None:
@@ -318,7 +319,7 @@ def test_apply_on_the_movies_group_writes_its_movies(setup: Setup, qtbot: QtBot)
     _open(setup, qtbot, movies[0])
     assert controller.batch_kind == "movies"
     _drop_commentary(controller, qtbot)
-    planned = [r["path"] for r in controller.review["rows"] if r["count"] > 0]
+    planned = [r["path"] for r in controller.preview["rows"] if r["count"] > 0]
     assert planned
     with qtbot.waitSignal(controller.jobs.ended, timeout=10_000):
         controller.apply()

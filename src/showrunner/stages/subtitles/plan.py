@@ -11,6 +11,7 @@ is kept where the place asks for it and no text subtitle of the file is in its l
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -22,6 +23,7 @@ from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
 from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, flags_with_name
 from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name, numbered_name, numbered_of
+from showrunner.stages.subtitles.edits import Decline, Edit
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
     KEEP,
@@ -129,7 +131,7 @@ class Step:
     rules: str = ""
     engine: SyncEngine = SyncEngine.AS_IT_IS  # SYNC
     # SYNC: the engine's own settings set on the place. TRANSLATE: the window size and context, from Settings. RESPLIT
-    # with AI: the window size.
+    # with AI: the window size. CLEAN: the cleanup changes the user declined in this file (`DECLINES`).
     settings: tuple[tuple[str, str], ...] = ()
     # TRANSLATE, RESPLIT with AI: the model, the one chosen in Settings where the place chose none, so a result made by
     # another model is not reused. Empty where no model is known: none is chosen, or no server answers.
@@ -158,7 +160,7 @@ class ReferenceTrack:
     """What a file's sync, re-split and translation work against."""
 
     track: Track | None  # None: the audio; for a paired file, the track it stands in as
-    # The place chose a group this file has no track of, so Automatic found this one; the Reference row and Review name
+    # The place chose a group this file has no track of, so Automatic found this one; the Reference row and Preview name
     # such files.
     fallback: bool = False
     paired: SubtitleFile | None = None  # a text subtitle file beside the video, read as it lies
@@ -206,6 +208,10 @@ class FinishedSubtitle:
     existing: bool = False
     # The track name it gets in the new file; empty leaves it unnamed.
     name: str = ""
+    # The user's edits laid over the steps' last result, as they were when the plan was made.
+    edits: tuple[Edit, ...] = ()
+    # Beside the video: `target` is a file the app wrote earlier, which the edited subtitle takes the place of.
+    overwrites: bool = False
 
     @property
     def replaces(self) -> bool:
@@ -255,6 +261,33 @@ class SubtitlePlan:
 
 # Whether the kept result of a finished subtitle's steps, in the plan it is part of, reads as the file at the path.
 type KeptAs = Callable[[SubtitlePlan, FinishedSubtitle, Path], bool]
+# The user's work on a finished subtitle of a video: its edits and its declined cleanup changes.
+type EditsOf = Callable[[Path, FinishedSubtitle], tuple[tuple[Edit, ...], frozenset[Decline]]]
+
+# The clean step's setting that holds the declined cleanup changes of one file.
+DECLINES = "declines"
+
+
+def declined_step(step: Step, declines: Collection[Decline]) -> Step:
+    """The clean step that keeps the declined lines as they were. No declines leave the step as it is, so the results
+    made before stay reused; any make a step of their own, so this file's clean and the steps after it run again."""
+    settings = tuple(s for s in step.settings if s[0] != DECLINES)
+    if found := sorted(set(declines)):
+        settings += ((DECLINES, json.dumps([[d.rule, d.text] for d in found], ensure_ascii=False)),)
+    return replace(step, settings=settings)
+
+
+def declines_of(step: Step) -> frozenset[Decline]:
+    value = dict(step.settings).get(DECLINES)
+    try:
+        return frozenset(Decline(rule, text) for rule, text in json.loads(value)) if value else frozenset()
+    except (TypeError, ValueError):
+        return frozenset()
+
+
+def with_edits(finished: FinishedSubtitle, edits: tuple[Edit, ...], declines: Collection[Decline]) -> FinishedSubtitle:
+    steps = tuple(declined_step(s, declines) if s.kind is StepKind.CLEAN else s for s in finished.steps)
+    return replace(finished, edits=edits, steps=steps)
 
 
 def plan_subtitles(
@@ -269,6 +302,8 @@ def plan_subtitles(
     syncs: Mapping[SyncEngine, bool] | None = None,
     ai: AiModels | None = None,
     kept_as: KeptAs | None = None,
+    edits_of: EditsOf | None = None,
+    own_earlier: KeptAs | None = None,
 ) -> SubtitlePlan:
     """The finished subtitles the place's options ask for in this file. Into the video, the paired files are the ones
     the track plan adds, so a run that leaves the track choices out leaves their subtitle work out too; beside the
@@ -285,7 +320,10 @@ def plan_subtitles(
     cannot be read; None leaves that unchecked. `syncs` are the sync engines that can run, each with whether it can work
     against the audio; a sync with another engine, or against the audio with one that cannot, is left out. None leaves
     that unchecked. `ai` gives a place that chooses no model the Settings one, and the work of a model that is not
-    installed is left out; None leaves both as the place has them."""
+    installed is left out; None leaves both as the place has them. `edits_of` gives each finished subtitle the user's
+    edits and declines, and `kept_as` then compares the result with the edits laid over it; a new file beside the video
+    that no file holds yet takes the place of its earlier file where `own_earlier` finds that file still reads as one of
+    the app's own results of the same steps (edited earlier or not), and is numbered otherwise."""
     rule_sets = rule_sets or {}
     video = item.file.path
     if options == _NOTHING:
@@ -426,6 +464,8 @@ def plan_subtitles(
         audio_sync = sync_step(True)
         found = [replace(f, steps=tuple(audio_sync if s.kind is StepKind.SYNC else s for s in f.steps)) for f in found]
     for finished in found:
+        if edits_of is not None:
+            finished = with_edits(finished, *edits_of(video, finished))
         reasons = _reasons(finished, reference)
         if beside:
             finished = replace(finished, target=_target(finished, video, options, tracks.flags_from_names))
@@ -435,11 +475,10 @@ def plan_subtitles(
             named = options.output is Output.NEW_FILE and finished.paired is not None
             result = key in scanned and (named or (always and finished.source is Source.TRANSLATION))
             if result and named and kept_as is not None:
-                # The reference as it stands here, not as the plan ends: a rerun that plans nothing drops it, and the
-                # kept result was made with it.
-                # shortcut: where no planned work uses the reference in the end, a subtitle that does not use it is
-                # looked up under another key than Apply's and planned again; Apply then finds the copy and writes
-                # nothing.
+                # The reference as it stands here, not as the plan ends: the kept result was made with it.
+                # shortcut: where no subtitle of the plan uses the reference in the end, a subtitle that does not use
+                # it is looked up under another key than Apply's and planned again; Apply then finds the copy and
+                # writes nothing.
                 made = SubtitlePlan(video, reference=reference)
                 copies = sorted(
                     (of[1], s.path)
@@ -447,7 +486,10 @@ def plan_subtitles(
                     if (of := numbered_of(s.path, video)) is not None and str(of[0]).casefold() == key
                 )
                 same = next((p for p in (finished.target, *(p for _, p in copies)) if kept_as(made, finished, p)), None)
-                if same is None:
+                if same is None and own_earlier is not None and own_earlier(made, finished, finished.target):
+                    finished = replace(finished, overwrites=True)
+                    result = False
+                elif same is None:
                     names = (finished.target.with_name(numbered_name(finished.target.name, n)) for n in count(2))
                     finished = replace(finished, target=next(p for p in names if str(p).casefold() not in taken))
                     key = str(finished.target).casefold()
@@ -458,7 +500,7 @@ def plan_subtitles(
                 earlier.append(finished)
                 taken.add(key)
                 continue
-            if key in taken and not finished.replaces:
+            if key in taken and not finished.replaces and not finished.overwrites:
                 reasons += (Cannot.TARGET_EXISTS,)
             taken.add(key)
         if reasons:
@@ -467,7 +509,9 @@ def plan_subtitles(
             left_out.append(replace(finished, missing=missing))
         else:
             ready.append(finished)
-    if not any(finished.uses_reference for finished in ready):
+    # Kept while a subtitle written earlier was made against it, so its kept result is found under the key Apply used
+    # (Review, Lines and the quality counts read it) and an edit of it plans the same steps.
+    if not any(finished.uses_reference for finished in (*ready, *earlier)):
         reference = None
     added = {kept.external.path for kept in track_plan.kept if kept.external is not None}
     # Beside the video the work reaches every paired file, so none waits for Tracks to add it.

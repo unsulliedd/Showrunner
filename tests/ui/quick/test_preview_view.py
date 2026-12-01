@@ -1,4 +1,4 @@
-"""What Review draws, built from the neutral sample season with the approved board's choices and a title template."""
+"""What Preview draws, built from the neutral sample season with the approved board's choices and a title template."""
 
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ from showrunner.stages.mux.options import MuxOptions, Original
 from showrunner.stages.subtitles import Wanted
 from showrunner.stages.tracks import TrackMatch, TrackRule, TracksOptions, Verdict
 from showrunner.tools.probe import Programs
-from showrunner.ui.quick.review import ReviewInput, parts, review, totals
+from showrunner.ui.quick.preview import PreviewInput, parts, preview_page, totals
 from showrunner.ui.quick.tracks import columns
 
 from .test_tracks_view import SDH, STAGES, TURKISH, chosen
@@ -39,11 +39,11 @@ def profile_for(items: list[MediaItem], **mux: Any) -> Profile:
     return profile.with_options("naming", naming).with_options("mux", MuxOptions(**mux))
 
 
-def given_for(items: list[MediaItem], profile: Profile, stages: Any = STAGES, **given: Any) -> ReviewInput:
+def given_for(items: list[MediaItem], profile: Profile, stages: Any = STAGES, **given: Any) -> PreviewInput:
     out = frozenset(given.pop("groups_out", ()))
     full = preview(items, profile, stages, stamped=False).files
     run = preview(items, profile, stages, left_out=out, stamped=False).files if out else full
-    return ReviewInput(
+    return PreviewInput(
         items=items,
         media=Media.EPISODES,
         tracks=profile.for_stage("tracks"),
@@ -57,7 +57,7 @@ def given_for(items: list[MediaItem], profile: Profile, stages: Any = STAGES, **
 
 
 def built(items: list[MediaItem], profile: Profile, stages: Any = STAGES, **given: Any) -> dict[str, Any]:
-    return review(given_for(items, profile, stages, **given))
+    return preview_page(given_for(items, profile, stages, **given))
 
 
 def lines(card: dict[str, Any]) -> list[tuple[str, int]]:
@@ -116,7 +116,7 @@ def test_the_totals_are_the_reviews_count_without_its_cards(season: list[MediaIt
         given_for(season, profile, groups_out={ChangeGroup.NAMES}),
         given_for(season, profile, files_out={season[8].file.path}),
     ):
-        shown = review(given)
+        shown = preview_page(given)
         assert totals(given) == (shown["count"], shown["files"])
 
 

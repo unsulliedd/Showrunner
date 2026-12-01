@@ -1,6 +1,6 @@
 """The Subtitles place: its rows show the place's subtitle settings with where each value comes from, the row menu
 follows the parent again or makes "as it is" the place's own value, and the file list names each file's work. Work no
-engine can do is left out and said so, in the tab and in Review."""
+engine can do is left out and said so, in the tab and in Preview."""
 
 from __future__ import annotations
 
@@ -93,7 +93,7 @@ def test_review_shows_the_subtitles_group_with_counts_that_add_up(
     open_season(controller, library, qtbot)
     add_language(controller, "de")
     settle(controller, qtbot)
-    shown = controller.review
+    shown = controller.preview
     group = next(g for g in shown["groups"] if g["key"] == "subtitles")
     # Ten translations, and the ten new files only they ask for.
     assert [(line["label"], line["count"]) for line in group["lines"]] == [
@@ -113,7 +113,7 @@ def test_work_no_engine_can_do_is_left_out_and_said_so(
 ) -> None:
     open_season(controller, library, qtbot)
     tracks_before = controller.workspace_tabs[1]["count"]
-    states_before = [r["state"] for r in controller.review["rows"]]
+    states_before = [r["state"] for r in controller.preview["rows"]]
     add_language(controller, "de")
     controller.set_subtitle_choice("sync", "alass")
     settle(controller, qtbot)
@@ -125,7 +125,7 @@ def test_work_no_engine_can_do_is_left_out_and_said_so(
     assert row(controller, "sync")["note"] == ""  # no paired file is added, so nothing asks for a sync
     plan = controller.subtitles["files"][0]["plan"]
     assert [(p["code"], p["cannot"]) for p in plan] == [("DEU", "Ollama is not running")]
-    shown = controller.review
+    shown = controller.preview
     group = next(g for g in shown["groups"] if g["key"] == "subtitles")
     assert group["lines"] == []
     assert group["problems"] == [
@@ -147,9 +147,9 @@ def test_a_file_that_cannot_get_its_subtitle_needs_a_look_and_says_why(
     settle(controller, qtbot)
     plan = controller.subtitles["files"][0]["plan"]
     assert [(p["code"], p["cannot"]) for p in plan] == [("DEU", "no subtitle to translate from")]
-    row = controller.review["rows"][0]
+    row = controller.preview["rows"][0]
     assert (row["state"], row["warning"]) == ("look", "DEU subtitle cannot be made: no subtitle to translate from")
-    assert controller.review["rows"][1]["state"] == "in"
+    assert controller.preview["rows"][1]["state"] == "in"
 
 
 def test_the_place_draws_without_warnings(
@@ -176,7 +176,7 @@ def test_the_place_draws_without_warnings(
     qtbot.waitUntil(lambda: note is not None and note.isVisible())
     assert not shown(load, "subtitleRow_lines").isVisible()  # type: ignore[union-attr]
     assert shown(load, "subtitleRow_sync").isVisible()  # type: ignore[union-attr]
-    load.window.setProperty("place", "review")
+    load.window.setProperty("place", "preview")
     assert load() == []
     assert qt_warnings() == []
 
@@ -200,10 +200,10 @@ def test_subtitles_written_beside_ask_for_no_new_file_and_name_their_file(
     first = library.items[0].file.path
     (plan,) = controller.subtitles["files"][0]["plan"]
     assert plan["steps"] == f"translate → {first.stem}.de.srt"
-    group = next(g for g in controller.review["groups"] if g["key"] == "subtitles")
+    group = next(g for g in controller.preview["groups"] if g["key"] == "subtitles")
     # Ten translations, and no new video for them.
     assert [(line["label"], line["count"]) for line in group["lines"]] == [("Finished subtitles", 10)]
-    detail = controller.review["rows"][0]["detail"]
+    detail = controller.preview["rows"][0]["detail"]
     sentences = [line["text"] for line in detail if line["label"] == "Subtitle files"]
     assert sentences == [f"German: written beside the video as {first.stem}.de.srt."]
     assert next(line for line in detail if line["label"] == "File")["after"] == "Stays as it is"
@@ -220,11 +220,11 @@ def test_a_translation_says_where_cleanup_runs_in_the_file_list_and_review(
 
     def said() -> tuple[str, list[str]]:
         plan = next(p for p in controller.subtitles["files"][0]["plan"] if p["code"] == "DEU")
-        detail = controller.review["rows"][0]["detail"]
+        detail = controller.preview["rows"][0]["detail"]
         cleanup = [line["text"] for line in detail if line["label"] == "Cleanup" and "German" in line["text"]]
         return plan["steps"].split(" → ")[0], cleanup
 
-    # Nothing cleans either side, and Review says so: the reference's hearing-impaired text would be translated.
+    # Nothing cleans either side, and Preview says so: the reference's hearing-impaired text would be translated.
     assert said() == (
         "translate",
         ["No rule set cleans the reference before it is translated · No rule set cleans the German translation"],
@@ -275,7 +275,7 @@ def test_a_bad_new_file_text_blocks_the_subtitle_plans_and_says_why(
     controller.set_subtitle_choice("output", "new-file")
     settle(controller, qtbot)
     assert controller.workspace_tabs[2]["count"] == 0
-    group = next(g for g in controller.review["groups"] if g["key"] == "subtitles")
+    group = next(g for g in controller.preview["groups"] if g["key"] == "subtitles")
     assert group["problems"][0].startswith("The text for new subtitle files")
 
 

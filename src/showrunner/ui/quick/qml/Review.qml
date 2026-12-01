@@ -3,291 +3,409 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import Showrunner
 
-// Review: the run's changes grouped by kind, each with a tick box, what stays as it is, and the one Apply button;
-// beside them one card per file with its own tick box, filtered to all or those that need a look.
+// The Review screen: the place list on the left, in the library's column, and one file's finished subtitle on the
+// right: the header with its place actions, the quality strip, the filters, the edits that no longer fit, the lines,
+// and the keys. `app.review` builds all of it and carries out every action; this only draws and passes keys on.
 Item {
-    id: place
+    id: screen
 
     readonly property var review: app.review
-    // The files opened by hand, by path, so a card stays open when the plan is rebuilt around it.
-    property var opened: ({})
+    // Built only while the screen shows.
+    readonly property var view: visible ? review.view : ({})
+    readonly property var rows: view.rows ?? []
+    property bool unfitShown: false
+    property string note: ""
 
-    objectName: "reviewPlace"
+    objectName: "reviewScreen"
+
+    Connections {
+        target: screen.review
+
+        function onLine_asked(line) {
+            lines.show(line)
+        }
+    }
 
     RowLayout {
         anchors.fill: parent
-        spacing: 0
+        spacing: Theme.panel_gap
 
-        ScrollPane {
-            Layout.preferredWidth: Theme.inspector_width + Theme.space_xl
+        // The place list: show, season, episode, each with its count of lines that need a look.
+        Panel {
+            objectName: "reviewPlaces"
+            Layout.preferredWidth: Theme.library_width
             Layout.fillHeight: true
-            contentWidth: availableWidth
-            clip: true
 
             ColumnLayout {
-                width: parent.width
-                spacing: Theme.space_lg
+                anchors.fill: parent
+                anchors.margins: Theme.space_md
+                spacing: Theme.space_xs
 
-                ColumnLayout {
+                UiText {
+                    text: Strings.t("review.places")
+                    color: Theme.faint
+                    font.pixelSize: Theme.text_xs
+                    font.weight: Font.DemiBold
+                }
+
+                ListView {
+                    id: places
+
                     Layout.fillWidth: true
-                    Layout.margins: Theme.space_lg
-                    Layout.bottomMargin: 0
-                    spacing: Theme.space_xs
+                    Layout.fillHeight: true
+                    clip: true
+                    model: screen.view.places ?? []
+                    boundsBehavior: Flickable.StopAtBounds
+                    ScrollBar.vertical: Scroller {}
 
-                    UiText {
+                    delegate: Rectangle {
+                        required property var modelData
+
+                        width: places.width
+                        height: Theme.row_md
+                        radius: Theme.radius_sm
+                        color: modelData.selected ? Theme.select : "transparent"
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: screen.review.pick_place(parent.modelData.id)
+                        }
+
+                        RowLayout {
+                            anchors.fill: parent
+                            anchors.leftMargin: Theme.space_md + parent.modelData.depth * Theme.space_xl
+                            anchors.rightMargin: Theme.space_md
+                            spacing: Theme.space_sm
+
+                            UiText {
+                                Layout.fillWidth: true
+                                text: parent.parent.modelData.label
+                                elide: Text.ElideRight
+                            }
+
+                            UiText {
+                                visible: parent.parent.modelData.waits > 0
+                                text: Strings.t("review.waits_mark")
+                                color: Theme.change
+                                font.pixelSize: Theme.text_xs
+                            }
+
+                            UiText {
+                                text: parent.parent.modelData.count
+                                color: Theme.faint
+                                font.pixelSize: Theme.text_xs
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Panel {
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+
+            ColumnLayout {
+                anchors.fill: parent
+                anchors.topMargin: Theme.space_lg
+                spacing: Theme.space_md
+
+                // The header: the file, its language and steps, and the place actions.
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    spacing: Theme.space_md
+                    visible: screen.view.head !== undefined
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        text: place.review.title || ""
-                        font.pixelSize: Theme.text_xl
-                        font.weight: Font.Bold
+                        spacing: 0
+
+                        RowLayout {
+                            spacing: Theme.space_md
+
+                            UiText {
+                                objectName: "reviewTitle"
+                                text: (screen.view.head ?? {}).title ?? ""
+                                font.pixelSize: Theme.text_xl
+                                font.weight: Font.DemiBold
+                            }
+
+                            UiText {
+                                text: (screen.view.head ?? {}).language ?? ""
+                                color: Theme.muted
+                            }
+
+                            UiText {
+                                visible: (screen.view.head ?? {}).waits ?? false
+                                text: Strings.t("review.waiting")
+                                color: Theme.change
+                                font.pixelSize: Theme.text_sm
+                            }
+                        }
+
+                        UiText {
+                            Layout.fillWidth: true
+                            text: (screen.view.head ?? {}).line ?? ""
+                            color: Theme.muted
+                            font.pixelSize: Theme.text_sm
+                            wrapMode: Text.WordWrap
+                        }
+
+                        // Which of the file's finished subtitles, when it has several.
+                        Flow {
+                            Layout.fillWidth: true
+                            visible: (screen.view.subtitles ?? []).length > 1
+                            spacing: Theme.space_sm
+
+                            Repeater {
+                                model: screen.view.subtitles ?? []
+
+                                delegate: ActionButton {
+                                    required property int index
+                                    required property var modelData
+
+                                    kind: index === screen.view.which ? "outline" : "ghost"
+                                    size: Theme.row_sm
+                                    text: modelData
+                                    onClicked: screen.review.pick_subtitle(index)
+                                }
+                            }
+                        }
                     }
 
-                    UiText {
-                        Layout.fillWidth: true
-                        text: Strings.t("review.lead")
-                        color: Theme.muted
-                        font.pixelSize: Theme.text_sm
-                        wrapMode: Text.WordWrap
+                    // Fix timing arrives with the timing fixes; its place is kept.
+                    ActionButton {
+                        objectName: "fixTiming"
+                        Layout.alignment: Qt.AlignTop
+                        enabled: false
+                        text: Strings.t("review.fix_timing")
+                        iconName: "down"
+                        iconAfter: true
+                    }
+
+                    ActionButton {
+                        id: revertButton
+
+                        objectName: "revertMenuButton"
+                        Layout.alignment: Qt.AlignTop
+                        text: Strings.t("review.revert")
+                        iconName: "down"
+                        iconAfter: true
+                        onClicked: revertMenu.popup(revertButton, 0, revertButton.height)
+                    }
+
+                    ActionButton {
+                        id: saveButton
+
+                        objectName: "saveMenuButton"
+                        Layout.alignment: Qt.AlignTop
+                        text: Strings.t("review.save")
+                        iconName: "down"
+                        iconAfter: true
+                        onClicked: saveMenu.popup(saveButton, 0, saveButton.height)
                     }
                 }
 
-                Repeater {
-                    model: place.review.groups || []
+                ActionMenu {
+                    id: revertMenu
 
-                    delegate: ReviewGroup {
-                        required property var modelData
+                    actions: [
+                        {"key": "line", "text": Strings.t("review.revert.line"), "enabled": lines.lineIndex() >= 0},
+                        {"key": "file", "text": Strings.t("review.revert.file"), "enabled": screen.view.edited ?? false},
+                        {"key": "place", "text": Strings.t("review.revert.place"), "enabled": true}
+                    ]
+                    onPicked: key => {
+                        if (key === "line")
+                            screen.review.revert_line(lines.lineIndex())
+                        else if (key === "file")
+                            screen.review.revert_file()
+                        else
+                            screen.review.revert_place()
+                    }
+                }
 
-                        Layout.fillWidth: true
-                        Layout.leftMargin: Theme.space_lg
-                        Layout.rightMargin: Theme.space_lg
-                        card: modelData
-                        locked: app.locked
+                ActionMenu {
+                    id: saveMenu
+
+                    actions: [
+                        {"key": "file", "text": Strings.t("review.save.file"), "enabled": true},
+                        {"key": "place", "text": Strings.t("review.save.place"), "enabled": true}
+                    ]
+                    onPicked: key => screen.note = screen.review.save_new_file(key === "place")
+                }
+
+                UiText {
+                    objectName: "reviewNote"
+                    Layout.leftMargin: Theme.space_xl
+                    visible: screen.note !== ""
+                    text: screen.note
+                    color: Theme.muted
+                    font.pixelSize: Theme.text_sm
+                }
+
+                // The quality strip: the report's counts for the lines as they will be written, one chip each, and
+                // under them, on a line of its own, a sync that needs review.
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    spacing: Theme.space_sm
+                    visible: (screen.view.strip ?? []).length > 0
+
+                    Repeater {
+                        model: screen.view.strip ?? []
+
+                        delegate: ActionButton {
+                            required property var modelData
+
+                            size: Theme.row_sm
+                            text: modelData.text
+                            onClicked: screen.review.filter = "look"
+                        }
                     }
                 }
 
                 UiText {
-                    objectName: "skipNote"
+                    objectName: "reviewSync"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space_lg
-                    Layout.rightMargin: Theme.space_lg
-                    Layout.topMargin: -Theme.space_sm
-                    text: Strings.t("review.skip_note")
-                    color: Theme.muted
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    visible: (screen.view.sync ?? "") !== ""
+                    text: screen.view.sync ?? ""
+                    color: Theme.change
                     font.pixelSize: Theme.text_sm
                     wrapMode: Text.WordWrap
                 }
 
-                UiText {
-                    Layout.leftMargin: Theme.space_lg
-                    text: Strings.t("review.stays")
-                    color: Theme.faint
-                    font.pixelSize: Theme.text_xs
-                    font.weight: Font.DemiBold
-                    font.letterSpacing: Theme.stroke
+                Segmented {
+                    objectName: "reviewFilters"
+                    Layout.leftMargin: Theme.space_xl
+                    visible: (screen.view.filters ?? []).length > 0
+                    name: Strings.t("review.filters")
+                    model: screen.view.filters ?? []
+                    current: screen.review.filter
+                    onPicked: key => screen.review.filter = key
                 }
 
-                Flow {
+                // The edits a rerun could not place again, each to put on a line or to drop.
+                Rectangle {
+                    objectName: "reviewUnfit"
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space_lg
-                    Layout.rightMargin: Theme.space_lg
-                    spacing: Theme.space_sm
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    visible: (screen.view.unfit ?? []).length > 0
+                    implicitHeight: unfitColumn.implicitHeight + 2 * Theme.space_sm
+                    radius: Theme.radius_md
+                    color: Theme.change_soft
+                    border.width: Theme.stroke
+                    border.color: Theme.change
 
-                    Repeater {
-                        model: place.review.stays || []
+                    ColumnLayout {
+                        id: unfitColumn
 
-                        delegate: Rectangle {
-                            required property var modelData
+                        anchors.fill: parent
+                        anchors.margins: Theme.space_sm
+                        spacing: Theme.space_xs
 
-                            implicitWidth: stay.implicitWidth + 2 * Theme.space_md
-                            implicitHeight: Theme.pill + Theme.space_xs
-                            radius: Theme.radius_sm
-                            color: "transparent"
-                            border.width: Theme.stroke
-                            border.color: Theme.line_strong
+                        RowLayout {
+                            Layout.fillWidth: true
 
                             UiText {
-                                id: stay
-
-                                anchors.centerIn: parent
-                                text: modelData
-                                color: Theme.muted
+                                Layout.fillWidth: true
+                                text: screen.view.unfit_text ?? ""
                                 font.pixelSize: Theme.text_sm
+                            }
+
+                            ActionButton {
+                                kind: "ghost"
+                                size: Theme.row_sm
+                                text: screen.unfitShown ? Strings.t("review.unfit_hide") : Strings.t("review.unfit_show")
+                                onClicked: screen.unfitShown = !screen.unfitShown
+                            }
+                        }
+
+                        Repeater {
+                            model: screen.unfitShown ? (screen.view.unfit ?? []) : []
+
+                            delegate: RowLayout {
+                                required property var modelData
+
+                                Layout.fillWidth: true
+                                spacing: Theme.space_md
+
+                                UiText {
+                                    Layout.fillWidth: true
+                                    text: Strings.f("review.unfit_line", {"after": modelData.after, "before": modelData.before})
+                                    font.pixelSize: Theme.text_sm
+                                    wrapMode: Text.WordWrap
+                                }
+
+                                ActionButton {
+                                    size: Theme.row_sm
+                                    enabled: lines.lineIndex() >= 0
+                                    text: Strings.t("review.unfit_place")
+                                    onClicked: screen.review.place_unfit(modelData.number, lines.lineIndex())
+                                }
+
+                                ActionButton {
+                                    kind: "ghost"
+                                    size: Theme.row_sm
+                                    text: Strings.t("review.unfit_drop")
+                                    onClicked: screen.review.drop_unfit(modelData.number)
+                                }
                             }
                         }
                     }
                 }
 
                 UiText {
+                    objectName: "reviewEmpty"
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
                     Layout.fillWidth: true
-                    Layout.leftMargin: Theme.space_lg
-                    Layout.rightMargin: Theme.space_lg
-                    visible: app.apply_message !== ""
-                    text: app.apply_message
-                    color: Theme.change
-                    font.pixelSize: Theme.text_sm
+                    visible: (screen.view.empty ?? "") !== ""
+                    text: screen.view.empty ?? ""
+                    color: Theme.muted
                     wrapMode: Text.WordWrap
                 }
 
-                ActionButton {
-                    objectName: "applyButton"
+                LineList {
+                    id: lines
+
+                    objectName: "reviewLines"
                     Layout.fillWidth: true
-                    Layout.margins: Theme.space_lg
-                    Layout.topMargin: 0
-                    size: Theme.row_lg
-                    kind: "primary"
-                    iconName: "check"
-                    enabled: app.can_apply
-                    text: app.applying ? Strings.t("review.applying") : (place.review.apply_text || "")
-                    onClicked: app.apply()
-
-                    Tip {
-                        visible: parent.hovered
-                        text: Strings.t("review.apply_tip")
-                    }
-                }
-            }
-        }
-
-        Rectangle {
-            Layout.preferredWidth: Theme.stroke
-            Layout.fillHeight: true
-            color: Theme.line
-        }
-
-        ColumnLayout {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            spacing: Theme.space_md
-
-            RowLayout {
-                Layout.fillWidth: true
-                Layout.margins: Theme.space_lg
-                Layout.bottomMargin: 0
-                spacing: Theme.space_sm
-
-                Repeater {
-                    model: place.review.filters || []
-
-                    delegate: ActionButton {
-                        required property var modelData
-
-                        objectName: "filter_" + modelData.key
-                        kind: app.review_filter === modelData.key ? "outline" : "ghost"
-                        size: Theme.row_sm
-                        checkable: true
-                        checked: app.review_filter === modelData.key
-                        text: modelData.label + " " + modelData.count
-                        onClicked: app.review_filter = modelData.key
-
-                        Tip {
-                            visible: parent.hovered
-                            text: Strings.t("review.filter_tip." + modelData.key)
-                        }
-                    }
+                    Layout.fillHeight: true
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    rows: screen.rows
+                    actions: screen.review
                 }
 
-                Item {
+                // The keys, in a line under the lines and in full in Help.
+                RowLayout {
                     Layout.fillWidth: true
-                }
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    Layout.bottomMargin: Theme.space_md
+                    visible: screen.rows.length > 0
+                    spacing: Theme.space_md
 
-                ActionButton {
-                    id: expandAll
-
-                    property bool open: false
-
-                    objectName: "expandAll"
-
-                    kind: "ghost"
-                    size: Theme.row_sm
-                    text: open ? Strings.t("review.fold_all") : Strings.t("review.expand_all")
-                    // Every card follows again; a card opened or folded by hand after this keeps its own state.
-                    onClicked: {
-                        open = !open
-                        place.opened = ({})
+                    UiText {
+                        objectName: "reviewKeys"
+                        Layout.fillWidth: true
+                        text: Strings.t("review.keys")
+                        color: Theme.faint
+                        font.pixelSize: Theme.text_xs
+                        wrapMode: Text.WordWrap
                     }
 
-                    Tip {
-                        visible: parent.hovered
-                        text: Strings.t("review.expand_tip")
+                    HelpTip {
+                        objectName: "reviewKeysTip"
+                        topic: "review_keys"
                     }
                 }
-            }
-
-            ListView {
-                id: files
-
-                objectName: "reviewFiles"
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                Layout.leftMargin: Theme.space_lg
-                Layout.rightMargin: Theme.space_lg
-                clip: true
-                spacing: Theme.space_sm
-                boundsBehavior: Flickable.StopAtBounds
-                // A count, not the rows: new rows of the same batch then update the cards in place, so the list
-                // keeps its scroll position after a choice.
-                model: (place.review.rows || []).length
-                // Another batch starts at the top, even with as many rows as the last one.
-                readonly property string firstPath: (place.review.rows || []).length > 0 ? (place.review.rows || [])[0].path : ""
-                onFirstPathChanged: positionViewAtBeginning()
-
-                delegate: Column {
-                    id: entry
-
-                    required property int index
-                    readonly property var modelData: place.review.rows[index]
-
-                    width: files.width
-                    spacing: Theme.space_sm
-
-                    // A season's divider above the first of its episodes: its name between two rules.
-                    RowLayout {
-                        objectName: "seasonDivider"
-                        width: parent.width
-                        height: Theme.row_sm
-                        visible: entry.modelData.season !== ""
-                        spacing: Theme.space_sm
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.stroke
-                            color: Theme.line
-                        }
-
-                        UiText {
-                            text: entry.modelData.season
-                            color: Theme.muted
-                            font.pixelSize: Theme.text_xs
-                            font.weight: Font.DemiBold
-                        }
-
-                        Rectangle {
-                            Layout.fillWidth: true
-                            implicitHeight: Theme.stroke
-                            color: Theme.line
-                        }
-                    }
-
-                    ReviewFile {
-                        width: parent.width
-                        file: entry.modelData
-                        expanded: place.opened[entry.modelData.path] ?? expandAll.open
-                        locked: app.locked
-                        onToggled: {
-                            const next = Object.assign({}, place.opened)
-                            next[entry.modelData.path] = !expanded
-                            place.opened = next
-                        }
-                    }
-                }
-
-                ScrollBar.vertical: Scroller {}
-            }
-
-            Placeholder {
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                visible: files.count === 0
-                title: Strings.t("review.no_files")
             }
         }
     }

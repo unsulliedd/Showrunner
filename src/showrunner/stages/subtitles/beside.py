@@ -167,6 +167,11 @@ def reads_as_original(result: Path, original: Path, language: Language | None) -
         return False
 
 
+def reads_as_cues(path: Path, wanted: list[Cue], language: Language | None) -> bool:
+    """Whether the file at `path` holds these cues; False where it cannot be read."""
+    return _reads_as(path, wanted, language)
+
+
 def _reads_as(path: Path, wanted: list[Cue], language: Language | None) -> bool:
     try:
         return read_cues(path, language) == wanted

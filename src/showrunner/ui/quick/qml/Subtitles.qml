@@ -664,6 +664,7 @@ Item {
 
                                 FileMenu {
                                     path: file.modelData.path
+                                    review: true
                                 }
 
                                 RowLayout {

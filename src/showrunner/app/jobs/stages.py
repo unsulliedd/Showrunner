@@ -44,6 +44,7 @@ from showrunner.stages.subtitles.beside import (
     written_before,
 )
 from showrunner.stages.subtitles.clean import clean_runner
+from showrunner.stages.subtitles.plan import EditsOf
 from showrunner.stages.subtitles.quality import check
 from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.quality import report_path as quality_path
@@ -285,9 +286,11 @@ def subtitle_plan(
     syncs: SyncSupport | None = None,
     ai: AiModels | None = None,
     results: ResultStore | None = None,
+    edits: EditsOf | None = None,
 ) -> SubtitlePlan:
     """The file's subtitle plan; with `results`, a new file an earlier run wrote is checked against the kept result, so
-    one that changed is planned again under the next free number."""
+    one that changed is planned again under the next free number. `edits` gives each finished subtitle the user's
+    work, which makes it a planned change until it is written."""
     return plan_subtitles(
         item,
         profile.for_stage("subtitles"),
@@ -298,6 +301,8 @@ def subtitle_plan(
         syncs=None if syncs is None else dict(syncs),
         ai=ai,
         kept_as=results.reads_as if results is not None else None,
+        edits_of=edits,
+        own_earlier=results.own_earlier if results is not None else None,
     )
 
 
@@ -390,12 +395,16 @@ class MuxStage:
     ai: AiModels | None = None  # the AI models, while a server answers
     # Not a setting of the batch, so not part of the stamp; tests put a stand-in for the shell here.
     recycle: Callable[[Sequence[Path]], None] = field(default=recycle, repr=False, compare=False)
+    # The user's work on the finished subtitles; read at each plan, so not part of the stamp.
+    edits: EditsOf | None = field(default=None, repr=False, compare=False)
 
     id: ClassVar[str] = "mux"
     remuxes: ClassVar[bool] = True
 
     def plan(self, item: MediaItem, profile: Profile) -> StagePlan:
-        subtitles = subtitle_plan(item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai)
+        subtitles = subtitle_plan(
+            item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai, edits=self.edits
+        )
         result = plan_mux(
             item,
             profile.for_stage(self.id),
@@ -404,7 +413,10 @@ class MuxStage:
             profile.for_stage("naming"),
             source=self.source,
             # The subtitles written beside the video stay out of the new file.
-            finished=[(finished, self.results.final(subtitles, finished)) for finished in subtitles.into_video],
+            finished=[
+                (finished, self.results.edited(subtitles, finished, finished.edits))
+                for finished in subtitles.into_video
+            ],
         )
         if result is None:
             return StagePlan(self.id, PlanState.UNCHANGED)
@@ -458,6 +470,8 @@ class SubtitlesStage:
     recycle: Callable[[Sequence[Path]], None] = field(default=recycle, repr=False, compare=False)
     # The OCR program, whose model is part of the name a reference read by OCR is kept under; it does not change a plan.
     tesseract: Path | None = field(default=None, repr=False, compare=False)
+    # The user's work on the finished subtitles; read at each plan, so not part of the stamp.
+    edits: EditsOf | None = field(default=None, repr=False, compare=False)
     # Part of the stamp of a preview, unlike the runners themselves: what can run decides the plan.
     available: tuple[StepKind, ...] = field(init=False)
 
@@ -470,7 +484,7 @@ class SubtitlesStage:
 
     def plan(self, item: MediaItem, profile: Profile) -> StagePlan:
         result = subtitle_plan(
-            item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai, self.results
+            item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai, self.results, self.edits
         )
         if result.finished:
             return StagePlan(self.id, PlanState.CHANGES, result, writes=True, needs_remux=bool(result.into_video))
@@ -612,14 +626,18 @@ class SubtitlesStage:
                     return StepResult(False, failed)
                 source = output
             if finished.steps:
-                keep_quality(store, store.final(work, finished), finished.language)
+                # The user's edits laid over the steps' result, in a file of its own; the report counts what is written.
+                edited = store.write_edited(work, finished, finished.edits)
+                if edited is None:
+                    return StepResult(False, f"{BesideFailure.WRITE.value}: {store.final(work, finished).name}")
+                keep_quality(store, edited, finished.language)
         # Nothing approves in this version: a plan waits only where approval is registered as available.
         if work.waits:
             return StepResult(False, f"{NOT_AVAILABLE}: {APPROVAL}")
         for number, finished in enumerate(work.finished):
             if finished.target is None or number in settled:
                 continue
-            result = store.final(work, finished)
+            result = store.edited(work, finished, finished.edits)
             # A new file beside a subtitle that came out as it went in (already in sync, nothing to clean) would only
             # copy it: no change was asked for, so no file is written. A replacement of it is left as it is anyway.
             if finished.paired is not None and reads_as_original(result, finished.paired.path, finished.language):
@@ -633,7 +651,7 @@ class SubtitlesStage:
                     result,
                     finished.target,
                     finished.language,
-                    replaces=finished.replaces,
+                    replaces=finished.replaces or finished.overwrites,
                     recycle=self.recycle,
                 )
             except BesideError as error:
@@ -699,6 +717,7 @@ def pipeline(
     ffmpeg: Path | None = None,
     ai: AiModels | None = None,
     sync_programs: Mapping[str, Path] | None = None,
+    edits: EditsOf | None = None,
 ) -> tuple[Stage, ...]:
     """The stages in the order they run. A stage whose program is missing is left out, so its features are off
     and nothing else; a new stage is one more entry here. On a file Mux remuxes it writes the header as well and
@@ -708,17 +727,20 @@ def pipeline(
     choose from, the user's rule store's by default. `tesseract` is the OCR program, and with it the models it has
     decide which picture tracks can be read. `ffmpeg` is what syncing against the audio and moving the reference's
     starts to its speech need. `ai` are the AI models while a server answers; without them AI work is left out.
-    `sync_programs` are the executables found, by dependency id, of the sync engines that run a program."""
+    `sync_programs` are the executables found, by dependency id, of the sync engines that run a program. `edits` gives
+    the plans the user's work on each finished subtitle."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
     sync, syncs = sync_runners(ffmpeg, sync_programs) if runners is None else ({}, None)
     reading = reading_runners(programs.mkvextract, tesseract)
     engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg)} if runners is None else runners
-    subtitles = SubtitlesStage(results, engines, cleanup, models, syncs, ai, tesseract=tesseract)
+    subtitles = SubtitlesStage(results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits)
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:
-        mux = MuxStage(programs.mkvmerge, programs, source, results, subtitles.available, cleanup, models, syncs, ai)
+        mux = MuxStage(
+            programs.mkvmerge, programs, source, results, subtitles.available, cleanup, models, syncs, ai, edits=edits
+        )
         stages.append(mux)
     if mkvpropedit is not None:
         stages.append(MetadataStage(mkvpropedit, programs, source, subtitles.available, cleanup, models, syncs, ai))

@@ -116,7 +116,7 @@ def preview(
     """Plan every stage for each item. `blocked` holds the ids of stages whose options have a problem: such a
     stage is planned for no file, and the stages that read its options see them asking for nothing, so a broken
     rule cannot drive another stage's plan. `left_out` holds the groups this run leaves out, planned as if their
-    options were empty; Review shows what a left-out group would do from a second preview with every group in.
+    options were empty; Preview shows what a left-out group would do from a second preview with every group in.
     Without `stamped` no file is read: the plans are pure, every stamp is None and no file counts as missing or
     finished before, which suits a plan that follows each choice; Apply needs a stamped preview."""
     key = options_key(profile, stages, blocked, left_out)

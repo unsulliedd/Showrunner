@@ -1,4 +1,4 @@
-"""The kinds of planned change Review shows as groups, each of which a run can leave out.
+"""The kinds of planned change Preview shows as groups, each of which a run can leave out.
 
 A group is not a stage: Metadata writes the default and forced flags the track rules choose, and a remux writes the
 names Metadata chooses. So a group is left out by planning with its options asking for nothing, as if they were

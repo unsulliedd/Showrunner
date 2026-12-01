@@ -3,7 +3,7 @@ import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import Showrunner
 
-// One file in Review: a tick box (unticked, the file is skipped this time and stays planned), what changes in it
+// One file in Preview: a tick box (unticked, the file is skipped this time and stays planned), what changes in it
 // and a mark per kind. An excluded file has no box: it is dashed, greyed, marked with the no-entry sign and has
 // Include. Opened, the card shows its tracks, defaults, file, title, track names, flags and languages before and
 // after; a row of an unticked kind says so and is muted.
@@ -56,7 +56,7 @@ Item {
                 ticked: !card.unticked
                 enabled: !card.locked
                 label: card.file.title
-                tip: Strings.t("review.tick_file")
+                tip: Strings.t("preview.tick_file")
                 onFlipped: on => app.set_file_in_run(card.file.path, on)
             }
 
@@ -71,8 +71,8 @@ Item {
                 implicitWidth: Theme.row_sm
                 implicitHeight: Theme.row_sm
                 iconName: card.expanded ? "down" : "right"
-                label: card.expanded ? Strings.t("review.fold") : Strings.t("review.open")
-                tip: card.expanded ? Strings.t("tip.review_fold") : Strings.t("tip.review_open")
+                label: card.expanded ? Strings.t("preview.fold") : Strings.t("preview.open")
+                tip: card.expanded ? Strings.t("tip.preview_fold") : Strings.t("tip.preview_open")
                 onClicked: card.toggled()
             }
 
@@ -106,7 +106,7 @@ Item {
 
             UiText {
                 Layout.fillWidth: true
-                text: card.excluded ? Strings.t("review.file.excluded") : card.file.summary
+                text: card.excluded ? Strings.t("preview.file.excluded") : card.file.summary
                 color: card.excluded ? Theme.faint : Theme.muted
                 font.pixelSize: Theme.text_sm
             }
@@ -191,7 +191,7 @@ Item {
                             id: tag
 
                             anchors.centerIn: parent
-                            text: Strings.t("review.left_out_tag")
+                            text: Strings.t("preview.left_out_tag")
                             color: Theme.faint
                             font.pixelSize: Theme.text_xs
                         }
@@ -219,13 +219,13 @@ Item {
                         kind: "outline"
                         size: Theme.row_sm
                         enabled: !card.locked
-                        text: Strings.t("review.sync.accept")
-                        Accessible.description: Strings.t("review.sync.accept_tip")
+                        text: Strings.t("preview.sync.accept")
+                        Accessible.description: Strings.t("preview.sync.accept_tip")
                         onClicked: app.accept_sync(card.file.path, modelData.accept)
 
                         Tip {
                             visible: parent.hovered
-                            text: Strings.t("review.sync.accept_tip")
+                            text: Strings.t("preview.sync.accept_tip")
                         }
                     }
 
@@ -234,12 +234,12 @@ Item {
                         kind: "outline"
                         size: Theme.row_sm
                         text: Strings.t("file.open")
-                        Accessible.description: Strings.t("review.sync.open_tip")
+                        Accessible.description: Strings.t("preview.sync.open_tip")
                         onClicked: app.open_sync(card.file.path, modelData.accept)
 
                         Tip {
                             visible: parent.hovered
-                            text: Strings.t("review.sync.open_tip")
+                            text: Strings.t("preview.sync.open_tip")
                         }
                     }
                 }
@@ -333,5 +333,6 @@ Item {
 
     FileMenu {
         path: card.file.path
+        review: true
     }
 }

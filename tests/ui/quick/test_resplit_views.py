@@ -22,7 +22,7 @@ from showrunner.stages.subtitles import (
     SyncEngine,
 )
 from showrunner.stages.subtitles.resplit_ai import ResplitReport, write_report
-from showrunner.ui.quick import review
+from showrunner.ui.quick import preview
 from showrunner.ui.quick.jobs import resplit_text, window_text
 
 ENGLISH = Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties())
@@ -38,7 +38,7 @@ def plan(resplit: Step) -> tuple[SubtitlePlan, FinishedSubtitle]:
 
 @pytest.fixture
 def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ResultStore:
-    monkeypatch.setattr(review, "results_dir", lambda: tmp_path)
+    monkeypatch.setattr(preview, "results_dir", lambda: tmp_path)
     return ResultStore(tmp_path)
 
 

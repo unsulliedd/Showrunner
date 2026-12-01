@@ -1,5 +1,5 @@
 """Exclude and Include: a place out of every run, saved with the workspace. A folder excludes everything inside it, a
-place inside can be included again on its own, and Discard, the counts, Review, the menu, the header and the palette
+place inside can be included again on its own, and Discard, the counts, Preview, the menu, the header and the palette
 follow."""
 
 from __future__ import annotations
@@ -64,7 +64,7 @@ def test_excluding_a_season_marks_it_and_its_episodes_and_takes_them_out_of_the_
     assert (controller.change_count, controller.change_text) == (0, "Nothing to change yet")
     assert controller.needs_look == looks - 1  # Episode Seven no longer needs a look
     assert not controller.can_apply
-    assert [t["count"] for t in controller.workspace_tabs if t["key"] in ("tracks", "names", "review")] == [0, 0, 0]
+    assert [t["count"] for t in controller.workspace_tabs if t["key"] in ("tracks", "names", "preview")] == [0, 0, 0]
     controller.exclude_place(False)
     assert not marked(controller, season_of(controller, library))
     assert (controller.change_count, controller.needs_look) == (changes, looks)
@@ -159,11 +159,11 @@ def test_review_lists_an_excluded_file_apart_from_an_unticked_one(
     every = controller.change_count
     controller.exclude_file(path_of(library, 2), True)
     controller.set_file_in_run(path_of(library, 3), False)
-    rows = {r["path"]: r for r in controller.review["rows"]}
+    rows = {r["path"]: r for r in controller.preview["rows"]}
     assert (rows[path_of(library, 2)]["state"], rows[path_of(library, 3)]["state"]) == ("excluded", "out")
     assert controller.change_count < every
-    assert [f["key"] for f in controller.review["filters"]] == ["all", "look"]  # no filter by the run any more
-    assert controller.review["apply_text"] == "Apply 1 of 1 kind to 8 files"
+    assert [f["key"] for f in controller.preview["filters"]] == ["all", "look"]  # no filter by the run any more
+    assert controller.preview["apply_text"] == "Apply 1 of 1 kind to 8 files"
     # Unticking is not saved and no part of exclusion: putting the file back leaves the excluded one out.
     controller.set_file_in_run(path_of(library, 3), True)
     assert controller.left_out.empty
@@ -180,6 +180,7 @@ def test_the_menu_and_the_palette_offer_exclude_or_include(
     assert [a["key"] for a in controller.place_actions] == [
         "open",
         "show",
+        "review",
         "discard",
         "keep",
         "exclude",
@@ -192,6 +193,7 @@ def test_the_menu_and_the_palette_offer_exclude_or_include(
     assert [(a["key"], a["text"]) for a in controller.place_actions] == [
         ("open", "Open"),
         ("show", "Show in folder"),
+        ("review", "Open in Review"),
         ("discard", "Discard changes"),
         ("keep", "Keep these files as they are"),
         ("include", "Include"),
@@ -232,7 +234,7 @@ def test_the_right_click_menu_and_the_header_exclude_and_the_row_shows_the_mark(
     menu = _named(window, "libraryMenu")
     _click(window, _row(root, season), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
-    entry = _evaluate(menu, "itemAt(4)")
+    entry = _evaluate(menu, "itemAt(5)")
     assert (entry.property("text"), entry.property("enabled")) == ("Exclude", True)
     _click(window, entry)
     qtbot.waitUntil(lambda: controller.place_excluded)

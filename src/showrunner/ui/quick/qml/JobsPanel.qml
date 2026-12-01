@@ -112,6 +112,11 @@ Item {
                 Accessible.role: Accessible.ListItem
                 Accessible.name: modelData.file + " " + modelData.time
 
+                FileMenu {
+                    path: row.modelData.path
+                    review: true
+                }
+
                 // A rule between files, so a long list stays easy to follow.
                 Rectangle {
                     anchors.left: parent.left
@@ -264,13 +269,13 @@ Item {
                                 objectName: "acceptJobSync"
                                 kind: "outline"
                                 size: Theme.row_sm
-                                text: Strings.t("review.sync.accept")
+                                text: Strings.t("preview.sync.accept")
                                 Accessible.description: Strings.f("jobs.sync.accept", { language: look.modelData.language })
                                 onClicked: app.jobs.accept_sync(look.modelData.position, look.modelData.number)
 
                                 Tip {
                                     visible: parent.hovered
-                                    text: Strings.t("review.sync.accept_tip")
+                                    text: Strings.t("preview.sync.accept_tip")
                                 }
                             }
 
@@ -288,7 +293,7 @@ Item {
 
                                 Tip {
                                     visible: parent.hovered
-                                    text: Strings.t("review.sync.open_tip")
+                                    text: Strings.t("preview.sync.open_tip")
                                 }
                             }
                         }

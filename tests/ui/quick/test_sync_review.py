@@ -1,4 +1,4 @@
-"""A sync that needs review, from its plan through a run to what each view says: the file list, Review and its Accept
+"""A sync that needs review, from its plan through a run to what each view says: the file list, Preview and its Accept
 and Open, the library's Needs a look mark and the Jobs drawer; and a changed threshold judging the kept result again
 without the engine."""
 
@@ -23,9 +23,9 @@ from showrunner.stages.subtitles import StepKind, SubtitlePlan
 from showrunner.stages.subtitles.sync import sync_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, Setting, SyncOutcome, SyncRequest
-from showrunner.ui.quick import review
+from showrunner.ui.quick import preview
 from showrunner.ui.quick.jobs import JobProgress
-from showrunner.ui.quick.review import subtitle_work
+from showrunner.ui.quick.preview import subtitle_work
 from showrunner.ui.quick.window import WindowController
 
 from .test_choices import open_season, settle
@@ -51,7 +51,7 @@ class Engine:
 
 @pytest.fixture
 def results(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(review, "results_dir", lambda: tmp_path / "results")
+    monkeypatch.setattr(preview, "results_dir", lambda: tmp_path / "results")
     return tmp_path / "results"
 
 
@@ -96,7 +96,7 @@ def plan_line(controller: WindowController) -> dict[str, Any]:
 
 
 def review_card(controller: WindowController, path: Path) -> dict[str, Any]:
-    return next(row for row in controller.review["rows"] if row.get("path") == str(path))
+    return next(row for row in controller.preview["rows"] if row.get("path") == str(path))
 
 
 def sync_line(card: dict[str, Any]) -> dict[str, Any]:
@@ -181,7 +181,7 @@ def test_the_jobs_drawer_says_what_the_sync_found_and_offers_accept_and_open(
     # The drawer's job keeps the file under Needs a look, whatever its next plan holds.
     controller.model.set_job_looks(job.looks())
     assert controller.model.dot(path) == "needs_look"
-    assert review.accept_sync(job.subtitle_work(0), 0)  # type: ignore[arg-type]
+    assert preview.accept_sync(job.subtitle_work(0), 0)  # type: ignore[arg-type]
     assert job.view(3.0)["rows"][0]["looks"] == []
     assert job.looks() == set()
 
@@ -238,12 +238,12 @@ def test_accept_in_the_jobs_drawer_and_on_a_review_card_clears_the_mark(
     assert controller.model.dot(path) != "needs_look"
     assert _visible(root, "acceptJobSync") == []
 
-    # The engine runs again: a new result, which needs a look again, here on Review's card.
+    # The engine runs again: a new result, which needs a look again, here on Preview's card.
     run_sync(results, work, Engine(), tmp_path)
     controller.workspace.mark_files()
     assert controller.model.dot(path) == "needs_look"
     load.window.setProperty("drawerOpen", False)
-    load.window.setProperty("place", "review")
+    load.window.setProperty("place", "preview")
     assert load() == []
     _click(load.window, _visible(root, "expand")[0])
     assert load() == []
