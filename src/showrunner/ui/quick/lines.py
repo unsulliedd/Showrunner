@@ -25,7 +25,8 @@ from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
 from showrunner.stages.subtitles.read import track_cues
 from showrunner.tools.cleanit import CueResult, RuleBook
 from showrunner.ui.i18n.catalog import tr, tr_plural
-from showrunner.ui.quick.review import ai_model, missing_phases, track_text
+from showrunner.ui.quick.jobs import quality_text
+from showrunner.ui.quick.review import ai_model, missing_phases, subtitle_work, track_text
 from showrunner.ui.quick.subtitles import STAGE, set_label, unavailable
 from showrunner.ui.quick.tracks import code
 from showrunner.ui.quick.workspace import Workspace
@@ -214,9 +215,17 @@ class LinesPanel(QObject):
         return (), tr("lines.not_cleaned")
 
     def _build(self) -> dict[str, Any]:
+        # What the last run's checks found in the file's finished subtitles, also for a video with no subtitle to
+        # show (one read by OCR); the cues below are the subtitle before its work, so the findings are not marked on
+        # them.
+        focus = self._workspace.focus or (self._workspace.items[0] if self._workspace.items else None)
+        file = next((f for f in self._workspace.current_files() if focus and f.item.file.path == focus.file.path), None)
+        work = subtitle_work(file)
+        looks = set(quality_text(work, looks=True)) if work is not None else set()
+        quality = [{"text": t, "look": t in looks} for t in quality_text(work)] if work is not None else []
         found = self._current()
         if found is None:
-            return {"empty": tr("lines.none"), "languages": [], "rows": []}
+            return {"empty": tr("lines.none"), "languages": [], "rows": [], "quality": quality}
         item, shown = found
         every = shown_in(item)
         languages = [{"label": s.label, "name": s.name, "current": s == shown} for s in every]
@@ -224,7 +233,7 @@ class LinesPanel(QObject):
         book = self._rules.book()
         effect = self._effect(item, shown, names, book)
         if effect is None:
-            return {"empty": self._missing(item, shown), "languages": languages, "rows": []}
+            return {"empty": self._missing(item, shown), "languages": languages, "rows": [], "quality": quality}
         return {
             "empty": "",
             "file": shown.name,
@@ -234,6 +243,7 @@ class LinesPanel(QObject):
             "summary": self._summary(effect) if names else why,
             "rows": [_row(result) for result in effect.results[:_SHOWN]],
             "more": max(0, len(effect.results) - _SHOWN),
+            "quality": quality,
         }
 
     def _missing(self, item: MediaItem, shown: Shown) -> str:

@@ -72,6 +72,12 @@ class AppSettings:
     # windows save little time and cost more when one falls back.
     translate_window: int = 40
     translate_context: int = 5
+    # Which findings of a finished subtitle's quality report make its file need a look; one switched off is still
+    # counted where the report shows.
+    flag_too_fast: bool = True
+    flag_too_short: bool = True
+    flag_overlaps: bool = True
+    flag_ai_fell_back: bool = True  # windows a translation or a re-split with AI could not use
 
 
 def with_recent(recent: dict[str, str], folders: Iterable[str], when: datetime) -> dict[str, str]:

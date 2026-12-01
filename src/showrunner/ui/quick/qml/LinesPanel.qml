@@ -12,6 +12,7 @@ Item {
     readonly property var view: app.lines
     readonly property var rows: view.rows ?? []
     readonly property var languages: view.languages ?? []
+    readonly property var quality: view.quality ?? []
 
     objectName: "linesPanel"
 
@@ -44,6 +45,34 @@ Item {
                     size: Theme.row_sm
                     text: modelData.label
                     onClicked: app.pick_lines_file(index)
+                }
+            }
+        }
+
+        // What the last run's checks found in the file's finished subtitles.
+        ColumnLayout {
+            objectName: "linesQuality"
+            Layout.fillWidth: true
+            visible: panel.quality.length > 0
+            spacing: Theme.space_xs
+
+            UiText {
+                text: Strings.t("lines.quality")
+                font.pixelSize: Theme.text_sm
+                font.weight: Font.DemiBold
+            }
+
+            Repeater {
+                model: panel.quality
+
+                delegate: UiText {
+                    required property var modelData
+
+                    Layout.fillWidth: true
+                    text: modelData.text
+                    color: modelData.look ? Theme.change : Theme.muted
+                    font.pixelSize: Theme.text_sm
+                    wrapMode: Text.WordWrap
                 }
             }
         }

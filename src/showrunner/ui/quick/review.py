@@ -22,6 +22,7 @@ from showrunner.app.jobs.groups import ChangeGroup
 from showrunner.app.jobs.preview import FileOutcome, FilePreview
 from showrunner.app.jobs.results import ResultStore
 from showrunner.app.profiles.profile import Profile
+from showrunner.app.settings.app_settings import AppSettings, load_settings
 from showrunner.app.storage.paths import results_dir
 from showrunner.core.language import Language
 from showrunner.core.media import Episode, MediaItem
@@ -42,6 +43,7 @@ from showrunner.stages.subtitles import (
 )
 from showrunner.stages.subtitles.beside import numbered_of, reads_as_original, written_before
 from showrunner.stages.subtitles.plan import PGS
+from showrunner.stages.subtitles.quality import QualityReport
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.starts import StartsReport
 from showrunner.stages.subtitles.sync import STRETCH, SyncReport
@@ -345,6 +347,52 @@ def kept_resplit(
     """What the re-split with AI of the finished subtitle did when it last ran, or has done so far while it runs; None
     before it has run, or for one re-split by timing."""
     return (store or ResultStore(results_dir())).resplit_report(plan, finished)
+
+
+def kept_quality(
+    plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None
+) -> QualityReport | None:
+    """The checks of the finished subtitle's result, once it ran; None before."""
+    return (store or ResultStore(results_dir())).quality_report(plan, finished)
+
+
+def quality_found(report: QualityReport) -> str:
+    """ "3 cues too fast to read · 1 overlap"; empty where every cue passed."""
+    found = (
+        ("subtitles.quality.too_fast", report.too_fast),
+        ("subtitles.quality.too_short", report.too_short),
+        ("subtitles.quality.overlaps", report.overlaps),
+    )
+    return f" {tr('status.separator')} ".join(tr_plural(key, len(cues)) for key, cues in found if cues)
+
+
+def flagged(report: QualityReport | None, settings: AppSettings) -> bool:
+    """Whether the checks found a kind of problem the Settings switches count as needing a look."""
+    return report is not None and bool(
+        (settings.flag_too_fast and report.too_fast)
+        or (settings.flag_too_short and report.too_short)
+        or (settings.flag_overlaps and report.overlaps)
+    )
+
+
+def ai_flagged(translated: TranslateReport | None, split: ResplitReport | None, settings: AppSettings) -> bool:
+    """Whether a window of the translation or the re-split with AI fell back, while that counts as needing a look."""
+    return settings.flag_ai_fell_back and (
+        (translated is not None and translated.needs_review)
+        or (split is not None and split.finished and bool(split.by_timing))
+    )
+
+
+def quality_looks(plan: SubtitlePlan, store: ResultStore | None = None) -> bool:
+    """Whether a finished subtitle of the plan needs a look by its quality report: a finding, or an AI window that fell
+    back, of a kind the Settings switches count."""
+    store = store or ResultStore(results_dir())
+    settings = load_settings().value
+    return any(
+        flagged(store.quality_report(plan, finished), settings)
+        or ai_flagged(store.translate_report(plan, finished), store.resplit_report(plan, finished), settings)
+        for finished in plan.finished
+    )
 
 
 def resplit_step(finished: FinishedSubtitle) -> Step | None:
@@ -826,6 +874,13 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
             found = resplit_found(resplit, kept_resplit(work, finished))
             sentence = tr("review.subtitle.resplit", language=language, found=found)
             rows.append({**_line("file", "", "", out), "label": tr("review.detail.resplit"), "text": sentence})
+        if work is not None and (quality := kept_quality(work, finished)) is not None and quality.problems:
+            language = finished.language.name if finished.language is not None else tr("tracks.no_language")
+            key = (
+                "review.subtitle.quality" if flagged(quality, load_settings().value) else "review.subtitle.quality_info"
+            )
+            sentence = tr(key, language=language, found=quality_found(quality))
+            rows.append({**_line("file", "", "", out), "label": tr("review.detail.quality"), "text": sentence})
     for finished in work.written_earlier if work is not None else ():
         label = tr("review.detail.subtitle_files") if not rows else ""
         sentence = written_earlier(finished)

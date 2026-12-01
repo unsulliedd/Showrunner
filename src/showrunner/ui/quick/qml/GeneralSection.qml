@@ -2,7 +2,8 @@ import QtQuick
 import QtQuick.Layouts
 import Showrunner
 
-// General: how Showrunner starts and the window's language. Where originals go is kept with each profile.
+// General: how Showrunner starts, the window's language and which findings of a subtitle's quality report make a
+// file need a look. Where originals go is kept with each profile.
 SettingsPage {
     id: page
 
@@ -35,6 +36,40 @@ SettingsPage {
 
     Hint {
         text: Strings.t("prefs.general.language_hint")
+    }
+
+    SettingLabel {
+        Layout.topMargin: Theme.space_lg
+        text: Strings.t("prefs.general.looks")
+    }
+
+    Hint {
+        text: Strings.t("prefs.general.looks_hint")
+    }
+
+    // One switch per kind of finding in a subtitle's quality report.
+    Repeater {
+        model: ["too_fast", "too_short", "overlaps", "ai_fell_back"]
+
+        delegate: RowLayout {
+            required property string modelData
+
+            Layout.fillWidth: true
+            spacing: Theme.space_lg
+
+            UiText {
+                Layout.fillWidth: true
+                text: Strings.t("prefs.general.looks." + modelData)
+                wrapMode: Text.WordWrap
+            }
+
+            Toggle {
+                objectName: "flag_" + modelData
+                label: Strings.t("prefs.general.looks." + modelData)
+                checked: app.settings.flags[modelData] === true
+                onToggled: app.settings.set_flag(modelData, checked)
+            }
+        }
     }
 
     RowLayout {

@@ -81,6 +81,10 @@ def mux_problems(options: MuxOptions) -> dict[str, str]:
     return {name.value: tr(f"review.blocked.{name.value}", folder=options.keep_folder) for name in check_names(options)}
 
 
+# The kinds of quality findings a Settings switch counts as needing a look, as `AppSettings` names them.
+FLAGS = ("too_fast", "too_short", "overlaps", "ai_fell_back")
+
+
 def key_text(sequence: str) -> str:
     """A key sequence as the platform writes it ("Ctrl+K")."""
     return QKeySequence(sequence).toString(QKeySequence.SequenceFormat.NativeText)
@@ -167,6 +171,21 @@ class Settings(QObject):
     @Property(str, constant=True)
     def language(self) -> str:
         return tr(f"prefs.language.{load_settings().value.ui_language}")
+
+    # Needs a look
+
+    @Property("QVariantMap", notify=changed)
+    def flags(self) -> dict[str, bool]:
+        """Which findings of a quality report make a file need a look, by kind."""
+        settings = load_settings().value
+        return {kind: getattr(settings, f"flag_{kind}") for kind in FLAGS}
+
+    @Slot(str, bool)
+    def set_flag(self, kind: str, on: bool) -> None:
+        """Count a kind of finding as needing a look, or not; the marks follow at once, as the reports stay as kept."""
+        if kind in FLAGS:
+            self._remember(**{f"flag_{kind}": on})
+            self._window.jobs.judge_again()
 
     # AI models
 

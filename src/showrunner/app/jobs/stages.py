@@ -44,6 +44,10 @@ from showrunner.stages.subtitles.beside import (
     written_before,
 )
 from showrunner.stages.subtitles.clean import clean_runner
+from showrunner.stages.subtitles.quality import check
+from showrunner.stages.subtitles.quality import read_report as read_quality
+from showrunner.stages.subtitles.quality import report_path as quality_path
+from showrunner.stages.subtitles.quality import write_report as write_quality
 from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runner
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
@@ -607,6 +611,8 @@ class SubtitlesStage:
                 if failed := run(given, inputs, step.kind.value):
                     return StepResult(False, failed)
                 source = output
+            if finished.steps:
+                keep_quality(store, store.final(work, finished), finished.language)
         # Nothing approves in this version: a plan waits only where approval is registered as available.
         if work.waits:
             return StepResult(False, f"{NOT_AVAILABLE}: {APPROVAL}")
@@ -649,6 +655,15 @@ class SubtitlesStage:
         # The kept results tell what is done, so running the step again repeats only what was not; a subtitle already
         # written beside the video reads as its result and is left as it is.
         return Resumed(Recovery.REDO)
+
+
+def keep_quality(store: ResultStore, result: Path, language: Language | None) -> None:
+    """Check a finished subtitle's result and keep the report beside it, unless one is kept for it as it is now."""
+    report = quality_path(result)
+    if store.kept(report, [result]) and read_quality(result) is not None:
+        return
+    write_quality(result, check(read_cues(result, language)))
+    store.keep(report, [result])
 
 
 def _fell_back(work: StepWork) -> bool:

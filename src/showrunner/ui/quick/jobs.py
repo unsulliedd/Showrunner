@@ -23,6 +23,7 @@ from showrunner.app.jobs.run import JobResult, Read, StepRecord
 from showrunner.app.jobs.stages import MISSED, NOT_AVAILABLE, SUBTITLE_PHASES, Stage, subtitle_phases
 from showrunner.app.jobs.store import FINAL, JobStore, JobSummary, StepState, StoredJob, UnresumableJobError
 from showrunner.app.jobs.worker import JobRunner
+from showrunner.app.settings.app_settings import load_settings
 from showrunner.stages.metadata.apply import ApplyResult
 from showrunner.stages.mux import Failure, MuxPlan, MuxResult, VerifyProblem
 from showrunner.stages.subtitles import SubtitlePlan
@@ -34,12 +35,16 @@ from showrunner.ui.quick.review import (
     accept_sync,
     backend_name,
     clock,
+    flagged,
     held_before,
+    kept_quality,
     kept_resplit,
     kept_starts,
     kept_sync,
     kept_translation,
     left_as_it_was,
+    quality_found,
+    quality_looks,
     resplit_found,
     resplit_step,
     starts_found,
@@ -159,6 +164,19 @@ def resplit_text(plan: SubtitlePlan) -> list[str]:
             lines.append(
                 tr("jobs.result.resplit", language=language, found=resplit_found(step, kept_resplit(plan, finished)))
             )
+    return lines
+
+
+def quality_text(plan: SubtitlePlan, *, looks: bool = False) -> list[str]:
+    """What the checks found in each finished subtitle, from the reports the run kept; nothing for one that passed.
+    With `looks`, only the subtitles whose findings the Settings switches count as needing a look."""
+    settings = load_settings().value
+    lines = []
+    for finished in plan.finished:
+        report = kept_quality(plan, finished)
+        if report is not None and report.problems and (flagged(report, settings) or not looks):
+            language = finished.language.name if finished.language is not None else tr("tracks.no_language")
+            lines.append(tr("jobs.result.quality", language=language, found=quality_found(report)))
     return lines
 
 
@@ -378,10 +396,16 @@ class JobProgress:
         return work if isinstance(work, SubtitlePlan) else None
 
     def looks(self) -> set[Path]:
-        """The files whose finished subtitle work holds a sync that needs a look, once the job has ended."""
+        """The files whose finished subtitle work needs a look, once the job has ended: a sync to accept, or a quality
+        report with findings."""
         if self.running:
             return set()
-        return {file.path for file in self.files if self._file_state(file) == "done" and self._looks(file)}
+        return {
+            file.path
+            for file in self.files
+            if self._file_state(file) == "done"
+            and (self._looks(file) or any(quality_looks(work) for p in file.steps if (work := self.subtitle_work(p))))
+        }
 
     def _looks(self, file: FileRun) -> list[dict[str, Any]]:
         """The syncs of the file that need a look: its subtitle step by position and the finished subtitle by number,
@@ -470,6 +494,7 @@ class JobProgress:
             elif record.state is StepState.DONE and isinstance(work := step.plan.plan, SubtitlePlan):
                 lines += beside_text(work) if work.written else [tr("jobs.result.done")]
                 lines += starts_text(work) + sync_text(work) + translate_text(work) + resplit_text(work)
+                lines += quality_text(work)
             elif record.state is StepState.DONE:
                 lines.append(tr("jobs.result.done"))
             else:
@@ -482,7 +507,8 @@ class JobProgress:
             record = self.records.get(position)
             work = self.job.steps[position].plan.plan
             if record is not None and record.state is StepState.DONE and isinstance(work, SubtitlePlan):
-                lines += sync_text(work, looks=True) + translate_text(work, looks=True)
+                lines += sync_text(work, looks=True) + quality_text(work, looks=True)
+                lines += translate_text(work, looks=True) if load_settings().value.flag_ai_fell_back else []
         return lines
 
 
@@ -631,8 +657,13 @@ class Jobs(QObject):
             self._changed()
             self.looks_changed.emit()
 
+    def judge_again(self) -> None:
+        """What needs a look changed with the kept reports as they are: the drawer and the marks follow."""
+        self._changed()
+        self.looks_changed.emit()
+
     def looks(self) -> set[Path]:
-        """The files of the finished job whose sync needs a look."""
+        """The files of the finished job that need a look: a sync to accept, or a quality report with findings."""
         return self._progress.looks() if self._progress is not None else set()
 
     @Slot(int, int)

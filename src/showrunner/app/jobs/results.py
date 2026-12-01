@@ -23,6 +23,8 @@ from showrunner.app.storage.files import write_json_atomic
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
 from showrunner.stages.subtitles.beside import reads_as_original
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
+from showrunner.stages.subtitles.quality import QualityReport
+from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.resplit import REVISION as RESPLIT_REVISION
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
@@ -110,6 +112,10 @@ class ResultStore:
             if step.kind is StepKind.RESPLIT and step.uses_ai:
                 return read_resplit(self.output(plan, finished, index))
         return None
+
+    def quality_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> QualityReport | None:
+        """The checks of the finished subtitle's result, once it is finished; None before, or for one with no steps."""
+        return read_quality(self.final(plan, finished)) if finished.steps else None
 
     def reference(self, plan: SubtitlePlan, rules: str = "") -> Path:
         """Where the file's reference is kept once read, as text. `rules` is the fingerprint of the rules the reading

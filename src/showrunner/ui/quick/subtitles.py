@@ -60,16 +60,20 @@ from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.languages import LanguagePicker
 from showrunner.ui.quick.review import (
     NEEDS,
+    ai_flagged,
     ai_model,
     audio_text,
     backend_name,
+    flagged,
     group_text,
     held_before,
+    kept_quality,
     kept_resplit,
     kept_sync,
     kept_translation,
     left_as_it_was,
     missing_phases,
+    quality_found,
     reference_text,
     resplit_found,
     resplit_step,
@@ -894,6 +898,7 @@ class SubtitleSettings(QObject):
     def _files(self) -> list[dict[str, Any]]:
         """Each file of the batch with its subtitles now and the finished subtitles its plan makes, step by step."""
         planned = {f.item.file.path: f for f in self._workspace.current_files()}
+        settings = load_settings().value
         rows = []
         for item in self._workspace.items:
             file = planned.get(item.file.path)
@@ -945,6 +950,8 @@ class SubtitleSettings(QObject):
                 resplit = kept_resplit(work, finished) if done else None
                 if resplit is not None and resplit.finished and (step := resplit_step(finished)) is not None:
                     found.append(resplit_found(step, resplit))
+                quality = kept_quality(work, finished) if done else None
+                found += [text] if quality is not None and (text := quality_found(quality)) else []
                 plan.append(
                     {
                         "code": code(finished.language),
@@ -952,7 +959,8 @@ class SubtitleSettings(QObject):
                         "cannot": tr("common.list_separator").join(reasons),
                         "found": f" {tr('status.separator')} ".join(found),
                         "review": (report is not None and report.needs_look)
-                        or (translated is not None and translated.needs_review),
+                        or ai_flagged(translated, resplit, settings)
+                        or flagged(quality, settings),
                     }
                 )
             for finished in work.written_earlier if work is not None else ():

@@ -47,6 +47,8 @@ from showrunner.stages.subtitles import (
     Wanted,
 )
 from showrunner.stages.subtitles.beside import written_before
+from showrunner.stages.subtitles.quality import QualityReport
+from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.sync import sync_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.stages.tracks import PairedFile, TracksOptions
@@ -192,6 +194,8 @@ def test_results_are_kept_and_a_second_run_reuses_them(setup, tmp_path: Path) ->
     store = JobStore(tmp_path / "jobs.sqlite3")
     assert run(store, item, profile, stages(engines, results)) == (StepState.DONE, "")
     assert read_cues(final(item, profile, results)) == [Cue(2.0, 3.0, "MERHABA")]
+    # The finished subtitle is checked once it is finished, and the report kept beside it.
+    assert read_quality(final(item, profile, results)) == QualityReport()
     assert engines.ran == {StepKind.READ: 1, StepKind.CLEAN: 1, StepKind.SYNC: 1}
     assert run(store, item, profile, stages(engines, results)) == (StepState.DONE, "")
     assert engines.ran == {StepKind.READ: 1, StepKind.CLEAN: 1, StepKind.SYNC: 1}
