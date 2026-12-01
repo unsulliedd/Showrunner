@@ -27,7 +27,8 @@ from showrunner.core.media import Episode, MediaItem, Movie
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
 from showrunner.stages.subtitles.edits import Decline, Edit, Layered
 from showrunner.stages.subtitles.plan import declines_of
-from showrunner.stages.subtitles.quality import check
+from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
+from showrunner.stages.subtitles.timing import Fix, Timing
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.library.model import episode_name, movie_name
 from showrunner.ui.quick.lines import rule_label
@@ -64,7 +65,12 @@ class LineSlots(QObject):
 
     @property
     def actions(self) -> LineActions:
-        return LineActions(self._workspace.batches.edits)
+        return LineActions(self._workspace.batches.edits, self._timing())
+
+    def _timing(self) -> Timing:
+        """The timing values of the place the shown subtitle's file belongs to."""
+        shown = self._target()
+        return shown.plan.timing if shown is not None else Timing()
 
     def store(self) -> ResultStore:
         return self._results()
@@ -121,6 +127,26 @@ class LineSlots(QObject):
     def decline(self, rule: str, text: str, declined: bool) -> None:
         self._act(lambda s, base: self.actions.decline(s.key, Decline(rule, text), declined))
 
+    @Slot(int)
+    def stretch(self, index: int) -> None:
+        """Stretch to reading time: the line's end toward the place's fastest reading speed."""
+        self._act(lambda s, base: self.actions.stretch(s.key, base, index))
+
+    @Slot(int, bool)
+    def decline_timing(self, index: int, declined: bool) -> None:
+        """Decline a timing fix, so the line keeps the end the steps gave it, or accept it again."""
+
+        def act(subtitle: _Subtitle, base: list[Cue]) -> bool:
+            laid = self.actions.laid(subtitle.key, base).lines
+            if not 0 <= index < len(laid):
+                return False
+            if not declined:
+                return self.actions.revert_line(subtitle.key, base, index)
+            found = _fix_at(laid[index].cue, self.store().timing_fixes(subtitle.plan, subtitle.finished))
+            return found is not None and self.actions.keep_end(subtitle.key, base, index, found.before)
+
+        self._act(act)
+
     @Slot()
     def undo(self) -> None:
         self._act(lambda s, base: self.actions.undo(s.key))
@@ -136,7 +162,8 @@ class LineSlots(QObject):
         base = self._base(subtitle) if subtitle is not None else None
         if subtitle is None or base is None:
             return -1
-        found = next_needing_look(self.actions.laid(subtitle.key, base).cues, index, forward)
+        limits = subtitle.plan.timing.limits
+        found = next_needing_look(self.actions.laid(subtitle.key, base).cues, index, forward, limits)
         return -1 if found is None else found
 
     def _act(self, action: Callable[[_Subtitle, list[Cue]], bool]) -> None:
@@ -256,6 +283,19 @@ class ReviewScreen(LineSlots):
             changed = self.actions.revert_file(subtitle.key) or changed
         self._after(changed)
 
+    @Slot(bool, result=str)
+    def fix_timing(self, place: bool) -> str:
+        """Fix timing on the file that shows or on every file of the place, each by its own place's values: how many
+        lines moved, in words."""
+        chosen = self._subtitles(self._files_of(self._place)) if place else [s for s in [self._current()] if s]
+        moved = 0
+        for subtitle in chosen:
+            if (base := self._base(subtitle)) is not None:
+                actions = LineActions(self._workspace.batches.edits, subtitle.plan.timing)
+                moved += actions.fix_timing(subtitle.key, base)
+        self._after(moved > 0)
+        return tr_plural("review.fixed", moved)
+
     @Slot(int, int)
     def place_unfit(self, number: int, index: int) -> None:
         self._act(lambda s, base: self.actions.place_unfit(s.key, base, number, index))
@@ -325,7 +365,9 @@ class ReviewScreen(LineSlots):
     def _looks(self, subtitle: _Subtitle) -> int | None:
         """The lines that need a look; None where the subtitle is not made (its steps have not run, or failed)."""
         base = self._base(subtitle)
-        return len(needing_look(self.actions.laid(subtitle.key, base).cues)) if base is not None else None
+        if base is None:
+            return None
+        return len(needing_look(self.actions.laid(subtitle.key, base).cues, subtitle.plan.timing.limits))
 
     # Building the view
 
@@ -341,21 +383,24 @@ class ReviewScreen(LineSlots):
         if base is None:
             return {**empty, "head": head, "empty": tr("review.not_made")}
         layered = self.actions.laid(subtitle.key, base)
-        flagged = check(layered.cues)
+        limits = subtitle.plan.timing.limits
+        flagged = check(layered.cues, limits)
+        fixable = self.actions.fixable(layered.cues)
         held = self._workspace.batches.edits.of(subtitle.key).edits
-        lines = line_rows(layered, held, self._reference(subtitle))
+        fixes = self._results().timing_fixes(subtitle.plan, subtitle.finished)
+        lines = line_rows(layered, held, self._reference(subtitle), limits, fixes)
         cleanup = self._cleanup_rows(subtitle)
         every = sorted([*lines, *cleanup], key=lambda row: (row["start"], row["kind"] == "line"))
         counts = {
             "all": len(lines),
             "look": sum(row["look"] != "" for row in lines),
-            "steps": len(cleanup),
+            "steps": len(cleanup) + sum(row["fix"] for row in lines),
             "edited": sum(row["edited"] for row in lines),
         }
         shown = {
             "all": every,
             "look": [r for r in lines if r["look"]],
-            "steps": cleanup,
+            "steps": sorted([*cleanup, *(r for r in lines if r["fix"])], key=lambda r: r["start"]),
             "edited": [r for r in lines if r["edited"]],
         }[self._filter]
         return {
@@ -365,11 +410,15 @@ class ReviewScreen(LineSlots):
             "subtitles": [code(s.finished.language) for s in self._subtitles([subtitle.item])],
             "which": min(self._which, len(self._subtitles([subtitle.item])) - 1),
             "strip": [
-                {"text": tr_plural(f"review.strip.{name}", len(found)), "count": len(found)}
-                for name, found in (
-                    ("fast", flagged.too_fast),
-                    ("short", flagged.too_short),
-                    ("overlap", flagged.overlaps),
+                {
+                    "text": tr_plural(f"review.strip.{name}", len(found))
+                    + (f" {tr('status.separator')} {tr('review.strip.fixable', count=fix)}" if fix else ""),
+                    "count": len(found),
+                }
+                for (name, found), fix in zip(
+                    (("fast", flagged.too_fast), ("short", flagged.too_short), ("overlap", flagged.overlaps)),
+                    fixable,
+                    strict=True,
                 )
             ],
             "sync": self._sync(subtitle),
@@ -513,7 +562,11 @@ class FinishedLines(LineSlots):
         base = self._base(self.subtitle)
         if base is None:
             return None
-        return line_rows(self.actions.laid(self.subtitle.key, base), self._edits(self.subtitle), ())
+        fixes = self.store().timing_fixes(plan, finished)
+        rows = line_rows(
+            self.actions.laid(self.subtitle.key, base), self._edits(self.subtitle), (), plan.timing.limits, fixes
+        )
+        return rows
 
     def refresh(self) -> None:
         self.changed.emit()
@@ -522,12 +575,29 @@ class FinishedLines(LineSlots):
         return self.subtitle
 
 
-def line_rows(layered: Layered, edits: Sequence[Edit], reference: Sequence[Cue]) -> list[dict[str, Any]]:
+_SAME = 5e-4  # seconds two times may differ by and be one line's, a subtitle file holding whole milliseconds
+
+
+def _fix_at(cue: Cue, fixes: Sequence[Fix]) -> Fix | None:
+    """The timing fix that gave this line its end, if one did."""
+    for found in fixes:
+        if found.text == cue.text and abs(found.start - cue.start) < _SAME and abs(found.after - cue.end) < _SAME:
+            return found
+    return None
+
+
+def line_rows(
+    layered: Layered,
+    edits: Sequence[Edit],
+    reference: Sequence[Cue],
+    limits: tuple[float, float] = (SHORTEST, FASTEST),
+    fixes: Sequence[Fix] = (),
+) -> list[dict[str, Any]]:
     """The rows every view draws a finished subtitle's lines with: start and end, how long it shows, the reference's
-    text over the line's time, the text, the change of its end where an edit moved it, whether it is edited, and why it
-    needs a look."""
+    text over the line's time, the text, the change of its end where an edit or a timing fix moved it (`fix`, and
+    `fix_declined` where the user kept the end the steps gave), whether it is edited, and why it needs a look."""
     hours = bool(layered.lines) and layered.lines[-1].cue.end >= 3600
-    flagged = check(layered.cues)
+    flagged = check(layered.cues, limits)
     reasons: dict[int, str] = {}
     for key, found in (("overlap", flagged.overlaps), ("short", flagged.too_short), ("fast", flagged.too_fast)):
         for n in found:
@@ -536,9 +606,19 @@ def line_rows(layered: Layered, edits: Sequence[Edit], reference: Sequence[Cue])
     for index, line in enumerate(layered.lines):
         cue = line.cue
         moved = ""
-        if line.edit is not None and len(edits[line.edit].anchors) == len(edits[line.edit].lines) == 1:
-            by = cue.end - edits[line.edit].anchors[0].end
-            moved = tr("review.moved", size=f"{by:+.1f}") if abs(by) >= 0.05 else ""
+        fixed = declined = False
+        if line.edit is None:
+            if found := _fix_at(cue, fixes):
+                fixed, moved = True, tr("review.moved", size=f"{found.after - found.before:+.2f}")
+        elif len(edits[line.edit].anchors) == len(edits[line.edit].lines) == 1:
+            anchor = edits[line.edit].anchors[0]
+            by = cue.end - anchor.end
+            found = _fix_at(Cue(anchor.start, anchor.end, anchor.text), fixes)
+            # An edit that puts the end back as it was before a timing fix is that fix declined, not the user's edit.
+            if found is not None and abs(cue.end - found.before) < _SAME and cue.text == anchor.text:
+                fixed = declined = True
+            else:
+                moved = tr("review.moved", size=f"{by:+.1f}") if abs(by) >= 0.05 else ""
         rows.append(
             {
                 "kind": "line",
@@ -549,8 +629,10 @@ def line_rows(layered: Layered, edits: Sequence[Edit], reference: Sequence[Cue])
                 "duration": duration(cue),
                 "reference": " ".join(r.text for r in reference if r.start < cue.end and r.end > cue.start),
                 "text": cue.text,
-                "edited": line.edit is not None,
+                "edited": line.edit is not None and not declined,
                 "moved": moved,
+                "fix": fixed,
+                "fix_declined": declined,
                 "look": reasons.get(index, ""),
             }
         )

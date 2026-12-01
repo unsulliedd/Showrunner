@@ -45,7 +45,7 @@ from showrunner.stages.subtitles.beside import (
 )
 from showrunner.stages.subtitles.clean import clean_runner
 from showrunner.stages.subtitles.plan import EditsOf
-from showrunner.stages.subtitles.quality import check
+from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
 from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.quality import report_path as quality_path
 from showrunner.stages.subtitles.quality import write_report as write_quality
@@ -54,6 +54,7 @@ from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
 from showrunner.stages.subtitles.sync import settle, sync_runner
+from showrunner.stages.subtitles.timing import timing_runner
 from showrunner.stages.subtitles.translate import read_report, translate_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.stages.tracks import PlanRefused, plan_tracks
@@ -154,6 +155,7 @@ RUNNERS: dict[StepKind, Runner] = {
     StepKind.CLEAN: clean_runner(RULES.book),
     StepKind.TRANSLATE: translate_runner(lambda: AI.backend, RULES.book),
     StepKind.RESPLIT: resplit_runner(lambda: AI.backend),
+    StepKind.TIMING: timing_runner,
 }
 # The Jobs phases of a file's subtitle step in the order they run; a file shows the ones its plan holds. "beside"
 # writes the subtitles that go beside the video, once their work is done.
@@ -167,6 +169,7 @@ SUBTITLE_PHASES = (
     "clean",
     "sync",
     "resplit",
+    "timing",
     "approval",
     "beside",
 )
@@ -630,7 +633,7 @@ class SubtitlesStage:
                 edited = store.write_edited(work, finished, finished.edits)
                 if edited is None:
                     return StepResult(False, f"{BesideFailure.WRITE.value}: {store.final(work, finished).name}")
-                keep_quality(store, edited, finished.language)
+                keep_quality(store, edited, finished.language, work.timing.limits)
         # Nothing approves in this version: a plan waits only where approval is registered as available.
         if work.waits:
             return StepResult(False, f"{NOT_AVAILABLE}: {APPROVAL}")
@@ -675,12 +678,15 @@ class SubtitlesStage:
         return Resumed(Recovery.REDO)
 
 
-def keep_quality(store: ResultStore, result: Path, language: Language | None) -> None:
-    """Check a finished subtitle's result and keep the report beside it, unless one is kept for it as it is now."""
+def keep_quality(
+    store: ResultStore, result: Path, language: Language | None, limits: tuple[float, float] = (SHORTEST, FASTEST)
+) -> None:
+    """Check a finished subtitle's result by the place's limits and keep the report beside it, unless one is kept for
+    it as it is now, made with the same limits."""
     report = quality_path(result)
-    if store.kept(report, [result]) and read_quality(result) is not None:
+    if store.kept(report, [result]) and read_quality(result, limits) is not None:
         return
-    write_quality(result, check(read_cues(result, language)))
+    write_quality(result, check(read_cues(result, language), limits))
     store.keep(report, [result])
 
 

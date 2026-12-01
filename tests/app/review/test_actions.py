@@ -92,3 +92,37 @@ def test_save_as_new_file_writes_the_laid_subtitle_as_the_next_free_number(tmp_p
     assert written.name == "Show - S01E01 (3).tr.srt"
     assert [c.text for c in read_cues(written)] == ["Uno.", "Two words", "Three."]
     assert read_cues(results.final(plan, finished))[0].text == "One."
+
+
+FAST = [Cue(1.0, 1.5, "Hi."), Cue(4.0, 4.4, "x" * 30), Cue(8.0, 9.0, "Fine.")]
+
+
+def test_fix_timing_is_one_change_of_edits_that_one_undo_takes_back() -> None:
+    actions = LineActions(EditLayer())
+    assert actions.fixable(FAST) == (1, 2, 0)
+    assert actions.fix_timing("a", FAST) == 2
+    laid = actions.laid("a", FAST).cues
+    assert [(c.start, c.end) for c in laid] == [(1.0, 2.0), (4.0, 5.2), (8.0, 9.0)]
+    assert actions.fixable(laid) == (0, 0, 0)
+    assert actions.fix_timing("a", FAST) == 0
+    assert actions.undo("a")
+    assert actions.laid("a", FAST).cues == FAST
+
+
+def test_stretch_moves_one_lines_end_toward_the_reading_speed_by_the_places_values() -> None:
+    from showrunner.stages.subtitles.timing import Timing
+
+    actions = LineActions(EditLayer(), Timing(fastest=20.0, gap=0.5))
+    assert not actions.stretch("a", FAST, 0)  # short, not too fast: Stretch follows the reading speed only
+    assert actions.stretch("a", FAST, 1)
+    assert actions.laid("a", FAST).cues[1].end == 5.5  # 30 characters at 20 a second
+    assert actions.gap == 0.5
+
+
+def test_keeping_the_end_of_a_fixed_line_is_an_edit_that_reverts_with_the_line() -> None:
+    fixed_base = [Cue(1.0, 2.0, "Hi."), Cue(4.0, 5.2, "x" * 30), Cue(8.0, 9.0, "Fine.")]  # as the timing step made them
+    actions = LineActions(EditLayer())
+    assert actions.keep_end("a", fixed_base, 1, 4.4)
+    assert actions.laid("a", fixed_base).cues[1].end == 4.4
+    assert actions.revert_line("a", fixed_base, 1)
+    assert actions.laid("a", fixed_base).cues[1].end == 5.2

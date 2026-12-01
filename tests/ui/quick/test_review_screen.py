@@ -17,6 +17,7 @@ from showrunner.app.jobs.results import ResultStore
 from showrunner.app.library.library import Library
 from showrunner.core.cue import Cue, write_cues
 from showrunner.stages.subtitles.edits import Decline
+from showrunner.stages.subtitles.timing import Fix, write_fixes
 from showrunner.ui.i18n.catalog import tr
 from showrunner.ui.quick.window import WindowController
 
@@ -291,3 +292,49 @@ def test_the_lines_picker_leaves_out_the_apps_own_results_so_one_source_is_one_p
     paired = [s for s in shown_in(beside, controller.lines_panel._results(item)) if s.path is not None]
     assert [s.path for s in paired] == [original]
     assert len([s for s in shown_in(beside) if s.path is not None]) == 3  # every file, as the rule editor tests with
+
+
+def timed(controller: WindowController, library: Library, qtbot: QtBot, tmp_path: Path) -> Path:
+    """A season whose first file's Timing row fixes and whose subtitle is made: the second line's end was moved from
+    2.4 to 3.1 by the step, the third is still too short."""
+    open_season(controller, library, qtbot)
+    controller.set_subtitle_choice("output", "new-file")
+    controller.set_subtitle_choice("sync", "ffsubsync")
+    controller.set_subtitle_choice("timing", "fix")
+    settle(controller, qtbot)
+    file, work = first_file(controller)
+    store = ResultStore(tmp_path / "results")
+    controller.review_screen._results = lambda: store
+    finished = work.finished[0]
+    assert finished.steps[-1].kind.value == "timing"
+    result = store.final(work, finished)
+    result.parent.mkdir(parents=True, exist_ok=True)
+    write_cues(result, [Cue(1.0, 2.0, "One."), Cue(2.1, 3.1, "Two words here"), Cue(4.0, 4.4, "Three.")])
+    write_fixes(result, [Fix(1, 2.1, "Two words here", 2.4, 3.1)])
+    return file.item.file.path
+
+
+def test_a_timing_fix_shows_its_size_is_declined_and_accepted_and_fix_timing_moves_the_rest(
+    controller: WindowController, library: Library, qtbot: QtBot, tmp_path: Path
+) -> None:
+    review = controller.review_screen
+    review.open(str(timed(controller, library, qtbot, tmp_path)), -1)
+    rows = [r for r in review.view["rows"] if r["kind"] == "line"]
+    assert [(r["fix"], r["moved"]) for r in rows] == [(False, ""), (True, "+0.70 s"), (False, "")]
+    assert [s["text"] for s in review.view["strip"]] == [
+        "0 too fast",
+        f"1 too short {tr('status.separator')} 1 fixable",
+        "0 overlaps",
+    ]
+    review.decline_timing(1, True)
+    rows = [r for r in review.view["rows"] if r["kind"] == "line"]
+    assert (rows[1]["fix"], rows[1]["fix_declined"], rows[1]["edited"], rows[1]["moved"]) == (True, True, False, "")
+    assert rows[1]["end"] == "0:02.4"
+    review.decline_timing(1, False)
+    assert held(controller) == ()
+    assert review.fix_timing(False) == "Moved the end of 1 line."
+    assert [e.lines[0].end for e in held(controller)] == [5.0]
+    review.undo()
+    assert held(controller) == ()
+    review.stretch(2)  # 6 characters at 25 a second: already readable
+    assert held(controller) == ()

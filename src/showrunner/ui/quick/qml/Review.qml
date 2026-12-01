@@ -175,14 +175,15 @@ Item {
                         }
                     }
 
-                    // Fix timing arrives with the timing fixes; its place is kept.
                     ActionButton {
+                        id: fixButton
+
                         objectName: "fixTiming"
                         Layout.alignment: Qt.AlignTop
-                        enabled: false
                         text: Strings.t("review.fix_timing")
                         iconName: "down"
                         iconAfter: true
+                        onClicked: fixMenu.popup(fixButton, 0, fixButton.height)
                     }
 
                     ActionButton {
@@ -206,6 +207,17 @@ Item {
                         iconAfter: true
                         onClicked: saveMenu.popup(saveButton, 0, saveButton.height)
                     }
+                }
+
+                ActionMenu {
+                    id: fixMenu
+
+                    objectName: "fixTimingMenu"
+                    actions: [
+                        {"key": "file", "text": Strings.t("review.fix.file"), "enabled": true},
+                        {"key": "place", "text": Strings.t("review.fix.place"), "enabled": true}
+                    ]
+                    onPicked: key => screen.note = screen.review.fix_timing(key === "place")
                 }
 
                 ActionMenu {

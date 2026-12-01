@@ -35,6 +35,8 @@ from showrunner.stages.subtitles.starts import REVISION as SPEECH_REVISION
 from showrunner.stages.subtitles.starts import read_report as read_starts
 from showrunner.stages.subtitles.sync import REVISION as SYNC_REVISION
 from showrunner.stages.subtitles.sync import SyncReport, accept, engine_step, read_report
+from showrunner.stages.subtitles.timing import REVISION as TIMING_REVISION
+from showrunner.stages.subtitles.timing import Fix, read_fixes
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import read_report as read_translation
 
@@ -57,9 +59,12 @@ class ResultStore:
         # As do its starts; a plan that keeps them as they are keeps the results made before starts could move.
         if plan.reference is not None and plan.reference.starts is not None:
             key += (repr(plan.reference.starts),)
-        # Only a re-split's or a sync's own result takes its revision, so the steps before it stay reused.
+        # Only a re-split's, a sync's or a timing fix's own result takes its revision, so the steps before it stay
+        # reused.
         if steps[-1].kind is StepKind.RESPLIT:
             key += (RESPLIT_REVISION,)
+        elif steps[-1].kind is StepKind.TIMING:
+            key += (TIMING_REVISION,)
         elif steps[-1].kind is StepKind.SYNC:
             key += (SYNC_REVISION,)
         return self.root / _digest(made_of) / f"{_digest(key)}.{finished.format}"
@@ -148,12 +153,21 @@ class ResultStore:
         """The checks of the finished subtitle's result, once it is finished; None before, or for one with no steps."""
         if not finished.steps:
             return None
-        found = read_quality(self.edited(plan, finished, finished.edits))
-        if found is None and finished.edits:
-            # Edited since the last Apply: counted on the subtitle as it will be written.
+        limits = plan.timing.limits
+        found = read_quality(self.edited(plan, finished, finished.edits), limits)
+        if found is None and (finished.edits or self.final(plan, finished).is_file()):
+            # Edited since the last Apply, or kept with other limits: counted on the subtitle as it will be written.
             layered = self.laid(plan, finished, finished.edits)
-            return check(layered.cues) if layered is not None else None
+            return check(layered.cues, limits) if layered is not None else None
         return found
+
+    def timing_fixes(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> list[Fix]:
+        """The ends the finished subtitle's timing step moved, once it ran; none before, or for one with no such
+        step."""
+        for index, step in enumerate(finished.steps):
+            if step.kind is StepKind.TIMING:
+                return read_fixes(self.output(plan, finished, index))
+        return []
 
     def reference(self, plan: SubtitlePlan, rules: str = "") -> Path:
         """Where the file's reference is kept once read, as text. `rules` is the fingerprint of the rules the reading

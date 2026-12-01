@@ -24,6 +24,7 @@ from showrunner.stages.subtitles import (
     SubtitlePlan,
     SubtitlesOptions,
     SyncEngine,
+    TimingFix,
     Translate,
     Wanted,
 )
@@ -617,3 +618,25 @@ def test_a_reference_file_is_synced_to_the_audio_first_and_never_re_split_onto_i
     assert (plan.reference.paired, plan.reference.sync) == (ENGLISH, None)
     steps = {finished.paired: [step.kind for step in finished.steps] for finished in plan.finished}
     assert steps[ENGLISH] == [StepKind.CLEAN]
+
+
+def test_the_timing_step_is_last_on_every_finished_subtitle_and_only_where_the_row_fixes(b: SimpleNamespace) -> None:
+    item = episode(b, b.subtitle(2))
+    options = SubtitlesOptions(
+        sync=SyncEngine.ALASS,
+        lines=Lines.BY_TIMING,
+        timing=TimingFix.FIX,
+        timing_values={"shortest": "1.2", "gap": "0.1", "overlaps": "cut"},
+    )
+    plan = plan_subtitles(item, options, ADD_TURKISH)
+    assert plan.finished[0].steps[-2].kind is StepKind.RESPLIT
+    assert plan.finished[0].steps[-1] == Step(
+        StepKind.TIMING, settings=(("gap", "0.1"), ("overlaps", "cut"), ("shortest", "1.2"))
+    )
+    # As it is plans no step, but the values still set the report's limits and the gap.
+    plan = plan_subtitles(item, replace(options, timing=TimingFix.AS_IT_IS), ADD_TURKISH)
+    assert all(s.kind is not StepKind.TIMING for f in plan.finished for s in f.steps)
+    assert plan.timing.limits == (1.2, 25.0)
+    assert plan.timing.kept == 0.1
+    # Fix where there is room with every field empty asks for nothing.
+    assert plan_subtitles(item, SubtitlesOptions(timing=TimingFix.FIX), ADD_TURKISH).finished == ()

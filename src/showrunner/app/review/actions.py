@@ -8,7 +8,7 @@ by its index, and writes the edit layer; False where it changes nothing. The vie
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import count
 from pathlib import Path
 
@@ -19,7 +19,8 @@ from showrunner.stages.subtitles import FinishedSubtitle, SubtitlePlan
 from showrunner.stages.subtitles import edits as lines
 from showrunner.stages.subtitles.beside import BesideError, BesideFailure, language_name, numbered_name, write_beside
 from showrunner.stages.subtitles.edits import Change, Decline, Edit, Layered, lay
-from showrunner.stages.subtitles.quality import check
+from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
+from showrunner.stages.subtitles.timing import Timing, fix, fixed
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,9 +33,14 @@ class Unfit:
 
 
 class LineActions:
-    def __init__(self, layer: EditLayer, gap: float = lines.GAP) -> None:
+    def __init__(self, layer: EditLayer, timing: Timing = Timing()) -> None:  # noqa: B008
         self.layer = layer
-        self.gap = gap  # kept between a moved line and its neighbour, and between the halves of a split
+        self.timing = timing  # the place's values: its gap is kept between a moved line and its neighbour
+
+    @property
+    def gap(self) -> float:
+        """Kept between a moved line and its neighbour, and between the halves of a split."""
+        return self.timing.kept
 
     def laid(self, key: str, base: Sequence[Cue]) -> Layered:
         return lay(base, self.layer.of(key).edits)
@@ -70,6 +76,32 @@ class LineActions:
 
     def words_to_previous(self, key: str, base: Sequence[Cue], index: int, at: int) -> bool:
         return index > 0 and self._act(key, base, index - 1, index, lines.words_to_previous(at))
+
+    def fix_timing(self, key: str, base: Sequence[Cue]) -> int:
+        """Every part of the timing fixes on the laid lines, as edits of one change: the place's values, the defaults
+        where empty. How many lines moved."""
+        return self._fix(key, base, self.timing.every())
+
+    def stretch(self, key: str, base: Sequence[Cue], index: int) -> bool:
+        """The line's end toward the place's fastest reading speed, as far as the room allows."""
+        return self._fix(key, base, Timing(fastest=self.timing.fastest or FASTEST, gap=self.timing.gap), index) > 0
+
+    def keep_end(self, key: str, base: Sequence[Cue], index: int, end: float) -> bool:
+        """Decline a timing fix: the line keeps the end the steps gave it."""
+        laid = self.laid(key, base).cues
+        return 0 <= index < len(laid) and self._act(
+            key, base, index, index, _with_end(end, laid[index].start, laid[index].text)
+        )
+
+    def fixable(self, cues: Sequence[Cue]) -> tuple[int, int, int]:
+        """How many of the lines too fast, too short and overlapping the timing fix could still fix."""
+        limits = self.timing.limits
+        before, after = check(cues, limits), check(fixed(cues, fix(cues, self.timing.every())), limits)
+        return (
+            len(set(before.too_fast) - set(after.too_fast)),
+            len(set(before.too_short) - set(after.too_short)),
+            len(set(before.overlaps) - set(after.overlaps)),
+        )
 
     def revert_line(self, key: str, base: Sequence[Cue], index: int) -> bool:
         """The line, and the others its edit holds, as the steps made them."""
@@ -114,10 +146,29 @@ class LineActions:
         )
         return after is not None and self.layer.set_edits(key, after)
 
+    def _fix(self, key: str, base: Sequence[Cue], timing: Timing, only: int | None = None) -> int:
+        held = list(self.layer.of(key).edits)
+        started = list(held)
+        fixes = fix(lay(base, held).cues, timing, only)
+        for found in fixes:
+            change = _with_end(found.after, found.start, found.text)
+            after = lines.act(held, lay(base, held), found.index, found.index, change)
+            held = after if after is not None else held
+        return len(fixes) if held != started and self.layer.set_edits(key, held) else 0
+
     def _act(self, key: str, base: Sequence[Cue], first: int, last: int, change: Change) -> bool:
         held = self.layer.of(key).edits
         after: list[Edit] | None = lines.act(held, lay(base, held), first, last, change)
         return after is not None and self.layer.set_edits(key, after)
+
+
+def _with_end(end: float, start: float, text: str) -> Change:
+    """The end of the line at `start` with `text` set; the other lines of an edit holding several stay."""
+
+    def change(cues: list[Cue]) -> list[Cue] | None:
+        return [replace(cue, end=end) if (cue.start, cue.text) == (start, text) else cue for cue in cues]
+
+    return change
 
 
 def save_new_file(results: ResultStore, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> Path:
@@ -139,15 +190,17 @@ def save_new_file(results: ResultStore, plan: SubtitlePlan, finished: FinishedSu
     return target
 
 
-def needing_look(cues: Sequence[Cue]) -> list[int]:
+def needing_look(cues: Sequence[Cue], limits: tuple[float, float] = (SHORTEST, FASTEST)) -> list[int]:
     """The lines the quality checks flag, in order: too fast, too short, overlapping the next."""
-    report = check(cues)
+    report = check(cues, limits)
     return sorted({*report.too_fast, *report.too_short, *report.overlaps})
 
 
-def next_needing_look(cues: Sequence[Cue], index: int, forward: bool = True) -> int | None:
+def next_needing_look(
+    cues: Sequence[Cue], index: int, forward: bool = True, limits: tuple[float, float] = (SHORTEST, FASTEST)
+) -> int | None:
     """F8 and Shift+F8: the next or previous line that needs a look after `index`, wrapping round; None for none."""
-    flagged = needing_look(cues)
+    flagged = needing_look(cues, limits)
     if not flagged:
         return None
     if forward:

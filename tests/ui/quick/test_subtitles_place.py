@@ -577,3 +577,30 @@ def test_translate_never_hides_the_rows_only_translation_uses(
     settle(controller, qtbot)
     assert hidden(controller) == {"names"}
     assert controller.subtitles["hidden"] == "Kept names hidden: nothing here is translated. Its value is kept."
+
+
+def test_the_timing_row_fills_in_the_defaults_when_it_fixes_and_an_emptied_field_leaves_its_part(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    assert row(controller, "timing")["settings"] == []
+    controller.set_subtitle_choice("timing", "fix")
+    fields = {f["key"]: f for f in row(controller, "timing")["settings"]}
+    assert {k: f["value"] for k, f in fields.items()} == {
+        "shortest": "1",
+        "fastest": "25",
+        "gap": "0.08",
+        "overlaps": "cut",
+    }
+    assert fields["overlaps"]["current"] == "cut"
+    controller.set_setting("shortest", "")
+    fields = {f["key"]: f for f in row(controller, "timing")["settings"]}
+    assert fields["shortest"]["value"] == ""
+    assert fields["shortest"]["placeholder"] == "not lengthened"
+    controller.set_setting("overlaps", "sideways")  # not a choice: not taken
+    assert controller.workspace.batches.profile(controller.workspace.key).for_stage("subtitles").timing_values == {
+        "fastest": "25",
+        "gap": "0.08",
+        "overlaps": "cut",
+    }

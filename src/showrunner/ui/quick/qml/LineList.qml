@@ -250,6 +250,7 @@ FocusScope {
             {"key": "delete", "text": Strings.t("review.menu.delete"), "enabled": line >= 0},
             {"key": "end_later", "text": Strings.t("review.menu.end_later"), "enabled": line >= 0, "group": true},
             {"key": "end_earlier", "text": Strings.t("review.menu.end_earlier"), "enabled": line >= 0},
+            {"key": "stretch", "text": Strings.t("review.menu.stretch"), "enabled": line >= 0},
             {"key": "merge", "text": Strings.t("review.menu.merge"), "enabled": line >= 0, "group": true},
             {"key": "split", "text": Strings.t("review.menu.split"), "enabled": editingIt},
             {"key": "words_next", "text": Strings.t("review.menu.words_next"), "enabled": editingIt},
@@ -266,6 +267,8 @@ FocusScope {
                 lines.actions.remove_line(line)
             else if (key === "end_later" || key === "end_earlier")
                 lines.actions.move_end(line, key === "end_later")
+            else if (key === "stretch")
+                lines.actions.stretch(line)
             else if (key === "merge")
                 lines.actions.merge(line)
             else if (key === "split")

@@ -25,6 +25,7 @@ HELP_TOPICS: tuple[str, ...] = (
     "subtitles_cleanup",
     "subtitles_sync",
     "subtitles_lines",
+    "subtitles_timing",
     "subtitles_model",
     "subtitles_approval",
     "subtitles_output",

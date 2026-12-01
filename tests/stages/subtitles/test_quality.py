@@ -48,9 +48,20 @@ def test_the_report_is_made_once_for_a_result_and_again_when_it_changes(tmp_path
     keep_quality(store, result, None)
     assert read_report(result) == QualityReport(too_short=(0,))
     # A kept report is reused while the result is as it was.
-    report_path(result).write_text(json.dumps({"overlaps": [5], "revision": 1}), encoding="utf-8")
+    report_path(result).write_text(json.dumps({"overlaps": [5], "revision": 2}), encoding="utf-8")
     keep_quality(store, result, None)
     assert read_report(result) == QualityReport(overlaps=(5,))
     write_cues(result, [Cue(0.0, 2.0, "Hi."), Cue(1.0, 3.0, "Fine.")])
     keep_quality(store, result, None)
     assert read_report(result) == QualityReport(overlaps=(0,))
+
+
+def test_a_report_made_with_other_limits_is_made_again(tmp_path: Path) -> None:
+    store = ResultStore(tmp_path)
+    result = tmp_path / "result.srt"
+    write_cues(result, [Cue(0.0, 0.8, "Hi."), Cue(3.0, 5.0, "Fine.")])
+    keep_quality(store, result, None)
+    assert read_report(result) == QualityReport(too_short=(0,))
+    assert read_report(result, (0.5, 25.0)) is None
+    keep_quality(store, result, None, (0.5, 25.0))
+    assert read_report(result, (0.5, 25.0)) == QualityReport(shortest=0.5)

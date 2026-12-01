@@ -41,6 +41,7 @@ from showrunner.stages.subtitles import (
     SubtitlePlan,
     SubtitlesOptions,
     SyncEngine,
+    TimingFix,
     Translate,
     Wanted,
     best_fit,
@@ -52,6 +53,7 @@ from showrunner.stages.subtitles.resplit import AI as AI_WAY
 from showrunner.stages.subtitles.resplit import accepts, resplit_settings
 from showrunner.stages.subtitles.starts import starts_settings
 from showrunner.stages.subtitles.sync import OFF_SPEECH_BEYOND, speech_settings
+from showrunner.stages.subtitles.timing import CUT_BACK, OVERLAPS_KEY, timing_settings
 from showrunner.stages.tracks import TrackMatch
 from showrunner.tools.cleanit import RuleBook, RuleSet
 from showrunner.tools.dependencies.specs import SPEC_BY_ID
@@ -100,6 +102,7 @@ ROWS = (
     ("cleanup", "cleanup"),
     ("sync", "sync"),
     ("lines", "lines"),
+    ("timing", "timing"),
     ("model", "model"),
     ("approval", "approval"),
     ("output", "output"),
@@ -109,11 +112,17 @@ CHOICES: dict[str, type[StrEnum]] = {
     "translate": Translate,
     "sync": SyncEngine,
     "lines": Lines,
+    "timing": TimingFix,
     "approval": Approval,
     "output": Output,
 }
 # The rows with settings under them, and the field the settings are kept in.
-_SETTINGS = {"sync": "sync_settings", "lines": "lines_settings", "reference": "reference_settings"}
+_SETTINGS = {
+    "sync": "sync_settings",
+    "lines": "lines_settings",
+    "reference": "reference_settings",
+    "timing": "timing_values",
+}
 # The value that cancels one received item of a per-item field.
 _NOT_HERE: dict[str, StrEnum] = {"languages": Wanted.NOT_HERE, "names": Wanted.NOT_HERE, "cleanup": RuleSetUse.PAUSED}
 # The value that sets or takes back one item of a per-item field.
@@ -130,6 +139,7 @@ _ROW_WORK: dict[str, tuple[str, ...]] = {
     "cleanup": ("clean", "read"),
     "sync": ("sync", "audio"),
     "lines": ("resplit",),
+    "timing": ("timing",),
     "model": ("ai", "model", "no_model"),
     "approval": ("approval",),
 }
@@ -212,8 +222,16 @@ class SubtitleSettings(QObject):
 
     def set_choice(self, row: str, value: str) -> None:
         """A segment picked on a row chosen from a few values (`CHOICES`)."""
-        if row in CHOICES:
-            self._set(**{row: CHOICES[row](value)})
+        if row not in CHOICES:
+            return
+        changes: dict[str, Any] = {row: CHOICES[row](value)}
+        if row == "timing" and value == TimingFix.FIX:
+            # An empty field leaves its part as it is, so choosing the fixes fills in the ones the place has none of.
+            values = dict(self._options().timing_values)
+            for key, setting in timing_settings():
+                values.setdefault(key, setting.default)
+            changes["timing_values"] = values
+        self._set(**changes)
 
     def follow(self, row: str) -> None:
         """The row's own value removed, so the place follows its parent there again."""
@@ -277,6 +295,8 @@ class SubtitleSettings(QObject):
                 return
         if field == "lines_settings" and not accepts(key, text):
             return
+        if field == "timing_values" and key == OVERLAPS_KEY and text not in ("", CUT_BACK):
+            return
         values = dict(getattr(self._options(), field))
         received = self._received()
         given = getattr(received, field).get(key) if received is not None else None
@@ -294,6 +314,9 @@ class SubtitleSettings(QObject):
         lines = dict(resplit_settings())
         if key in lines:
             return "lines_settings", lines[key].kind
+        timing = dict(timing_settings())
+        if key in timing:
+            return "timing_values", timing[key].kind
         starts = dict(starts_settings())
         if key in starts:
             return "reference_settings", starts[key].kind
@@ -469,6 +492,8 @@ class SubtitleSettings(QObject):
                 shown["settings"] = self._sync_settings(key, options)
             elif row == "lines":
                 shown["settings"] = self._lines_settings(key, options)
+            elif row == "timing":
+                shown["settings"] = self._timing_settings(key, options)
         elif name in _NOT_HERE:
             shown["items"] = [self._item(key, name, item, state) for item, state in value.items()]
             shown["empty"] = tr("tracks.rule.as_it_is")
@@ -589,6 +614,18 @@ class SubtitleSettings(QObject):
                 setting = replace(setting, default=str(load_settings().value.translate_window))
             entries.append((full, setting, f"subtitles.lines.{full}"))
         return self._setting_fields(key, "lines_settings", options.lines_settings, entries)
+
+    def _timing_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
+        """The fields under the Timing row: the limits, the gap kept and the overlaps. An empty one leaves its part as
+        it is, so it shows what that means in place of a default."""
+        if options.timing is TimingFix.AS_IT_IS:
+            return []
+        entries = [(name, setting, f"subtitles.timing.{name}") for name, setting in timing_settings()]
+        fields = self._setting_fields(key, "timing_values", options.timing_values, entries)
+        for shown in fields:
+            if shown["number"]:
+                shown["placeholder"] = tr(f"subtitles.timing.{shown['key']}.empty")
+        return fields
 
     def _reference_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
         """The fields under the Reference row: whether the starts move to the speech, and how far. The audio has no

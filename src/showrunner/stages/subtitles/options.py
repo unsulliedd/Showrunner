@@ -60,6 +60,13 @@ class Lines(StrEnum):
     WITH_AI = "ai"
 
 
+class TimingFix(StrEnum):
+    """Whether the ends of the lines too short, too fast or overlapping move, where there is room."""
+
+    AS_IT_IS = ""
+    FIX = "fix"
+
+
 class Approval(StrEnum):
     NONE = ""  # finished subtitles are muxed at once
     TRANSLATIONS = "translations"  # a file with a translation waits for the user before its mux
@@ -117,6 +124,10 @@ class SubtitlesOptions:
     # `<way>.<setting>` -> the value as typed; empty is the measured default. The timing's (`timing.`) serve both ways,
     # since the AI way starts from the timing's cuts; `ai.window` is the AI way's own. Planned into the re-split step.
     lines_settings: dict[str, str] = field(default_factory=dict)
+    timing: TimingFix = TimingFix.AS_IT_IS
+    # `shortest`, `fastest`, `gap` and `overlaps` -> the value as typed. An empty one leaves its part of the fix as it
+    # is; the quality report reads the two limits, and the line actions the gap, with their defaults where empty.
+    timing_values: dict[str, str] = field(default_factory=dict)
     # The model that translates and re-splits with AI; empty for the one chosen in Settings. Planned into those steps.
     model: str = ""
     approval: Approval = Approval.NONE
@@ -163,7 +174,15 @@ class SubtitlesOptions:
 STARTS, LONGEST_MOVE, SOUNDS, TEXT = "starts", "longest_move", "sounds", "text"
 AS_THEY_ARE, KEEP = "as-they-are", "keep"
 # The fields laid over what a place receives item by item rather than replaced whole.
-PER_ITEM_FIELDS = ("languages", "names", "cleanup", "sync_settings", "lines_settings", "reference_settings")
+PER_ITEM_FIELDS = (
+    "languages",
+    "names",
+    "cleanup",
+    "sync_settings",
+    "lines_settings",
+    "reference_settings",
+    "timing_values",
+)
 # Characters Windows does not allow in a file name, the path separators among them.
 _FORBIDDEN = set('<>:"/\\|?*')
 

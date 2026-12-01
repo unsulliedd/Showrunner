@@ -20,6 +20,8 @@ Item {
     property bool selected: false
     property bool editing: false
     readonly property bool cleanup: modelData.kind === "cleanup"
+    // A line whose end a timing step moved: it carries accept and decline as a cleanup change does.
+    readonly property bool timingFix: modelData.fix ?? false
     // Where the cursor stands in the text being edited, for Split and Move words.
     readonly property int cursor: editor.cursorPosition
 
@@ -264,22 +266,26 @@ Item {
 
                 IconButton {
                     objectName: "acceptChange"
-                    visible: row.cleanup
+                    visible: row.cleanup || row.timingFix
                     iconName: "check"
-                    active: !(row.modelData.declined ?? false)
+                    active: !(row.cleanup ? (row.modelData.declined ?? false) : (row.modelData.fix_declined ?? false))
                     label: Strings.t("review.accept")
                     tip: Strings.t("review.accept_tip")
-                    onClicked: row.actions.decline(row.modelData.rule, row.modelData.text, false)
+                    onClicked: row.cleanup
+                        ? row.actions.decline(row.modelData.rule, row.modelData.text, false)
+                        : row.actions.decline_timing(row.modelData.index, false)
                 }
 
                 IconButton {
                     objectName: "declineChange"
-                    visible: row.cleanup
+                    visible: row.cleanup || row.timingFix
                     iconName: "x"
-                    active: row.modelData.declined ?? false
+                    active: row.cleanup ? (row.modelData.declined ?? false) : (row.modelData.fix_declined ?? false)
                     label: Strings.t("review.decline")
-                    tip: Strings.t("review.decline_tip")
-                    onClicked: row.actions.decline(row.modelData.rule, row.modelData.text, true)
+                    tip: Strings.t(row.cleanup ? "review.decline_tip" : "review.decline_timing_tip")
+                    onClicked: row.cleanup
+                        ? row.actions.decline(row.modelData.rule, row.modelData.text, true)
+                        : row.actions.decline_timing(row.modelData.index, true)
                 }
             }
         }

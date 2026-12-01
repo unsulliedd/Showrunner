@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import count
 from pathlib import Path
@@ -37,10 +37,12 @@ from showrunner.stages.subtitles.options import (
     ReferenceKind,
     SubtitlesOptions,
     SyncEngine,
+    TimingFix,
     Translate,
     Wanted,
 )
 from showrunner.stages.subtitles.prompt import DEFAULT_CONTEXT, DEFAULT_WINDOW
+from showrunner.stages.subtitles.timing import Timing
 from showrunner.stages.tracks import (
     KindTest,
     PlannedTrack,
@@ -91,6 +93,9 @@ class StepKind(StrEnum):
     CLEAN = "clean"
     SYNC = "sync"
     RESPLIT = "resplit"
+    # The ends of the lines too short, too fast or overlapping moved where there is room; the last step of a finished
+    # subtitle.
+    TIMING = "timing"
     # Not a step of `FinishedSubtitle.steps`: the wait for the user before the file's mux (`waits`), available like a
     # step once a view can approve.
     APPROVAL = "approval"
@@ -131,7 +136,8 @@ class Step:
     rules: str = ""
     engine: SyncEngine = SyncEngine.AS_IT_IS  # SYNC
     # SYNC: the engine's own settings set on the place. TRANSLATE: the window size and context, from Settings. RESPLIT
-    # with AI: the window size. CLEAN: the cleanup changes the user declined in this file (`DECLINES`).
+    # with AI: the window size. CLEAN: the cleanup changes the user declined in this file (`DECLINES`). TIMING: the
+    # place's timing values that are set.
     settings: tuple[tuple[str, str], ...] = ()
     # TRANSLATE, RESPLIT with AI: the model, the one chosen in Settings where the place chose none, so a result made by
     # another model is not reused. Empty where no model is known: none is chosen, or no server answers.
@@ -243,6 +249,9 @@ class SubtitlePlan:
     # subtitles exist, whose file named with the AI text lies beside the video, or whose named track the video holds
     # (`target` None).
     written_earlier: tuple[FinishedSubtitle, ...] = ()
+    # The place's timing values, whether its Timing row fixes or not: the quality report's limits and the gap the line
+    # actions keep come from them.
+    timing: Timing = field(default_factory=Timing)
 
     @property
     def waits(self) -> bool:
@@ -326,11 +335,18 @@ def plan_subtitles(
     the app's own results of the same steps (edited earlier or not), and is numbered otherwise."""
     rule_sets = rule_sets or {}
     video = item.file.path
+    timing = Timing.of(options.timing_values)
     if options == _NOTHING:
-        return SubtitlePlan(video)
+        return SubtitlePlan(video, timing=timing)
     track_plan = plan_tracks(item, tracks)
     if isinstance(track_plan, PlanRefused):
-        return SubtitlePlan(video)
+        return SubtitlePlan(video, timing=timing)
+    # Last on every finished subtitle, so it fixes what the steps before it made.
+    fixes = (
+        (Step(StepKind.TIMING, settings=timing.settings()),)
+        if options.timing is TimingFix.FIX and timing.fixes_something
+        else ()
+    )
     chosen = options.rule_sets()
     # Keeping the reference's sound descriptions changes what each step that works against it sees.
     sounds = ((SOUNDS, KEEP),) if options.reference_settings.get(SOUNDS) == KEEP else ()
@@ -345,17 +361,17 @@ def plan_subtitles(
     windows = ai or AiModels()
     windowing = (("context", str(windows.context)), ("window", str(windows.window)))
     resplit: tuple[Step, ...] = ()
-    timing = options.timing_settings()
+    resplit_timing = options.timing_settings()
     # Against the audio there are no lines to re-split onto: the Lines row steps aside and its value waits, so the sync
     # still runs rather than the whole subtitle being left out.
     lines = Lines.AS_THEY_ARE if options.reference.kind is ReferenceKind.AUDIO else options.lines
     if sync and lines is Lines.WITH_AI:
         window = options.lines_settings.get("ai.window") or windowing[1][1]
-        settings = tuple(sorted((*timing, *sounds, ("window", window))))
+        settings = tuple(sorted((*resplit_timing, *sounds, ("window", window))))
         resplit = (Step(StepKind.RESPLIT, settings=settings, model=model, way=Lines.WITH_AI),)
     elif sync and lines is Lines.BY_TIMING:
         # No model, so a model chosen elsewhere does not run it again.
-        resplit = (Step(StepKind.RESPLIT, settings=tuple(sorted((*timing, *sounds))), way=Lines.BY_TIMING),)
+        resplit = (Step(StepKind.RESPLIT, settings=tuple(sorted((*resplit_timing, *sounds))), way=Lines.BY_TIMING),)
     every = options.approval is Approval.EVERY
     beside = options.output is not Output.VIDEO
 
@@ -370,7 +386,7 @@ def plan_subtitles(
             return
         format_ = FORMATS.get(paired.path.suffix.casefold())
         # A picture file beside the video has no text to clean, sync or re-split.
-        if format_ is not None and (steps := _clean(chosen, rule_sets, paired.language) + sync + resplit):
+        if format_ is not None and (steps := _clean(chosen, rule_sets, paired.language) + sync + resplit + fixes):
             found.append(FinishedSubtitle(Source.PAIRED, paired.language, steps, format_, paired, waits=every))
 
     for kept in track_plan.kept:
@@ -383,7 +399,7 @@ def plan_subtitles(
             and _wanted(kept.track, options)
         ):
             # An embedded track is timed to its own video, so it is cleaned and never synced.
-            steps = (Step(StepKind.READ), *clean)
+            steps = (Step(StepKind.READ), *clean, *fixes)
             found.append(
                 FinishedSubtitle(
                     Source.EMBEDDED,
@@ -411,7 +427,7 @@ def plan_subtitles(
     if (
         keep
         and reference is not None
-        and (kept_reference := _kept(item, reference, chosen, rule_sets, every, tracks.flags_from_names))
+        and (kept_reference := _kept(item, reference, chosen, rule_sets, every, tracks.flags_from_names, fixes))
     ):
         found.append(kept_reference)
     earlier: list[FinishedSubtitle] = []
@@ -426,7 +442,7 @@ def plan_subtitles(
             translate = Step(
                 StepKind.TRANSLATE, names, rules, settings=windowing, model=model, names=glossary(item, options)
             )
-            steps = (translate, *_clean(chosen, rule_sets, language))
+            steps = (translate, *_clean(chosen, rule_sets, language), *fixes)
             waits = every or options.approval is Approval.TRANSLATIONS
             name = options.ai_track_name.strip() if always else ""
             translation = FinishedSubtitle(
@@ -520,7 +536,9 @@ def plan_subtitles(
         if beside
         else tuple(s for s in item.subtitles if s.path not in added and s.path.suffix.casefold() in FORMATS)
     )
-    return SubtitlePlan(video, tuple(ready), reference, tuple(cannot), tuple(left_out), not_added, tuple(earlier))
+    return SubtitlePlan(
+        video, tuple(ready), reference, tuple(cannot), tuple(left_out), not_added, tuple(earlier), timing
+    )
 
 
 _NOTHING = SubtitlesOptions()
@@ -573,6 +591,7 @@ def _kept(
     rule_sets: Mapping[str, RuleSet],
     waits: bool,
     flags_from_names: bool = True,
+    fixes: tuple[Step, ...] = (),
 ) -> FinishedSubtitle | None:
     """The picture reference's text as a subtitle of its own, cleaned like any; None for a text reference, which is text
     already, and where the file holds a text subtitle like the one it would make (its language, not forced, hearing
@@ -591,7 +610,7 @@ def _kept(
     files = (stand_in(subtitle, index) for index, subtitle in enumerate(item.subtitles))
     if any(like(t) for t in (*item.file.subtitle_tracks, *files)):
         return None
-    steps = (Step(StepKind.KEEP), *_clean(chosen, rule_sets, track.language))
+    steps = (Step(StepKind.KEEP), *_clean(chosen, rule_sets, track.language), *fixes)
     return FinishedSubtitle(Source.REFERENCE, track.language, steps, "srt", track=track, waits=waits)
 
 

@@ -10,6 +10,7 @@ from showrunner.stages.subtitles.options import (
     RuleSetUse,
     SubtitlesOptions,
     SyncEngine,
+    TimingFix,
     Translate,
     Wanted,
 )
@@ -53,6 +54,7 @@ __all__ = [
     "SubtitlePlan",
     "SubtitlesOptions",
     "SyncEngine",
+    "TimingFix",
     "Translate",
     "Wanted",
     "best_fit",
