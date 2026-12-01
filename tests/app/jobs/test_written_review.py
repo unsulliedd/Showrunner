@@ -3,6 +3,7 @@ nothing, and an edit replaces the written file."""
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 
@@ -37,10 +38,16 @@ def test_after_apply_the_written_subtitle_keeps_its_result_and_an_edit_replaces_
     assert report is not None
     first = read_cues(result)[0]
     edit = Edit((Anchor.of(first),), (Cue(first.start, first.end, "Bir!"),))
-    edited = replace(found, edits=lambda video, finished: ((edit,), frozenset()))
+    # The Recycle Bin is Windows-only; the replaced file is simply removed here.
+    edited = replace(found, edits=lambda video, finished: ((edit,), frozenset()), recycle=_remove)
     plan = edited.plan(again, profile)
     (finished,) = plan.plan.finished
     assert (plan.state, finished.target, finished.overwrites) == (PlanState.CHANGES, tmp_path / WRITTEN, True)
     assert edited.apply(plan, None).ok
     assert read_cues(tmp_path / WRITTEN)[0].text == "Bir!"
     assert not (tmp_path / "Show Name - S01E01_cleaned (2).tr.srt").exists()
+
+
+def _remove(paths: Sequence[Path]) -> None:
+    for path in paths:
+        path.unlink()
