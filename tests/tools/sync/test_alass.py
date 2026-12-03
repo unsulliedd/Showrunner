@@ -89,7 +89,7 @@ def test_a_code_page_subtitle_is_handed_over_in_utf8(fake: Path, tmp_path: Path)
     AlassAdapter(PROGRAM).sync(
         SyncRequest(given.subtitle, given.video, given.reference, given.output, {}, Language("tur"))
     )
-    assert given.output.read_bytes() == "1\r\n00:00:01,000 --> 00:00:03,000\r\nŞişe ğüç\r\n".encode()
+    assert given.output.read_bytes() == "1\n00:00:01,000 --> 00:00:03,000\nŞişe ğüç\n\n".encode()
 
 
 def test_the_audio_without_ffmpeg_is_refused(fake: Path, tmp_path: Path) -> None:
@@ -132,3 +132,29 @@ def test_the_engine_runs_only_where_its_program_was_found() -> None:
     assert not found.audio
     assert {setting.key for setting in AlassAdapter.settings} == {"splits", "split_penalty"}
     assert set(AlassAdapter.defaults) == {"in_sync_below"}
+
+
+def test_a_failure_gives_the_reason_alass_prints(fake: Path, tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setenv("FAKE_MODE", "parse")
+    with pytest.raises(SyncError, match=r"^error: parsing subtitle file failed; caused by: parse error at line `4`$"):
+        AlassAdapter(PROGRAM, FFMPEG).sync(request(tmp_path))
+
+
+def test_irregular_subrip_cues_reach_alass_in_their_regular_form(fake: Path, tmp_path: Path) -> None:
+    given = request(tmp_path)
+    # A blank line before a cue's text, and a cue without its number.
+    given.subtitle.write_bytes(
+        b"1\r\n00:00:01,000 --> 00:00:02,000\r\n\r\n<i>one</i>\r\n\r\n00:00:03,000 --> 00:00:04,000\r\ntwo\r\n"
+    )
+    AlassAdapter(PROGRAM, FFMPEG).sync(given)
+    assert given.output.read_text(encoding="utf-8").split("\n") == [
+        "1",
+        "00:00:01,000 --> 00:00:02,000",
+        "<i>one</i>",
+        "",
+        "2",
+        "00:00:03,000 --> 00:00:04,000",
+        "two",
+        "",
+        "",
+    ]

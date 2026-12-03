@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Self
 
-from showrunner.tools.process import ProgramNotFoundError, run
+from showrunner.tools.process import ProgramNotFoundError, RunResult, run
 from showrunner.tools.sync.base import (
     IN_SYNC_BELOW,
     Setting,
@@ -80,7 +80,7 @@ class AlassAdapter:
             except ProgramNotFoundError as error:
                 raise SyncError(str(error)) from error
         if result.returncode != 0:
-            raise SyncError(result.stderr.strip() or f"{NAME} ended with exit code {result.returncode}")
+            raise SyncError(_reason(result) or f"{NAME} ended with exit code {result.returncode}")
         shifts = [_seconds(found) for found in _SHIFT.finditer(result.stdout)]
         if not shifts:
             raise SyncError(f"{NAME} reported no shift")
@@ -88,6 +88,12 @@ class AlassAdapter:
         scale = 1.0 if ratio is None else float(ratio[1]) / float(ratio[2] or 1)
         # Of a file moved in blocks, the block moved furthest, so the in-sync check sees the largest move.
         return SyncOutcome(offset=max(shifts, key=abs), scale=scale, length=length)
+
+
+def _reason(result: RunResult) -> str:
+    """What alass says went wrong: it prints its error and each cause on standard output."""
+    said = [line.strip() for line in result.stdout.splitlines() if line.startswith(("error:", "caused by:"))]
+    return "; ".join(said) or result.stderr.strip()
 
 
 def _options(settings: Mapping[str, str]) -> list[str]:

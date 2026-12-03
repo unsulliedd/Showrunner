@@ -63,6 +63,13 @@ def write_cues(path: Path, cues: Iterable[Cue], *, like: Path | None = None, lan
     path.write_bytes(subtitle.to_string(format_).encode("utf-8"))
 
 
+def tidy_srt(text: str) -> str:
+    """SubRip text with every cue numbered and no blank line inside one, its tags kept as written. Strict parsers
+    reject a whole file over a cue that lacks its number or has an empty line before its text."""
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return pysubs2.SSAFile.from_string(text, format_="srt", keep_html_tags=True).to_string("srt", keep_ssa_tags=True)
+
+
 def _format(path: Path) -> str:
     try:
         return FORMATS[path.suffix.casefold()]

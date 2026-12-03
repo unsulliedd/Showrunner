@@ -15,7 +15,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import ClassVar, Protocol, Self
 
-from showrunner.core.cue import read_cues
+from showrunner.core.cue import read_cues, tidy_srt
 from showrunner.core.encoding import decode_text
 from showrunner.core.language import Language
 
@@ -108,7 +108,11 @@ def subtitle_length(subtitle: Path, language: Language | None) -> float:
 def utf8_copy(subtitle: Path, language: Language | None, folder: Path) -> Path:
     """The subtitle written again in UTF-8 in `folder`, under its own name. An engine that guesses a legacy code page
     by itself guesses without the language: lapse reads every code page as Latin-1, which garbles Turkish or
-    Cyrillic text."""
+    Cyrillic text. A SubRip file is also written in its regular form, for an engine that rejects what the app
+    reads."""
     copy = folder / subtitle.name
-    copy.write_text(decode_text(subtitle.read_bytes(), language), encoding="utf-8", newline="")
+    text = decode_text(subtitle.read_bytes(), language)
+    if subtitle.suffix.casefold() == ".srt":
+        text = tidy_srt(text)
+    copy.write_text(text, encoding="utf-8", newline="")
     return copy

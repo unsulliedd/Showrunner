@@ -17,5 +17,8 @@ if os.environ.get("FAKE_MODE") == "slow":
 if os.environ.get("FAKE_MODE") == "refuse":
     print("error: reference file has no audio", file=sys.stderr)
     sys.exit(1)
+if os.environ.get("FAKE_MODE") == "parse":
+    print("error: parsing subtitle file failed\ncaused by: parse error at line `4`\n\nnot: more detail")
+    sys.exit(1)
 shutil.copyfile(arguments[1], arguments[2])
 print(os.environ.get("FAKE_STDOUT", "shifted block of 2 subtitles with length 0:16:39.000 by 0:00:00.000"))
