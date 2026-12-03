@@ -617,6 +617,7 @@ def line_rows(
             # An edit that puts the end back as it was before a timing fix is that fix declined, not the user's edit.
             if found is not None and abs(cue.end - found.before) < _SAME and cue.text == anchor.text:
                 fixed = declined = True
+                moved = tr("review.moved", size=f"{found.after - found.before:+.2f}")
             else:
                 moved = tr("review.moved", size=f"{by:+.1f}") if abs(by) >= 0.05 else ""
         rows.append(

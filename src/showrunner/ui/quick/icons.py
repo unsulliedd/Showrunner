@@ -35,6 +35,8 @@ ICONS: dict[str, str] = {
     "subs": '<rect x="3" y="5.5" width="18" height="13" rx="2.5"/><path d="M7 14.5h4M13 14.5h4M7 11h2M11 11h6"/>',
     "play": '<path d="M8 5.5v13l10.5-6.5z"/>',
     "alert": '<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',
+    "undo": '<path d="M9 5L4.5 9.5 9 14"/><path d="M4.5 9.5H14a5 5 0 0 1 0 10h-3"/>',
+    "redo": '<path d="M15 5l4.5 4.5L15 14"/><path d="M19.5 9.5H10a5 5 0 0 0 0 10h3"/>',
     "resume": '<path d="M19.5 12A7.5 7.5 0 1 1 17.3 6.7"/><path d="M19.5 4v4h-4"/>',
     "refresh": (
         '<path d="M19.5 12A7.5 7.5 0 0 1 6.7 17.3"/><path d="M4.5 12A7.5 7.5 0 0 1 17.3 6.7"/>'

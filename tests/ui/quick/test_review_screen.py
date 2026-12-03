@@ -328,7 +328,12 @@ def test_a_timing_fix_shows_its_size_is_declined_and_accepted_and_fix_timing_mov
     ]
     review.decline_timing(1, True)
     rows = [r for r in review.view["rows"] if r["kind"] == "line"]
-    assert (rows[1]["fix"], rows[1]["fix_declined"], rows[1]["edited"], rows[1]["moved"]) == (True, True, False, "")
+    assert (rows[1]["fix"], rows[1]["fix_declined"], rows[1]["edited"], rows[1]["moved"]) == (
+        True,
+        True,
+        False,
+        "+0.70 s",
+    )
     assert rows[1]["end"] == "0:02.4"
     review.decline_timing(1, False)
     assert held(controller) == ()

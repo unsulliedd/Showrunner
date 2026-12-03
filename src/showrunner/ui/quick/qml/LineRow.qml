@@ -6,8 +6,8 @@ import Showrunner
 // One line of a finished subtitle, a row of the lines table wherever one shows: the columns the view shows (`shown`:
 // start, end, duration, the reference's text, the finished text, edited in place, and its quality), each cell at the
 // width the table gives its column (`columns`), so every row's cells start at the same place. Rows are parted by a
-// thin line; the only upright lines are the header's dividers. A change a step made carries accept and
-// decline; an edited line carries the amber dot and Revert. The row only draws and says what was asked; `actions` (the
+// thin line; the only upright lines are the header's dividers. A change a step made is kept unless declined: one
+// button at the right edge declines or restores it, on the hovered or selected row and on declined rows. An edited line carries the amber dot and Revert. The row only draws and says what was asked; `actions` (the
 // view's Python object) carries it out.
 Item {
     id: row
@@ -22,6 +22,7 @@ Item {
     readonly property bool cleanup: modelData.kind === "cleanup"
     // A line whose end a timing step moved: it carries accept and decline as a cleanup change does.
     readonly property bool timingFix: modelData.fix ?? false
+    readonly property bool declined: cleanup ? (modelData.declined ?? false) : (modelData.fix_declined ?? false)
     // Where the cursor stands in the text being edited, for Split and Move words.
     readonly property int cursor: editor.cursorPosition
 
@@ -70,6 +71,10 @@ Item {
         width: parent.width
         height: Theme.stroke
         color: Theme.line
+    }
+
+    HoverHandler {
+        id: hover
     }
 
     MouseArea {
@@ -204,14 +209,15 @@ Item {
             }
         }
 
-        // Quality: why the line needs a look, the change of its end, whether it is edited, accept and decline.
+        // Quality: why the line needs a look, the change of its end, whether it is edited, and at the right edge the
+        // change's toggle, whose room is always held so the buttons line up.
         Cell {
             key: "quality"
 
             Flow {
                 id: quality
 
-                width: parent.width
+                width: parent.width - Theme.row_sm
                 spacing: Theme.space_sm
 
                 UiText {
@@ -234,6 +240,7 @@ Item {
                     color: Theme.add
                     mono: true
                     font.pixelSize: Theme.text_xs
+                    font.strikeout: row.modelData.fix_declined ?? false
                 }
 
                 Row {
@@ -263,30 +270,21 @@ Item {
                     tip: Strings.t("review.revert_tip")
                     onClicked: row.actions.revert_line(row.modelData.index)
                 }
+            }
 
-                IconButton {
-                    objectName: "acceptChange"
-                    visible: row.cleanup || row.timingFix
-                    iconName: "check"
-                    active: !(row.cleanup ? (row.modelData.declined ?? false) : (row.modelData.fix_declined ?? false))
-                    label: Strings.t("review.accept")
-                    tip: Strings.t("review.accept_tip")
-                    onClicked: row.cleanup
-                        ? row.actions.decline(row.modelData.rule, row.modelData.text, false)
-                        : row.actions.decline_timing(row.modelData.index, false)
-                }
-
-                IconButton {
-                    objectName: "declineChange"
-                    visible: row.cleanup || row.timingFix
-                    iconName: "x"
-                    active: row.cleanup ? (row.modelData.declined ?? false) : (row.modelData.fix_declined ?? false)
-                    label: Strings.t("review.decline")
-                    tip: Strings.t(row.cleanup ? "review.decline_tip" : "review.decline_timing_tip")
-                    onClicked: row.cleanup
-                        ? row.actions.decline(row.modelData.rule, row.modelData.text, true)
-                        : row.actions.decline_timing(row.modelData.index, true)
-                }
+            IconButton {
+                objectName: "toggleChange"
+                anchors.right: parent.right
+                implicitWidth: Theme.row_sm
+                implicitHeight: Theme.row_sm
+                visible: (row.cleanup || row.timingFix) && (row.declined || row.selected || hover.hovered || visualFocus)
+                iconName: row.declined ? "redo" : "undo"
+                label: Strings.t(row.declined ? "review.accept" : "review.decline")
+                tip: Strings.t(row.declined ? "review.accept_tip"
+                    : row.cleanup ? "review.decline_tip" : "review.decline_timing_tip")
+                onClicked: row.cleanup
+                    ? row.actions.decline(row.modelData.rule, row.modelData.text, !row.declined)
+                    : row.actions.decline_timing(row.modelData.index, !row.declined)
             }
         }
     }
