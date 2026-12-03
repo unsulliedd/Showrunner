@@ -217,6 +217,9 @@ Item {
             Flow {
                 id: quality
 
+                // The cell is inset at the top only, so the row's middle lies half that inset higher.
+                anchors.verticalCenter: parent.verticalCenter
+                anchors.verticalCenterOffset: -Theme.cell_pad_y / 2
                 width: parent.width - Theme.row_sm
                 spacing: Theme.space_sm
 
@@ -275,6 +278,7 @@ Item {
             IconButton {
                 objectName: "toggleChange"
                 anchors.right: parent.right
+                anchors.verticalCenter: quality.verticalCenter
                 implicitWidth: Theme.row_sm
                 implicitHeight: Theme.row_sm
                 visible: (row.cleanup || row.timingFix) && (row.declined || row.selected || hover.hovered || visualFocus)
