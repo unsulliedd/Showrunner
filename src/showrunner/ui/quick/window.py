@@ -135,6 +135,7 @@ class WindowController(QObject):
         self.templates = Templates(workspace, parent=self)
         self.subtitle_settings = SubtitleSettings(workspace, self._language_picker, parent=self)
         self.review_screen = ReviewScreen(workspace, parent=self)
+        self.review_screen.written.connect(self.run.read_beside)
         self._finished_lines = FinishedLines(workspace, lambda: self.review_screen.store(), parent=self)
         self.lines_panel = LinesPanel(workspace, parent=self, finished=self._finished_lines)
         self._cleanup_editor = CleanupEditor(

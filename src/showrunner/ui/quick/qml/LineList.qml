@@ -173,6 +173,14 @@ FocusScope {
         boundsBehavior: Flickable.StopAtBounds
         ScrollBar.vertical: Scroller {}
 
+        // The row being edited, so that a click or a key elsewhere in the list can still keep its text.
+        property LineRow editingRow: null
+
+        function keepEdit() {
+            if (lines.editingIndex >= 0 && editingRow)
+                editingRow.keepEdit()
+        }
+
         delegate: LineRow {
             required property int index
 
@@ -184,6 +192,8 @@ FocusScope {
             selected: index === lines.current
             editing: lines.editingIndex === modelData.index && modelData.kind === "line"
             onChosen: {
+                if (lines.editingIndex !== modelData.index)
+                    list.keepEdit()
                 lines.current = index
                 list.forceActiveFocus()
             }
@@ -197,7 +207,12 @@ FocusScope {
                 lines.editingIndex = -1
                 list.forceActiveFocus()
             }
-            onEditingChanged: if (editing) startEditing()
+            onEditingChanged: {
+                if (editing) {
+                    list.editingRow = this
+                    startEditing()
+                }
+            }
         }
 
         Keys.onPressed: event => {
@@ -205,7 +220,11 @@ FocusScope {
             const alt = event.modifiers & Qt.AltModifier
             const shift = event.modifiers & Qt.ShiftModifier
             const ctrl = event.modifiers & Qt.ControlModifier
-            if (event.key === Qt.Key_Down && !alt) {
+            if (lines.editingIndex >= 0 && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+                list.keepEdit()
+            } else if (lines.editingIndex >= 0 && event.key === Qt.Key_Escape) {
+                lines.editingIndex = -1
+            } else if (event.key === Qt.Key_Down && !alt) {
                 lines.current = Math.min(lines.current + 1, lines.rows.length - 1)
             } else if (event.key === Qt.Key_Up && !alt) {
                 lines.current = Math.max(lines.current - 1, 0)
@@ -235,15 +254,37 @@ FocusScope {
         }
     }
 
-    // The row menu: the line actions. Split and the moves of words act at the cursor of the line being edited.
+    // Keeps the text of a line being edited, for what is about to act on the file.
+    function keepEdit() {
+        list.keepEdit()
+    }
+
+    // Split and the moves of words ask where to cut.
+    WordGapPopup {
+        id: gaps
+
+        onPicked: (key, line, at) => {
+            if (key === "split")
+                lines.actions.split(line, at)
+            else if (key === "words_next")
+                lines.actions.words_to_next(line, at)
+            else
+                lines.actions.words_to_previous(line, at)
+            list.forceActiveFocus()
+        }
+    }
+
+    // The row menu: the line actions.
     ActionMenu {
         id: lineMenu
 
         objectName: "lineMenu"
 
         readonly property int line: lines.lineIndex()
-        readonly property bool editingIt: lines.editingIndex === line && line >= 0
-        readonly property int at: editingIt ? (list.currentItem?.cursor ?? 0) : 0
+        readonly property string text: line >= 0 ? ((lines.rows[lines.current] ?? {}).text ?? "") : ""
+        readonly property bool cuttable: /\S\s+\S/.test(text)
+        // Cleanup's rows lie among the lines, so the next line is looked for rather than counted.
+        readonly property bool followed: lines.rows.some(row => row.kind === "line" && row.index === line + 1)
 
         actions: [
             {"key": "edit", "text": Strings.t("review.menu.edit"), "enabled": line >= 0},
@@ -252,14 +293,15 @@ FocusScope {
             {"key": "end_earlier", "text": Strings.t("review.menu.end_earlier"), "enabled": line >= 0},
             {"key": "stretch", "text": Strings.t("review.menu.stretch"), "enabled": line >= 0},
             {"key": "merge", "text": Strings.t("review.menu.merge"), "enabled": line >= 0, "group": true},
-            {"key": "split", "text": Strings.t("review.menu.split"), "enabled": editingIt},
-            {"key": "words_next", "text": Strings.t("review.menu.words_next"), "enabled": editingIt},
-            {"key": "words_previous", "text": Strings.t("review.menu.words_previous"), "enabled": editingIt && line > 0},
+            {"key": "split", "text": Strings.t("review.menu.split"), "enabled": cuttable},
+            {"key": "words_next", "text": Strings.t("review.menu.words_next"), "enabled": cuttable && followed},
+            {"key": "words_previous", "text": Strings.t("review.menu.words_previous"), "enabled": cuttable && line > 0},
             {"key": "revert", "text": Strings.t("review.menu.revert"), "enabled": (lines.rows[lines.current] ?? {}).edited ?? false, "group": true}
         ]
         onPicked: key => {
             const line = lineMenu.line
-            const at = lineMenu.at
+            // A line still being typed is kept first, so the action works on what shows.
+            list.keepEdit()
             lines.editingIndex = -1
             if (key === "edit")
                 lines.editingIndex = line
@@ -271,12 +313,8 @@ FocusScope {
                 lines.actions.stretch(line)
             else if (key === "merge")
                 lines.actions.merge(line)
-            else if (key === "split")
-                lines.actions.split(line, at)
-            else if (key === "words_next")
-                lines.actions.words_to_next(line, at)
-            else if (key === "words_previous")
-                lines.actions.words_to_previous(line, at)
+            else if (key === "split" || key === "words_next" || key === "words_previous")
+                gaps.ask(key, line, (lines.rows.find(row => row.kind === "line" && row.index === line) ?? {}).text ?? "")
             else if (key === "revert")
                 lines.actions.revert_line(line)
         }

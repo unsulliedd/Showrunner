@@ -337,6 +337,10 @@ class Run(QObject):
 
     # Reading files again
 
+    def read_beside(self, written: Mapping[Path, Sequence[Path]]) -> None:
+        """Pair subtitle files written outside a job with their videos."""
+        self._read_again({}, beside=written)
+
     def _read_again(
         self, paths: dict[Path, Path], gone: Sequence[Path] = (), beside: Mapping[Path, Sequence[Path]] | None = None
     ) -> None:

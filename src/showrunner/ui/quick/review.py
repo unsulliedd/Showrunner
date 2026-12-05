@@ -18,17 +18,19 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from showrunner.app.jobs.preview import FilePreview
 from showrunner.app.jobs.results import ResultStore, subtitle_key
-from showrunner.app.review.actions import LineActions, needing_look, next_needing_look, save_new_file
+from showrunner.app.review.actions import LineActions, needing_look, next_needing_look, save, save_new_file
 from showrunner.app.rules import RULES, RuleStore
 from showrunner.app.rules.effect import cues_effect
 from showrunner.app.storage.paths import results_dir
 from showrunner.core.cue import Cue, read_cues
 from showrunner.core.media import Episode, MediaItem, Movie
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.beside import Recycle, numbered_of
 from showrunner.stages.subtitles.edits import Decline, Edit, Layered
 from showrunner.stages.subtitles.plan import declines_of
 from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
 from showrunner.stages.subtitles.timing import Fix, Timing
+from showrunner.tools.recycle import recycle as shell_recycle
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.library.model import episode_name, movie_name
 from showrunner.ui.quick.lines import rule_label
@@ -198,6 +200,7 @@ class ReviewScreen(LineSlots):
     review_changed = Signal()
     opened = Signal()  # Open in Review: the window shows the screen
     line_asked = Signal(int)  # Open in Review named a line: the screen shows it
+    written = Signal(object)  # Save wrote files, by video: the library reads them as paired with it
 
     def __init__(
         self,
@@ -208,6 +211,7 @@ class ReviewScreen(LineSlots):
     ) -> None:
         super().__init__(workspace, results, parent)
         self._rules = rules
+        self.recycle: Recycle = shell_recycle  # takes the app's earlier file when Save replaces it
         self._place = ""  # the selected place: "" the whole open place, "s<n>" a season, else a file's path
         self._path = ""  # the file whose lines show
         self._which = 0  # which of its finished subtitles
@@ -283,18 +287,70 @@ class ReviewScreen(LineSlots):
             changed = self.actions.revert_file(subtitle.key) or changed
         self._after(changed)
 
-    @Slot(bool, result=str)
-    def fix_timing(self, place: bool) -> str:
+    @Slot(bool, result="QVariantMap")
+    def fix_timing(self, place: bool) -> dict[str, Any]:
         """Fix timing on the file that shows or on every file of the place, each by its own place's values: how many
-        lines moved, in words."""
+        lines moved, in words; `warn` where nothing did."""
         chosen = self._subtitles(self._files_of(self._place)) if place else [s for s in [self._current()] if s]
-        moved = 0
+        moved = flagged = 0
         for subtitle in chosen:
             if (base := self._base(subtitle)) is not None:
                 actions = LineActions(self._workspace.batches.edits, subtitle.plan.timing)
                 moved += actions.fix_timing(subtitle.key, base)
+                flagged += self._looks(subtitle) or 0
         self._after(moved > 0)
-        return tr_plural("review.fixed", moved)
+        if moved:
+            return {"text": tr_plural("review.fixed", moved), "warn": False}
+        text = tr_plural("review.no_room", flagged) if flagged else tr("review.nothing_to_fix")
+        return {"text": text, "warn": True}
+
+    @Slot(bool, result=str)
+    def save(self, place: bool) -> str:
+        """Save, for the file that shows or every file of the place: each subtitle with something unwritten goes to its
+        own file beside the video. What was written, in words; empty where there was nothing to do."""
+        if self._workspace.locked:
+            return ""
+        chosen = self._subtitles(self._files_of(self._place)) if place else [s for s in [self._current()] if s]
+        written: dict[Path, list[Path]] = {}
+        names, failed, skipped, numbered = [], [], 0, False
+        results = self._results()
+        for subtitle in chosen:
+            state = self._save_state(subtitle)
+            if state != "unsaved":
+                skipped += state != "saved"
+                continue
+            try:
+                path = save(results, subtitle.plan, subtitle.finished, self._edits(subtitle), self.recycle)
+            except OSError as error:
+                failed.append(str(error))
+                continue
+            names.append(path.name)
+            written.setdefault(subtitle.plan.video, []).append(path)
+            numbered = numbered or numbered_of(path, subtitle.plan.video) is not None
+        if written:
+            self.written.emit(written)
+        if failed:
+            return tr("review.saved_failed", error=failed[0])
+        if not names:
+            return tr_plural("review.save_skipped", skipped) if skipped else ""
+        if numbered and len(names) == 1:
+            text = tr("review.save.changed", file=names[0])
+        else:
+            text = tr_plural("review.save.done", len(names), file=names[0])
+        return f"{text} {tr_plural('review.save_skipped', skipped)}" if skipped else text
+
+    def _save_state(self, subtitle: _Subtitle) -> str:
+        """Whether Save can write the subtitle: "unsaved"; "saved" with nothing to write; "video" where it goes into
+        the new file; "apply" where only Apply can do it (steps to run, an approval, a file replaced in place)."""
+        finished = subtitle.finished
+        if finished.target is None:
+            return "video"
+        if finished.waits or finished.replaces or self._base(subtitle) is None:
+            return "apply"
+        # The plan can be a step behind the last edit, so the layer is asked too.
+        if finished in subtitle.plan.finished or self._edits(subtitle) != finished.edits:
+            return "unsaved"
+        return "saved"
 
     @Slot(int, int)
     def place_unfit(self, number: int, index: int) -> None:
@@ -381,7 +437,7 @@ class ReviewScreen(LineSlots):
         head = self._head(subtitle)
         base = self._base(subtitle)
         if base is None:
-            return {**empty, "head": head, "empty": tr("review.not_made")}
+            return {**empty, "head": head, "save": "apply", "empty": tr("review.not_made")}
         layered = self.actions.laid(subtitle.key, base)
         limits = subtitle.plan.timing.limits
         flagged = check(layered.cues, limits)
@@ -406,6 +462,9 @@ class ReviewScreen(LineSlots):
         return {
             **empty,
             "head": head,
+            "save": "apply" if self._workspace.locked else self._save_state(subtitle),
+            "unsaved_in_place": not self._workspace.locked
+            and any(self._save_state(s) == "unsaved" for s in self._subtitles(self._files_of(self._place))),
             "empty": "" if shown else tr("review.no_lines"),
             "subtitles": [code(s.finished.language) for s in self._subtitles([subtitle.item])],
             "which": min(self._which, len(self._subtitles([subtitle.item])) - 1),

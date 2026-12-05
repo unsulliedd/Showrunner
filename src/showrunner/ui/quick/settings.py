@@ -43,11 +43,12 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     ("about", "sparkle"),
 )
 # Key sequences the window binds; QML reads them from here, so the Shortcuts section cannot disagree.
-SHORTCUTS: dict[str, str] = {"palette": "Ctrl+K", "settings": "Ctrl+,"}
+SHORTCUTS: dict[str, str] = {"palette": "Ctrl+K", "settings": "Ctrl+,", "save": "Ctrl+S"}
 # The Shortcuts section: the keys, then what they do. Keys inside a place are listed where they work.
 SHORTCUT_LIST: tuple[tuple[tuple[str, ...], str], ...] = (
     ((SHORTCUTS["palette"],), "palette"),
     ((SHORTCUTS["settings"],), "settings"),
+    ((SHORTCUTS["save"],), "save_subtitle"),
     (("Esc",), "close"),
     (("Up", "Down", "Home", "End"), "sections"),
     (("Up", "Down", "Return"), "results"),

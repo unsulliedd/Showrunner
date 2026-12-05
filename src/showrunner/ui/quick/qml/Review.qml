@@ -15,6 +15,30 @@ Item {
     readonly property var rows: view.rows ?? []
     property bool unfitShown: false
     property string note: ""
+    property bool warn: false
+    readonly property string saveState: view.save ?? ""
+    // A note belongs to the file and the state it was said about.
+    readonly property string shownFile: (view.head ?? {}).title ?? ""
+
+    onShownFileChanged: note = ""
+    onSaveStateChanged: if (saveState === "unsaved") note = ""
+
+    function say(text, warning) {
+        note = text
+        warn = warning ?? false
+    }
+
+    function save(place) {
+        // A line still being typed is kept first; the save then takes it.
+        lines.keepEdit()
+        say(review.save(place))
+    }
+
+    Shortcut {
+        sequence: app.settings.keys.save
+        enabled: screen.visible && screen.saveState === "unsaved"
+        onActivated: screen.save(false)
+    }
 
     objectName: "reviewScreen"
 
@@ -145,9 +169,15 @@ Item {
                             }
                         }
 
+                        // One text, so the mark wraps with the line; styled, so only the mark takes the change colour.
                         UiText {
+                            readonly property string line: (screen.view.head ?? {}).line ?? ""
+
                             Layout.fillWidth: true
-                            text: (screen.view.head ?? {}).line ?? ""
+                            textFormat: Text.StyledText
+                            text: line.replace(/&/g, "&amp;").replace(/</g, "&lt;")
+                                + (screen.saveState === "unsaved"
+                                   ? " <font color='" + Theme.change + "'>" + Strings.t("review.unsaved") + "</font>" : "")
                             color: Theme.muted
                             font.pixelSize: Theme.text_sm
                             wrapMode: Text.WordWrap
@@ -207,6 +237,48 @@ Item {
                         iconAfter: true
                         onClicked: saveMenu.popup(saveButton, 0, saveButton.height)
                     }
+
+                    // The tip hangs on a wrapper: a disabled button gets no hover.
+                    Item {
+                        Layout.alignment: Qt.AlignTop
+                        implicitWidth: writeButton.implicitWidth
+                        implicitHeight: writeButton.implicitHeight
+
+                        HoverHandler {
+                            id: writeHover
+                        }
+
+                        Tip {
+                            visible: writeHover.hovered && text !== ""
+                            text: screen.saveState === "video" ? Strings.t("review.write.video_tip")
+                                : screen.saveState === "apply" ? Strings.t("review.write.apply_tip") : ""
+                        }
+
+                        ActionButton {
+                            id: writeButton
+
+                            objectName: "writeButton"
+                            width: parent.width
+                            kind: enabled ? "primary" : "outline"
+                            // Open while this file or another of the place has something to write.
+                            enabled: screen.saveState === "unsaved" || (screen.view.unsaved_in_place ?? false)
+                            text: Strings.t("review.write")
+                            iconName: "down"
+                            iconAfter: true
+                            onClicked: writeMenu.popup(writeButton, 0, writeButton.height)
+                        }
+                    }
+                }
+
+                ActionMenu {
+                    id: writeMenu
+
+                    objectName: "writeMenu"
+                    actions: [
+                        {"key": "file", "text": Strings.t("review.save.file"), "enabled": screen.saveState === "unsaved"},
+                        {"key": "place", "text": Strings.t("review.save.place"), "enabled": true}
+                    ]
+                    onPicked: key => screen.save(key === "place")
                 }
 
                 ActionMenu {
@@ -217,7 +289,10 @@ Item {
                         {"key": "file", "text": Strings.t("review.fix.file"), "enabled": true},
                         {"key": "place", "text": Strings.t("review.fix.place"), "enabled": true}
                     ]
-                    onPicked: key => screen.note = screen.review.fix_timing(key === "place")
+                    onPicked: key => {
+                        const said = screen.review.fix_timing(key === "place")
+                        screen.say(said.text, said.warn)
+                    }
                 }
 
                 ActionMenu {
@@ -245,16 +320,29 @@ Item {
                         {"key": "file", "text": Strings.t("review.save.file"), "enabled": true},
                         {"key": "place", "text": Strings.t("review.save.place"), "enabled": true}
                     ]
-                    onPicked: key => screen.note = screen.review.save_new_file(key === "place")
+                    onPicked: key => screen.say(screen.review.save_new_file(key === "place"))
                 }
 
-                UiText {
-                    objectName: "reviewNote"
+                // What the last action did; boxed where it could do nothing.
+                Rectangle {
                     Layout.leftMargin: Theme.space_xl
                     visible: screen.note !== ""
-                    text: screen.note
-                    color: Theme.muted
-                    font.pixelSize: Theme.text_sm
+                    implicitWidth: noteText.implicitWidth + (screen.warn ? 2 * Theme.space_lg : 0)
+                    implicitHeight: noteText.implicitHeight + (screen.warn ? 2 * Theme.space_md : 0)
+                    radius: Theme.radius_md
+                    color: screen.warn ? Theme.panel_3 : "transparent"
+                    border.width: screen.warn ? Theme.stroke : 0
+                    border.color: Theme.change
+
+                    UiText {
+                        id: noteText
+
+                        objectName: "reviewNote"
+                        anchors.centerIn: parent
+                        text: screen.note
+                        color: screen.warn ? Theme.ink : Theme.muted
+                        font.pixelSize: Theme.text_sm
+                    }
                 }
 
                 // The quality strip: the report's counts for the lines as they will be written, one chip each, and

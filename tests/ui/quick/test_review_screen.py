@@ -15,6 +15,7 @@ from pytestqt.qtbot import QtBot
 
 from showrunner.app.jobs.results import ResultStore
 from showrunner.app.library.library import Library
+from showrunner.app.storage.paths import results_dir
 from showrunner.core.cue import Cue, write_cues
 from showrunner.stages.subtitles.edits import Decline
 from showrunner.stages.subtitles.timing import Fix, write_fixes
@@ -166,6 +167,16 @@ def test_the_keys_move_edit_nudge_find_delete_and_undo(
     # The editor gives the keys back once the edit is kept: Delete reaches the list, not the hidden editor.
     QTest.keyClick(window, Qt.Key.Key_Delete)
     qtbot.waitUntil(lambda: len(texts(controller)) == 2)
+    # With the keyboard back on the list while a line is edited, Esc still drops and Enter still keeps.
+    before = texts(controller)
+    for key in (Qt.Key.Key_Escape, Qt.Key.Key_Return):
+        QTest.keyClick(window, Qt.Key.Key_Return)
+        qtbot.waitUntil(lambda: screen.property("editingIndex") == 0)
+        QTest.keyClick(window, Qt.Key.Key_Question)
+        _evaluate(lines, "forceActiveFocus()")
+        QTest.keyClick(window, key)
+        qtbot.waitUntil(lambda: screen.property("editingIndex") == -1)
+    qtbot.waitUntil(lambda: texts(controller) == [before[0] + "?", *before[1:]])
     assert load() == []
 
 
@@ -337,9 +348,100 @@ def test_a_timing_fix_shows_its_size_is_declined_and_accepted_and_fix_timing_mov
     assert rows[1]["end"] == "0:02.4"
     review.decline_timing(1, False)
     assert held(controller) == ()
-    assert review.fix_timing(False) == "Moved the end of 1 line."
+    assert review.fix_timing(False) == {"text": "Moved the end of 1 line.", "warn": False}
     assert [e.lines[0].end for e in held(controller)] == [5.0]
     review.undo()
     assert held(controller) == ()
     review.stretch(2)  # 6 characters at 25 a second: already readable
     assert held(controller) == ()
+
+
+def test_save_writes_the_file_replaces_its_own_and_keeps_one_changed_by_hand(
+    controller: WindowController, library: Library, qtbot: QtBot, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = made(controller, library, qtbot, tmp_path)
+    monkeypatch.chdir(tmp_path)  # the library's paths are relative, and Save writes beside the video
+    path.parent.mkdir(parents=True)
+    # The plan looks a written file up in the app's own store, so the made result lies there.
+    store = ResultStore(results_dir())
+    controller.review_screen._results = lambda: store
+    _, work = first_file(controller)
+    result = store.final(work, work.finished[0])
+    result.parent.mkdir(parents=True, exist_ok=True)
+    write_cues(result, CUES)
+    controller.workspace.replan()
+    review = controller.review_screen
+    review.recycle = lambda paths: [p.unlink() for p in paths]
+    review.open(str(path), -1)
+
+    def state() -> str:
+        settle(controller, qtbot)
+        review.refresh()
+        return review.view["save"]
+
+    def saved() -> Path:
+        assert state() == "unsaved"
+        review.save(False)
+        qtbot.waitUntil(lambda: state() == "saved")
+        return max(path.parent.glob("*.srt"), key=lambda p: p.stat().st_mtime_ns)
+
+    review.edit(0, "Uno.")
+    first = saved()
+    assert "Uno." in first.read_text(encoding="utf-8-sig")
+    review.edit(0, "Eins.")
+    assert saved() == first
+    assert "Eins." in first.read_text(encoding="utf-8-sig")
+    by_hand = "\n".join(["1", "00:00:01,000 --> 00:00:02,000", "By hand.", ""])
+    first.write_text(by_hand, encoding="utf-8")
+    review.edit(0, "Un.")
+    numbered = saved()
+    assert numbered != first
+    assert "(2)" in numbered.name
+    # Straight after an edit, before the new plan arrives.
+    review.edit(0, "Une.")
+    assert review.view["save"] == "unsaved"
+    assert "changed by another program" in review.save(False)
+    assert "By hand." in first.read_text(encoding="utf-8")
+
+
+def test_the_word_gaps_cut_a_two_row_line_where_clicked(
+    load: Any, controller: WindowController, library: Library, qtbot: QtBot, tmp_path: Path
+) -> None:
+    load()
+    path = made(controller, library, qtbot, tmp_path)
+    controller.review_screen.open(str(path), -1)
+    assert load() == []
+    gaps = _named(load.window, "wordGaps")
+    _evaluate(gaps, 'ask("split", 1, "Two\nwords here")')
+    qtbot.waitUntil(lambda: gaps.property("opened"))
+    assert _evaluate(gaps, "words.map(w => w.end).join()") == "3,9,14"
+    _evaluate(gaps, 'picked("split", 1, 9)')
+    qtbot.waitUntil(lambda: len(texts(controller)) == 4)
+    assert load() == []
+
+
+def test_ctrl_s_keeps_the_line_being_typed_and_saves(
+    load: Any,
+    controller: WindowController,
+    library: Library,
+    qtbot: QtBot,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    load()
+    path = made(controller, library, qtbot, tmp_path)
+    monkeypatch.chdir(tmp_path)
+    path.parent.mkdir(parents=True)
+    controller.review_screen.open(str(path), -1)
+    assert load() == []
+    window = load.window
+    _evaluate(_named(window, "reviewLines"), "forceActiveFocus()")
+    QTest.keyClick(window, Qt.Key.Key_Return)
+    QTest.keyClick(window, Qt.Key.Key_Exclam)
+    QTest.keyClick(window, Qt.Key.Key_Return)
+    qtbot.waitUntil(lambda: texts(controller)[0] == "One.!")
+    QTest.keyClick(window, Qt.Key.Key_Return)
+    QTest.keyClick(window, Qt.Key.Key_Question)
+    QTest.keyClick(window, Qt.Key.Key_S, Qt.KeyboardModifier.ControlModifier)
+    qtbot.waitUntil(lambda: any("One.!?" in f.read_text(encoding="utf-8-sig") for f in path.parent.glob("*.srt")))
+    assert load() == []

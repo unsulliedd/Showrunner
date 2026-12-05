@@ -36,6 +36,10 @@ Item {
                              quality.implicitHeight) + 2 * Theme.cell_pad_y
     height: implicitHeight
 
+    function keepEdit() {
+        row.edited(editor.text)
+    }
+
     function startEditing() {
         editor.text = modelData.text
         editor.forceActiveFocus()
@@ -246,6 +250,7 @@ Item {
                     font.strikeout: row.modelData.fix_declined ?? false
                 }
 
+                // Edited and its Revert wrap as one.
                 Row {
                     visible: row.modelData.edited ?? false
                     spacing: Theme.space_xs
@@ -259,19 +264,20 @@ Item {
                     }
 
                     UiText {
+                        anchors.verticalCenter: parent.verticalCenter
                         text: Strings.t("review.edited")
                         color: Theme.change
                         font.pixelSize: Theme.text_sm
                     }
-                }
 
-                IconButton {
-                    objectName: "revertLine"
-                    visible: row.modelData.edited ?? false
-                    iconName: "resume"
-                    label: Strings.t("review.menu.revert")
-                    tip: Strings.t("review.revert_tip")
-                    onClicked: row.actions.revert_line(row.modelData.index)
+                    IconButton {
+                        objectName: "revertLine"
+                        anchors.verticalCenter: parent.verticalCenter
+                        iconName: "resume"
+                        label: Strings.t("review.menu.revert")
+                        tip: Strings.t("review.revert_tip")
+                        onClicked: row.actions.revert_line(row.modelData.index)
+                    }
                 }
             }
 
