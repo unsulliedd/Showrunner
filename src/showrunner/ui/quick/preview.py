@@ -255,6 +255,14 @@ def sync_found(report: SyncReport) -> str:
         found = tr("subtitles.sync.found.stretched", offset=f"{report.offset:+.2f}", scale=f"{report.scale:.4f}")
     else:
         found = tr("subtitles.sync.found.moved", offset=f"{report.offset:+.2f}")
+    if report.placed:
+        found += f" {tr('status.separator')} " + tr_plural("subtitles.sync.found.placed", report.placed)
+    if report.unchecked:
+        spans = ", ".join(
+            tr("subtitles.sync.found.span", start=clock(start), end=clock(start + STRETCH))
+            for start in report.unchecked
+        )
+        found += f" {tr('status.separator')} " + tr("subtitles.sync.found.unchecked", stretches=spans)
     if report.off_speech:
         stretches = ", ".join(
             tr("subtitles.sync.found.stretch", start=clock(start), end=clock(start + STRETCH), shift=f"{shift:+.1f}")

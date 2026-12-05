@@ -1,9 +1,11 @@
 """The sync step: any engine's outcome judged by the same two thresholds and the speech, a subtitle in sync kept as it
-is, the reference given without its sound descriptions, and what the step found kept beside its result."""
+is, the reference given without its sound descriptions, the lines said in a hole of the reference placed apart from
+the engine, and what the step found kept beside its result."""
 
 from __future__ import annotations
 
 import itertools
+import random
 import threading
 from dataclasses import replace
 from pathlib import Path
@@ -18,7 +20,10 @@ from showrunner.stages.subtitles.sync import (
     STRETCH,
     SyncFound,
     accept,
+    hole_lines,
+    holes,
     judge,
+    place,
     read_report,
     settle,
     stretches,
@@ -40,13 +45,15 @@ class Engine:
         self.outcome, self.audio = outcome, audio
         self.requests: list[SyncRequest] = []
         self.references: list[list[Cue]] = []  # the reference each request was given, read while it lies there
+        self.subtitles: list[list[Cue]] = []  # the subtitle each request was given, likewise
 
     def sync(self, request: SyncRequest) -> SyncOutcome:
         self.requests.append(request)
         if request.reference is not None:
             self.references.append(read_cues(request.reference))
         cues = read_cues(request.subtitle)
-        write_cues(request.output, [replace(c, start=c.start + self.outcome.offset) for c in cues])
+        self.subtitles.append(cues)
+        write_cues(request.output, moved(cues, self.outcome.offset))
         if request.progress is not None:
             request.progress(1.0)
         return self.outcome
@@ -285,3 +292,116 @@ def test_an_accept_is_kept_with_the_result_until_the_engine_runs_again(tmp_path:
     report = read_report(given.output)
     assert report is not None
     assert report.needs_look
+
+
+def unrepeated(length: float) -> list[Cue]:
+    """Lines at gaps that do not repeat, as speech comes, so a search over a minute finds one shift that fits them."""
+    choose = random.Random(3)
+    found, at = [], 1.0
+    while (said := choose.uniform(0.8, 3.0)) + at < length - 5:
+        found.append(Cue(round(at, 2), round(at + said, 2), "line"))
+        at += said + choose.uniform(0.4, 5.0)
+    return found
+
+
+# A hole: the lines said from 190 s to 230 s have no reference cue, though the speech map has their speech.
+HOLE = (190.0, 230.0)
+SPOKEN = unrepeated(480.0)
+HEARD = speech_map(*((cue.start, cue.end) for cue in SPOKEN), length=480.0)
+IN_HOLE = [number for number, cue in enumerate(SPOKEN) if HOLE[0] <= cue.start and cue.end <= HOLE[1]]
+SAID = [cue for number, cue in enumerate(SPOKEN) if number not in IN_HOLE]
+
+
+def test_a_hole_is_speech_the_reference_says_nothing_over() -> None:
+    (found,) = holes(SAID, HEARD)
+    assert found == pytest.approx((SPOKEN[IN_HOLE[0]].start, SPOKEN[IN_HOLE[-1]].end))
+    # A sound description says no words, so it does not close the hole.
+    sound = Cue(found[0], found[1], "[speaking a foreign language]")
+    assert holes([*SAID, sound], HEARD) == (found,)
+    # Too little speech: no hole.
+    short = [cue for number, cue in enumerate(SPOKEN) if number != IN_HOLE[0]]
+    assert holes(short, HEARD) == ()
+    assert holes(SPOKEN, HEARD) == ()
+
+
+def test_the_lines_in_a_hole_are_found_on_a_subtitle_off_by_seconds() -> None:
+    found = holes(SAID, HEARD)
+    for by in (0.0, 3.0, -12.0, 25.0):
+        assert hole_lines(moved(SPOKEN, by), HEARD, found) == frozenset(IN_HOLE)
+    # Off by more after the hole than before it, as a subtitle timed to another cut is.
+    assert hole_lines(moved(moved(SPOKEN, -1.0), 5.0, after=STRETCH * 2), HEARD, found) == frozenset(IN_HOLE)
+    assert hole_lines(SPOKEN, HEARD, ()) == frozenset()
+
+
+def test_a_line_in_a_hole_takes_the_shift_of_its_neighbours_and_lies_on_the_holes_speech() -> None:
+    speech = speech_map((20.0, 22.0), (23.0, 24.0), length=40.0)
+    cues = [Cue(5.0, 6.0, "a"), Cue(16.0, 17.0, "early"), Cue(19.5, 26.0, "long"), Cue(20.4, 21.4, "in")]
+    cues += [Cue(30.0, 31.0, "b")]
+    others = [Cue(6.0, 7.0, "a"), Cue(33.0, 34.0, "b")]  # the engine moved them by 1 s and by 3 s
+    placed = place(cues, others, {1, 2, 3}, speech, ((20.0, 24.0),))
+    assert [placed[0], placed[4]] == others
+    # Each is moved by the shift between its neighbours', then into the hole, its start onto speech and after the line
+    # before it there: a line that would start before the hole starts at it, one that would end after it ends with it,
+    # and one with no time left in it keeps its length.
+    assert placed[1:4] == [Cue(20.0, 21.0, "early"), Cue(21.0, 24.0, "long"), Cue(24.0, 25.0, "in")]
+    # Moved by 2.24 s into the silence at 22.64 s, a line starts with the speech after it.
+    assert place([cues[0], cues[3], cues[4]], others, {1}, speech, ((20.0, 24.0),))[1] == Cue(23.0, 24.0, "in")
+    # Two lines that would start together follow each other.
+    together = place(
+        [Cue(5.0, 6.0, "a"), Cue(15.0, 16.0, "one"), Cue(15.5, 16.5, "two")],
+        others[:1],
+        {1, 2},
+        speech,
+        ((20.0, 24.0),),
+    )
+    assert [(cue.start, cue.end) for cue in together[1:]] == [(20.0, 21.0), (21.0, 22.0)]
+
+
+def test_the_engine_does_not_see_the_lines_in_a_hole_and_the_step_places_them(tmp_path: Path) -> None:
+    given = work(tmp_path, tmp_path / "reference.srt")
+    assert given.source is not None
+    assert given.reference is not None
+    write_cues(given.reference, SAID)
+    write_cues(given.source, moved(SPOKEN, 2.0))
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(HEARD)
+    engine = Engine(outcome(-2.0))
+    run(engine, replace(given, speech=speech))
+    assert len(engine.subtitles[0]) == len(SPOKEN) - len(IN_HOLE)
+    result = read_cues(given.output)
+    assert [cue.text for cue in result] == [cue.text for cue in SPOKEN]
+    assert [round(cue.start, 2) for cue in result] == [round(cue.start, 2) for cue in SPOKEN]
+    report = read_report(given.output)
+    assert report is not None
+    # The stretch that holds the hole is not read on the speech.
+    assert (report.placed, report.unchecked, report.needs_review) == (len(IN_HOLE), (STRETCH,), False)
+    # Kept as it was, nothing is placed.
+    assert read_report(given.output, {IN_SYNC_BELOW: "5"}).placed == 0  # type: ignore[union-attr]
+    # Without a map, the engine gets the subtitle whole.
+    run(engine, given)
+    assert engine.requests[-1].subtitle == given.source
+
+
+class Joining(Engine):
+    """An engine that writes one line less than it was given."""
+
+    def sync(self, request: SyncRequest) -> SyncOutcome:
+        found = super().sync(request)
+        write_cues(request.output, read_cues(request.output)[1:])
+        return found
+
+
+def test_an_engine_that_joins_lines_syncs_the_subtitle_whole(tmp_path: Path) -> None:
+    given = work(tmp_path, tmp_path / "reference.srt")
+    assert given.source is not None
+    assert given.reference is not None
+    write_cues(given.reference, SAID)
+    write_cues(given.source, SPOKEN)
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(HEARD)
+    engine = Joining(outcome(0.0))
+    run(engine, replace(given, speech=speech))
+    assert engine.requests[-1].subtitle == given.source
+    report = read_report(given.output)
+    assert report is not None
+    assert report.placed == 0

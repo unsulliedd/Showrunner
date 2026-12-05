@@ -53,6 +53,12 @@ def test_what_a_sync_found_is_told_in_words() -> None:
         sync_found(off)
         == "moved -2.40 s · needs review: off the speech at 12:00-14:00 by +2.5 s, 14:00-16:00 by -1.5 s"
     )
+    holes = report(placed=20, unchecked=(600.0, 840.0), needs_review=True, accepted=True)
+    assert sync_found(holes) == (
+        "moved -2.40 s · 20 lines placed by the speech · not checked on the speech at 10:00-12:00, 14:00-16:00"
+        " · needs review: score 0.40 · accepted"
+    )
+    assert sync_found(report(placed=1)) == "moved -2.40 s · 1 line placed by the speech"
 
 
 def test_a_sync_against_the_audio_without_its_program_lacks_the_audio_and_another_engine_lacks_itself() -> None:
