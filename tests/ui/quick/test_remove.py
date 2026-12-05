@@ -397,6 +397,9 @@ def test_the_library_menu_lists_remove_and_close_with_tips_and_remove_takes_the_
     assert "not listed at all" in entries["Remove from list"].property("tip")
     assert "out of every run" in entries["Exclude"].property("tip")
     assert "Another Show (2018)" in entries["Close folder"].property("tip")
+    # The menu is drawn before the click, which is otherwise sometimes lost.
+    with qtbot.waitSignal(window.frameSwapped):
+        pass
     _click(window, entries["Remove from list"])
     qtbot.waitUntil(lambda: "Another Show - S01E01.mkv" not in listed(controller))
     assert load() == []
