@@ -5,12 +5,16 @@ The words are laid onto the reference's cues as an ordered whole: every way of c
 in order, is weighed at once (dynamic programming over words and cues), and the cheapest wins. A run costs for its words
 lying far from the cue in the synced time, for a length unlike what the reference says over the cue (a cue cannot hold
 much more or much less text than its own), for a cue left without words, and for a cut inside a sentence, where the
-reference ends one, less at a comma, a line break or before another speaker. So a line a cue late still lands where its
-length fits, and a line of two sentences is cut at its sentence end onto two cues. A word never moves further than
-`LONGEST_MOVE` from its synced time, beyond the cues its line overlaps; where the sync is further off, the line stays on
-those. A line no reference cue overlaps keeps its own timing and text, and no word moves across it. No word is added,
-dropped or moved: only where the cuts fall changes. The AI way moves only those cuts, within a window of reference cues
-(`Layout.with_counts`).
+reference ends one, less at a comma, a line break or before another speaker. In the subtitle an ellipsis ends no
+sentence: a line that starts with one, or follows one, continues the line before it, unless the reference cue trails off
+on one there too. A reference cue of no words, such
+as a mumble, expects none and costs nothing empty, unless the words laid on it without that rule are whole sentences. So
+a line a cue late still lands where its length fits, and a line of two sentences is cut at its sentence end onto two
+cues. A word never moves further than `LONGEST_MOVE` from its synced time, beyond the cues its line overlaps; where the
+sync is further off, the line stays on those. A line no reference cue overlaps keeps its own timing and text, and no
+word moves across it. No word is added, dropped or moved: only where the cuts fall changes, and where the two halves of
+a sentence cut on ellipses ("a part..." / "...of it.") meet on one cue, those two ellipses go (`unmarked` reads words
+without them). The AI way moves only those cuts, within a window of reference cues (`Layout.with_counts`).
 
 Pure and offline: the same files give the same result.
 """
@@ -19,19 +23,20 @@ from __future__ import annotations
 
 import math
 import re
+import unicodedata
 from bisect import bisect_left, bisect_right
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import accumulate, pairwise
 
 from showrunner.core.cue import Cue
-from showrunner.stages.subtitles.sounds import sound_only, without_sounds
+from showrunner.stages.subtitles.sounds import beside_descriptions, sound_only, without_sounds
 from showrunner.tools.sync import Setting, SettingKind
 
 # The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 5
+REVISION = 6
 # Seconds a word may land from where the sync puts it, beyond the cues its line overlaps: a sync measured right overall
 # was still a cue off locally, and further than this the text is more likely another line's.
 LONGEST_MOVE = 2.5
@@ -119,11 +124,25 @@ def _number(kind: str, text: str) -> float:
 
 
 _OVERRIDE = re.compile(r"\{[^}]*\}")
+# An ellipsis that ends a word before its closing markup, and one that opens a word after its opening markup.
+_TRAILING = re.compile(r"(?:\.{3,}|…)((?:\{[^}]*\})*)$")
+_LEADING = re.compile(r"^((?:\{[^}]*\})*)(?:\.{3,}|…)")
+_EDGES = re.compile(r"^(?:\.{3,}|…)|(?:\.{3,}|…)$")
 _TAG = re.compile(r"\\an(\d)|\\([ibu])(\d)")
 _CLOSING = "\"'»”’)]"  # noqa: RUF001
 # The marks a speaker's line opens with: a hyphen, or an en or em dash as many translations use.
 _DASHES = ("-", "–", "—")  # noqa: RUF001
 _SENTENCE_ENDS = (".", "!", "?", "…")
+# The marks of a sentence trailing off or taken up again, which end none.
+_ELLIPSIS = ("...", "…")
+_LETTERS = re.compile(r"[^\W\d_]+")
+# The scripts whose vowels are known; a word in any other is not judged.
+_JUDGED = ("LATIN", "CYRILLIC", "GREEK")
+# shortcut: words written with a syllabic consonant (Czech "krk") count as no words; add vowels or a language check if
+# a reference in such a language shows it.
+_VOWELS = frozenset("aeiouyæœøıəаеиоуыэюяієъαεηιουω")  # noqa: RUF001
+# Written without a vowel yet said or read as words, each with its repeated letters taken once.
+_VOWELLESS = frozenset({"sh", "pst", "mr", "mrs", "dr", "st", "jr", "sr", "vs"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,7 +229,7 @@ class Layout:
                 else:
                     lent, extends = None, False
             else:
-                words = self.words[unit.first : unit.first + unit.count]
+                words = _joined(self.words[unit.first : unit.first + unit.count])
                 lines = self.reference[unit.slot].text.count("\n") + 1
                 start = min(unit.start, lent) if lent is not None and unit.joined else unit.start
                 found.append(
@@ -242,7 +261,7 @@ def by_timing(
         # its own timing rather than taking a cue it is not said over.
         span = (max(span[0], floor), span[1]) if span is not None and span[1] >= floor else None
         if span is None:
-            units += _align(run, words, refs, tuning)
+            units += _laid(run, words, refs, tuning)
             run = []
             units.append(Unit(line.start, line.end, len(words), len(tokens), None, line.style, line.text))
             words += [word for word, _ in tokens]
@@ -254,7 +273,7 @@ def by_timing(
         words += [word for word, _ in tokens]
         carry += [mark for _, mark in tokens]
         floor = given = span[1]
-    units += _align(run, words, refs, tuning)
+    units += _laid(run, words, refs, tuning)
     return Layout(tuple(words), tuple(carry), tuple(units), refs, tuning)
 
 
@@ -269,11 +288,41 @@ class _Said:
     high: int
 
 
-def _align(run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuning: Tuning) -> list[Unit]:
-    """The words of `run` laid onto every reference cue from its first line's first to its last line's last, one unit
-    per cue in order, by the cheapest way of cutting them (the costs above)."""
+def _laid(run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuning: Tuning) -> list[Unit]:
+    """`_align`, with the reference cues of no words expecting none. A first pass takes them as any other cue: one it
+    gives whole sentences of a line timed at it stays so, as the translation has words for it."""
     if not run:
         return []
+    quiet = {cue for cue in range(run[0].low, run[-1].high + 1) if _wordless(refs[cue].text)}
+    if quiet:
+        first = _align(run, words, refs, tuning, frozenset())
+        quiet -= {
+            unit.slot
+            for unit in first
+            if unit.slot in quiet and unit.count and _own_sentences(unit, words) and _timed_at(unit, run, tuning)
+        }
+    return _align(run, words, refs, tuning, frozenset(quiet))
+
+
+def _own_sentences(unit: Unit, words: Sequence[str]) -> bool:
+    """Whether the unit's words are whole sentences: they start one, continuing nothing, and end one."""
+    first, last = (" ".join(plain_words(words[at])) for at in (unit.first, unit.first + unit.count - 1))
+    before = " ".join(plain_words(words[unit.first - 1])) if unit.first else ""
+    return not first.startswith(_ELLIPSIS) and (not before or _ended(before)) and _ended(last)
+
+
+def _timed_at(unit: Unit, run: Sequence[_Said], tuning: Tuning) -> bool:
+    """Whether the line of the unit's first word overlaps the unit's cue or all but touches it, rather than having been
+    drawn to it from further off."""
+    line = next(said.line for said in run if said.first <= unit.first < said.first + said.count)
+    return line.start <= unit.end + tuning.smallest_overlap and line.end >= unit.start - tuning.smallest_overlap
+
+
+def _align(
+    run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuning: Tuning, quiet: frozenset[int]
+) -> list[Unit]:
+    """The words of `run` laid onto every reference cue from its first line's first to its last line's last, one unit
+    per cue in order, by the cheapest way of cutting them (the costs above). The cues in `quiet` expect no words."""
     first, cues = run[0].first, range(run[0].low, run[-1].high + 1)
     plain, times, opens, breaks, reach = [], [], [], [], []
     for said in run:
@@ -300,36 +349,49 @@ def _align(run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuni
             if near <= cue <= far or _apart(time, refs[cues[cue]]) <= LONGEST_MOVE:
                 low[cue], high[cue] = min(low[cue], index), max(high[cue], index + 1)
     before = [0, *accumulate(len(word) + 1 for word in plain)]
-    stops = [0, *accumulate(word.rstrip(_CLOSING).endswith(_SENTENCE_ENDS) for word in plain)]
+    stops = [0, *accumulate(_ended(word) for word in plain)]
     lengths = [len(" ".join(plain_words(refs[cue].text))) for cue in cues]
-    ratio = before[-1] / max(1, sum(length + 1 for length in lengths))
+    held = [0 if cue in quiet else length for cue, length in zip(cues, lengths, strict=True)]
+    ratio = before[-1] / max(1, sum(length + 1 for length in held))
     pull = PULLS[tuning.punctuation]
     cut = [_cut_cost(plain, index, opens[index], breaks[index], pull) if index else 0.0 for index in range(count)]
+    # Never dearer than without the reference's ellipsis: a weak pull saves less at a sentence end than a line break.
+    shared = [
+        min(cost, _cut_cost(plain, at, opens[at], breaks[at], pull, True)) if at else 0.0 for at, cost in enumerate(cut)
+    ]
     # The fewest and most words placed after each cue: the words later cues cannot take, and those earlier ones can.
     least = list(accumulate(reversed(low), min, initial=count))[-2::-1]
     most = list(accumulate(high, max))
     costs: list[dict[int, tuple[float, int]]] = []  # per cue: words placed after it -> the cheapest cost, and from
     previous: dict[int, tuple[float, int]] = {0: (0.0, 0)}
     for cue, ref in enumerate(refs[cue] for cue in cues):
-        expected = ratio * lengths[cue]
+        silent = cues[cue] in quiet
+        expected = ratio * held[cue]
+        # By the cue's own text even where it expects nothing, so words there stay dear but possible.
         spread = math.sqrt(_SPREAD * max(lengths[cue], 1))
-        ends = _ends_sentence(ref.text)
-        said = _sentences(ref.text)
+        ends = not silent and _ends_sentence(ref.text)
+        trails = not silent and _trails_off(ref.text)
+        said = 0 if silent else _sentences(ref.text)
+        empty = 0.0 if silent else (expected / spread) ** 2 / 2 + _EMPTY
         # A word's cost on this cue, summed: its seconds off the cue, weighed by its length.
         off = [0.0, *accumulate(_apart(times[at], ref) * (len(plain[at]) + 1) for at in range(low[cue], high[cue]))]
         found: dict[int, tuple[float, int]] = {}
         for end in range(least[cue], most[cue] + 1):
             options = []
             if end in previous:
-                options.append((previous[end][0] + (expected / spread) ** 2 / 2 + _EMPTY, end))
+                options.append((previous[end][0] + empty, end))
             if low[cue] < end <= high[cue]:
-                late = _LATE if ends and end < count and cut[end] > 0 else 0.0
+                # Where the cue trails off, a cut after it at an ellipsis is the reference's own: the next cue's words
+                # pay for that cut, so the difference is given back here.
+                after = shared if trails else cut
+                closing = _LATE if ends and end < count and after[end] > 0 else 0.0
+                closing += after[end] - cut[end] if end < count else 0.0
                 for start in range(low[cue], end):
                     if start not in previous:
                         continue
                     size = before[end] - before[start] - 1
                     timing = (off[end - low[cue]] - off[start - low[cue]]) / max(1.0, expected)
-                    cost = ((size - expected) / spread) ** 2 / 2 + _TIME * timing + late + cut[start]
+                    cost = ((size - expected) / spread) ** 2 / 2 + _TIME * timing + closing + cut[start]
                     cost += _SENTENCES * abs(stops[end] - stops[start] - said)
                     options.append((previous[start][0] + cost, start))
             if options:
@@ -355,11 +417,21 @@ def _align(run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuni
     return found
 
 
-def _cut_cost(plain: Sequence[str], at: int, opens: bool, breaks: bool, pull: float) -> float:
+def _cut_cost(plain: Sequence[str], at: int, opens: bool, breaks: bool, pull: float, shared: bool = False) -> float:
     """What a cut before word `at` costs: nothing between two lines, `_INSIDE` inside a sentence, less what the
-    punctuation or a line break there saves, times the pull."""
+    punctuation or a line break there saves, times the pull. At an ellipsis the sentence goes on, so a cut between two
+    lines there is one inside a sentence at a line break, whatever the pull: a strong one would make it free. Where the
+    reference trails off at the cut too (`shared`), an ellipsis ends a sentence as the other marks do, unless the word
+    after opens with one: its translator marked it as taken up again."""
     previous = plain[at - 1].rstrip(_CLOSING)
-    if plain[at].startswith(_DASHES) or previous.endswith(_SENTENCE_ENDS):
+    shared = shared and not plain[at].startswith(_ELLIPSIS)
+    if (
+        not shared
+        and not plain[at].startswith(_DASHES)
+        and (plain[at].startswith(_ELLIPSIS) or previous.endswith(_ELLIPSIS))
+    ):
+        return _INSIDE * (1 - (_BREAK if breaks or opens else 0.0))
+    if plain[at].startswith(_DASHES) or _ended(previous) or (shared and previous.endswith(_ELLIPSIS)):
         saved = _ENDED
     elif previous.endswith((",", ";", ":")):
         saved = _COMMA
@@ -373,12 +445,68 @@ def _apart(time: float, cue: Cue) -> float:
     return max(0.0, cue.start - time, time - cue.end)
 
 
+def _ended(text: str) -> bool:
+    """Whether the subtitle's text ends a sentence, which at an ellipsis it does not."""
+    text = text.rstrip(_CLOSING)
+    return text.endswith(_SENTENCE_ENDS) and not text.endswith(_ELLIPSIS)
+
+
 def _sentences(text: str) -> int:
+    """The sentences a reference cue ends. An ellipsis counts here: read otherwise, a cue of trailing moans
+    ("Oh... oh!") reads as one sentence and draws a line to it, shifting the lines before."""
     return sum(word.rstrip(_CLOSING).endswith(_SENTENCE_ENDS) for word in plain_words(text))
 
 
 def _ends_sentence(text: str) -> bool:
+    """Whether a reference cue ends a sentence, an ellipsis counting."""
     return " ".join(plain_words(text)).rstrip(_CLOSING).endswith(_SENTENCE_ENDS)
+
+
+def _trails_off(text: str) -> bool:
+    """Whether a reference cue ends on an ellipsis, its sentence going on in the next."""
+    return " ".join(plain_words(text)).rstrip(_CLOSING).endswith(_ELLIPSIS)
+
+
+def _wordless(text: str) -> bool:
+    """Whether the cue holds sounds but no words, beside its descriptions: every run of letters has no vowel, or is a
+    short pattern repeated. False where nothing can be told: digits, capitals, other scripts, under three letters."""
+    bare = unicodedata.normalize("NFC", beside_descriptions(text)).replace("'", "").replace("’", "")  # noqa: RUF001
+    found = _LETTERS.findall(bare)
+    if any(char.isdigit() for char in bare) or sum(map(len, found)) < 3:
+        return False
+    return all(_sound(token) for token in found)
+
+
+def _sound(token: str) -> bool:
+    if token.isupper() or not all(unicodedata.name(char, "").startswith(_JUDGED) for char in token):
+        return False
+    low = token.lower()
+    if re.sub(r"(.)\1+", r"\1", low) in _VOWELLESS:
+        return False
+    if not any(unicodedata.normalize("NFD", char)[0] in _VOWELS for char in low):
+        return True
+    # One vowel held ("aaa") is a cry the translation may well write.
+    return len(set(low)) > 1 and re.fullmatch(r"(.{1,3}?)\1{2,}", low) is not None
+
+
+def _joined(words: Sequence[str]) -> list[str]:
+    """The words with each pair of ellipses where a sentence was cut ("a part..." "...of it.") dropped, as both
+    halves now lie on one cue. A word that would be left without letters, such as a lone "....", keeps its marks."""
+    found = list(words)
+    for at in range(1, len(found)):
+        head, tail = _TRAILING.sub(r"\1", found[at - 1]), _LEADING.sub(r"\1", found[at])
+        if head != found[at - 1] and tail != found[at] and _lettered(head) and _lettered(tail):
+            found[at - 1], found[at] = head, tail
+    return found
+
+
+def _lettered(word: str) -> bool:
+    return any(char.isalnum() for char in _OVERRIDE.sub("", word))
+
+
+def unmarked(word: str) -> str:
+    """A word without an ellipsis at its start or end: the same word before and after re-split joins a cut sentence."""
+    return _EDGES.sub("", word)
 
 
 def plain_words(text: str) -> list[str]:

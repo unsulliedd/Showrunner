@@ -23,6 +23,11 @@ def sound_only(text: str) -> bool:
     return bool(_MARK.search(plain)) and not _BESIDE.sub("", _DESCRIPTION.sub("", plain))
 
 
+def beside_descriptions(text: str) -> str:
+    """The text without its markup and its bracketed or parenthesised descriptions."""
+    return _DESCRIPTION.sub("", _MARKUP.sub("", text))
+
+
 def without_sounds(cues: Sequence[Cue]) -> list[Cue]:
     """The cues that hold words."""
     return [cue for cue in cues if not sound_only(cue.text)]

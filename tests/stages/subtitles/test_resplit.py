@@ -9,11 +9,12 @@ import random
 import pytest
 
 from showrunner.core.cue import Cue
-from showrunner.stages.subtitles.resplit import PULLS, Tuning, accepts, by_timing, plain_words
+from showrunner.stages.subtitles.resplit import PULLS, Tuning, _wordless, accepts, by_timing, plain_words, unmarked
 
 
 def words(cues: list[Cue]) -> list[str]:
-    return [word for cue in cues for word in plain_words(cue.text)]
+    # Without the ellipses at a word's edges, which go where a cut sentence is joined on one cue.
+    return [unmarked(word) for cue in cues for word in plain_words(cue.text)]
 
 
 def test_a_sentence_over_a_short_cue_stays_whole_and_takes_both_cues_time() -> None:
@@ -190,9 +191,13 @@ def test_every_word_is_kept_once_and_in_order(seed: int) -> None:
             start = rng.uniform(0, 60)
             length = rng.choice([0.0, rng.uniform(0.05, 0.5), rng.uniform(0.5, 8)])
             text = " ".join(
-                rng.choice([f"{prefix}{number}w{word}", f"{prefix}{number}w{word}.", "-", r"{\i1}x", r"y{\i0}"])
+                rng.choice(
+                    [f"{prefix}{number}w{word}", f"{prefix}{number}w{word}.", "-", r"{\i1}x", r"y{\i0}", "...z", "z…"]
+                )
                 for word in range(rng.randint(0, 9))
             )
+            if rng.random() < 0.2:
+                text = "Mrph hmm."
             if rng.random() < 0.3:
                 text = text.replace(" ", "\n", 1)
             found.append(Cue(start, start + length, text))
@@ -304,3 +309,152 @@ def test_a_lines_own_sound_description_keeps_its_timing_when_left_out() -> None:
         (2.2, 2.6, "[kapı]"),
         (2.5, 4.0, "Hoşça kal."),
     ]
+
+
+# A sentence cut in two lines with ellipses, its tail timed over a mumbled cue.
+MUMBLED = [
+    Cue(1.0, 3.0, "We're gonna do a big tour\ndown to the coast"),
+    Cue(3.1, 6.4, "to help save the old harbour,\nand you can be a part of it."),
+    Cue(6.9, 9.1, "Mrph rmhmhm rm.\n-[laughter]"),
+    Cue(9.2, 11.1, "Sam Porter, you speak\nwhen you're spoken to!"),
+]
+TAILED = [
+    Cue(1.0, 3.0, "Sahile doğru uzun bir tura çıkacağız."),
+    Cue(3.1, 6.1, "Eski limanı kurtarmak için\nsiz de bunun bir parçası..."),
+    Cue(6.9, 9.1, "...olabilirsiniz."),
+    Cue(9.2, 11.1, "Sam Porter, konuşmanı\nsöylediğim zaman konuş!"),
+]
+
+
+@pytest.mark.parametrize("ellipsis", ["...", "…"])
+@pytest.mark.parametrize("pull", list(PULLS))
+def test_a_tail_over_a_cue_of_no_words_joins_the_sentence_it_continues(ellipsis: str, pull: str) -> None:
+    lines = [Cue(cue.start, cue.end, cue.text.replace("...", ellipsis)) for cue in TAILED]
+    result = by_timing(lines, MUMBLED, Tuning(punctuation=pull)).cues()
+    assert [(cue.start, cue.end) for cue in result] == [(1.0, 3.0), (3.1, 9.1), (9.2, 11.1)]  # the empty cue's time
+    assert result[1].text == "Eski limanı kurtarmak için siz de\nbunun bir parçası olabilirsiniz."
+
+
+@pytest.mark.parametrize("ellipsis", ["...", "…", "...."])
+def test_the_ellipses_of_a_cut_sentence_go_where_its_halves_share_a_cue(ellipsis: str) -> None:
+    reference = [Cue(0.0, 3.0, "You can be a part of it.")]
+    lines = [Cue(0.0, 1.5, rf"{{\i1}}bir parçası{ellipsis}{{\i0}}"), Cue(1.5, 3.0, f"{ellipsis}olabilirsiniz.")]
+    assert [cue.text for cue in by_timing(lines, reference).cues()] == [r"{\i1}bir parçası{\i0} olabilirsiniz."]
+
+
+def test_an_ellipsis_with_no_word_of_its_own_stays() -> None:
+    reference = [Cue(0.0, 3.0, "Let's review it.")]
+    lines = [Cue(0.0, 1.5, "gözden ...."), Cue(1.5, 3.0, "...geçirelim.")]
+    assert [cue.text for cue in by_timing(lines, reference).cues()] == ["gözden .... ...geçirelim."]
+
+
+@pytest.mark.parametrize(
+    ("word", "bare"), [("parçası...", "parçası"), ("…olabilir.", "olabilir."), ("....bir", "bir"), ("a...b", "a...b")]
+)
+def test_a_word_is_read_without_the_ellipses_at_its_edges(word: str, bare: str) -> None:
+    assert unmarked(word) == bare
+
+
+def test_two_lines_joined_by_ellipses_keep_their_own_cues_where_each_fits() -> None:
+    reference = [Cue(0.0, 2.0, "We run a shop called"), Cue(2.1, 4.0, "the Blue Door.")]
+    lines = [Cue(0.0, 2.0, "Bizim bir dükkânımız var..."), Cue(2.1, 4.0, "...adı Mavi Kapı.")]
+    assert [cue.text for cue in by_timing(lines, reference).cues()] == [line.text for line in lines]
+
+
+def test_a_reference_cue_of_trailing_moans_draws_no_line_to_it() -> None:
+    # The moans have no line of their own: read as one sentence, they would take one and shift the lines before them.
+    reference = [
+        Cue(6.46, 9.3, "or we let our water out\nand ruin our entire valley!"),
+        Cue(9.42, 11.09, "Well, I for one,\nam not washing anymore!"),
+        Cue(12.64, 14.39, "uh, I'll try to\nfind a solution."),
+        Cue(14.51, 16.26, "We don't want\nyour proposals, cheat!"),
+        Cue(16.39, 17.93, "Gimme that!"),
+        Cue(18.06, 19.56, "Damn you, Brown,\nget out of town!"),
+        Cue(19.68, 21.06, "You fraud!"),
+        Cue(21.24, 22.48, "Oh... oh...\noh... oh!"),
+        Cue(22.61, 24.73, "Mr. Porteous, help me!"),
+        Cue(24.86, 26.9, "I-- do not\nknow you sir."),
+        Cue(27.54, 28.69, "Oh... oh..."),
+        Cue(28.82, 29.9, "Up yours!!"),
+        Cue(30.03, 31.24, "Yeah take that!!"),
+        Cue(31.36, 32.37, "Look,\nthat's my dog!"),
+    ]
+    lines = [
+        Cue(8.71, 14.3, "...ya da çöplerimizi salıp tüm gezegeni\nöldüreceğiz. Ben, şahsen, artık oynamayacağım!"),
+        Cue(14.3, 18.22, "— Bir çözüm bulmaya çalışacağım.\n— Senin çözümlerini istemiyoruz, sahtekâr!"),
+        Cue(18.22, 19.35, "Ver onu bana!"),
+        Cue(19.35, 22.84, "— Kahrol Brown! Kasabadan defol!\n— Pis kandırıkçı!"),
+        Cue(24.91, 28.85, "— Bay Porteous, yardım edin.\n— Sizi tanımıyorum beyefendi."),
+        Cue(31.58, 32.47, "Hah, al sana!"),
+    ]
+    result = {cue.start: cue.text.replace("\n", " ") for cue in by_timing(lines, reference).cues()}
+    assert result[16.39] == "Ver onu bana!"
+    assert result[18.06] == "— Kahrol Brown!"
+
+
+def test_a_whole_line_of_its_own_stays_on_a_cue_of_no_words() -> None:
+    reference = [Cue(0.0, 2.0, "Do you want to come with us?"), Cue(2.1, 4.0, "Mrph rmhmhm.")]
+    lines = [Cue(0.0, 2.0, "Bizimle gelmek ister misin?"), Cue(2.1, 4.0, "Hayır!")]
+    assert [cue.text for cue in by_timing(lines, reference).cues()] == ["Bizimle gelmek ister misin?", "Hayır!"]
+
+
+def test_a_sentence_opening_a_longer_line_stays_on_a_cue_of_no_words() -> None:
+    reference = [Cue(0.0, 2.0, "Do you want to come?"), Cue(2.1, 3.0, "Mrph?"), Cue(3.1, 5.0, "I am going home.")]
+    lines = [Cue(0.0, 2.0, "Gelmek ister misin?"), Cue(2.1, 5.0, "Hayır! Ben eve gidiyorum.")]
+    result = [cue.text for cue in by_timing(lines, reference).cues()]
+    assert result == ["Gelmek ister misin?", "Hayır!", "Ben eve gidiyorum."]
+
+
+def test_a_sentence_timed_well_after_a_cue_of_no_words_is_not_drawn_to_it() -> None:
+    reference = [Cue(0.0, 1.0, "Call me."), Cue(1.1, 2.0, "Mrph rmhmhm rm."), Cue(2.6, 4.0, "Aah!")]
+    lines = [Cue(0.0, 1.0, "Beni ara."), Cue(3.5, 5.0, "Sami!")]
+    assert [(cue.start, cue.text) for cue in by_timing(lines, reference).cues()][-1] == (2.6, "Sami!")
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Mrph rmhmhm rm.\n-[laughter]", "Hmm.", "Mm-hmm!", "<i>Pfft</i>", "(muffled) Mmm!", "Lalala", "Хм-м", "Мрф"],
+)
+def test_sounds_that_are_no_words_are_told(text: str) -> None:
+    assert _wordless(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "Why?", "My.", "TV!", "Dr.", "Mr. Mrs.", "Shhh!", "Psssst!", "Aaaa!", "No, no, no!", "Mama", "Banana",
+        "Rm 237", "[laughter]", "♪", "", "Mm", "Brr, it's cold.", "はい", "مرحبا", "שלום", "Ναι", "Да", "Çık", "Şu",
+        "Съм.", "Mən.",
+    ],
+)  # fmt: skip
+def test_words_and_what_cannot_be_judged_are_not_taken_for_sounds(text: str) -> None:
+    assert not _wordless(text)
+
+
+@pytest.mark.parametrize("pull", list(PULLS))
+def test_a_cut_at_an_ellipsis_where_the_reference_trails_off_too_is_kept(pull: str) -> None:
+    reference = [
+        Cue(0.0, 2.5, "Let us give thanks\nfor the bread..."),
+        Cue(2.6, 3.9, "and the wine."),
+        Cue(4.0, 6.0, "Lord, hear us."),
+    ]
+    lines = [
+        Cue(0.0, 4.0, "Ekmek için şükredelim,\nekmek... ve şarap için."),
+        Cue(4.0, 6.0, "Tanrım, bizi duy."),
+    ]
+    result = [cue.text.replace("\n", " ") for cue in by_timing(lines, reference, Tuning(punctuation=pull)).cues()]
+    assert result == ["Ekmek için şükredelim, ekmek...", "ve şarap için.", "Tanrım, bizi duy."]
+
+
+def test_a_line_taken_up_on_an_ellipsis_stays_joined_where_the_reference_trails_off() -> None:
+    reference = [
+        Cue(0.0, 2.0, "It is needed for the facts of life."),
+        Cue(2.1, 3.0, "So let's review..."),
+        Cue(3.1, 5.0, "Sam left in the third year,"),
+    ]
+    lines = [
+        Cue(0.0, 2.6, "Hayat için gereklidir. Bir kez daha\ngözden ...."),
+        Cue(2.7, 5.0, "...geçirelim. Sam üçüncü yılda gitti,"),
+    ]
+    result = [cue.text.replace("\n", " ") for cue in by_timing(lines, reference).cues()]
+    assert result == ["Hayat için gereklidir. Bir kez daha", "gözden .... ...geçirelim.", "Sam üçüncü yılda gitti,"]

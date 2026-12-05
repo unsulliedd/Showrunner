@@ -160,3 +160,14 @@ def test_no_word_moves_across_a_line_kept_with_its_own_timing() -> None:
     with pytest.raises(ValueError, match="moved across"):
         read_split(own, Window(0, 0, 2, 0), "[1]\nbir iki\n[2]\n", frozenset({1}))
     assert plain_words(read_split(own, Window(0, 0, 2, 0), "[1]\nbir\n[2]\niki", frozenset({1}))[1].text) == ["iki"]
+
+
+def test_a_sentence_joined_on_one_cue_without_its_ellipses_is_written(tmp_path: Path) -> None:
+    reference, subtitle = tmp_path / "reference.srt", tmp_path / "synced.tr.srt"
+    write_cues(reference, [Cue(0.0, 3.0, "You can be a part of it."), Cue(3.1, 5.0, "Quiet!")])
+    write_cues(
+        subtitle, [Cue(0.0, 1.5, "Bir parçası..."), Cue(1.5, 3.0, "...olabilirsiniz."), Cue(3.1, 5.0, "Sessiz!")]
+    )
+    given = work((reference, subtitle), tmp_path, Lines.BY_TIMING)
+    resplit_runner(lambda: None)(given, None)
+    assert texts(given.output) == ["Bir parçası olabilirsiniz.", "Sessiz!"]

@@ -25,7 +25,7 @@ from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles.options import KEEP, SOUNDS, Lines
 from showrunner.stages.subtitles.prompt import RETRY_TEMPERATURE, TEMPERATURE, numbered
-from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words
+from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words, unmarked
 from showrunner.stages.subtitles.translate import window_settings
 from showrunner.stages.subtitles.windows import Window, run_windows, split
 from showrunner.stages.subtitles.work import Runner, StepWork
@@ -211,7 +211,8 @@ def _report_path(output: Path) -> Path:
 
 
 def _words(cues: Sequence[Cue]) -> list[str]:
-    return [word for cue in cues for word in plain_words(cue.text)]
+    # Without the ellipses at a word's edges, which re-split drops where it joins a cut sentence on one cue.
+    return [unmarked(word) for cue in cues for word in plain_words(cue.text)]
 
 
 def _same(word: str) -> str:
