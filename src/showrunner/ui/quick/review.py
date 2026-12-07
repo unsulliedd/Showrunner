@@ -9,13 +9,14 @@ planned change until Apply: each action plans the place again, so Preview and th
 from __future__ import annotations
 
 import itertools
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
+from showrunner.app.jobs.approval import Waiting
 from showrunner.app.jobs.preview import FilePreview
 from showrunner.app.jobs.results import ResultStore, subtitle_key
 from showrunner.app.review.actions import LineActions, needing_look, next_needing_look, save, save_new_file
@@ -38,7 +39,10 @@ from showrunner.ui.quick.preview import subtitle_work, sync_found
 from showrunner.ui.quick.tracks import code
 from showrunner.ui.quick.workspace import Workspace
 
-FILTERS = ("all", "look", "steps", "edited")
+if TYPE_CHECKING:
+    from showrunner.ui.quick.queue import Queue
+
+FILTERS = ("all", "look", "steps", "edited", "marked")
 _SHOWN = 3000  # lines drawn at most, as the Lines panel
 
 
@@ -124,6 +128,19 @@ class LineSlots(QObject):
     @Slot()
     def revert_file(self) -> None:
         self._act(lambda s, base: self.actions.revert_file(s.key))
+
+    @Slot(int)
+    def accept_translation(self, index: int) -> None:
+        """✓ on a translated line: kept as it is, which it is anyway; its ✓ and ✕ go."""
+        subtitle = self._target()
+        base = self._base(subtitle) if subtitle is not None else None
+        if subtitle is not None and base is not None and self.actions.accept(subtitle.key, base, index):
+            self.refresh()
+
+    @Slot(int, bool)
+    def mark(self, index: int, marked: bool) -> None:
+        """Mark to translate again, a translation's decline, or take the mark back."""
+        self._act(lambda s, base: self.actions.mark(s.key, base, index, marked))
 
     @Slot(str, str, bool)
     def decline(self, rule: str, text: str, declined: bool) -> None:
@@ -219,6 +236,10 @@ class ReviewScreen(LineSlots):
         self._built: dict[str, Any] | None = None
         self._opened = workspace.key  # the place the selection belongs to
         self._last: _Subtitle | None = None  # the subtitle last shown, while its file is planned again
+        self._note = ""  # what the last approval did, until another file is picked
+        # The lines last shown of each subtitle, by key: read only while its steps are made again from earlier on.
+        self._seen: dict[str, list[dict[str, Any]]] = {}
+        self.queue: Queue | None = None  # holds the files that wait for approval
         workspace.plans_changed.connect(self.refresh)
         workspace.batch_changed.connect(self._place_opened)
 
@@ -245,6 +266,25 @@ class ReviewScreen(LineSlots):
         self._built = None
         self.review_changed.emit()
 
+    def attach(self, queue: Queue) -> None:
+        """The queue whose files wait for approval: the tab counts them and the screen approves them."""
+        self.queue = queue
+        queue.waiting_changed.connect(self.refresh)
+
+    def _waiting(self) -> list[Waiting]:
+        return self.queue.waiting if self.queue is not None else []
+
+    def _waiting_of(self, path: Path) -> Waiting | None:
+        return next((w for w in self._waiting() if w.path == path), None)
+
+    @Property(int, notify=review_changed)
+    def waiting_count(self) -> int:
+        """The files that wait for approval, anywhere: the tab's count."""
+        return len(self._waiting())
+
+    def waiting_paths(self) -> list[Path]:
+        return [w.path for w in self._waiting()]
+
     def _place_opened(self) -> None:
         """Another place opened: the screen starts on its first file. The same place locked or unlocked keeps it."""
         if self._workspace.key != self._opened:
@@ -257,6 +297,7 @@ class ReviewScreen(LineSlots):
 
     @Slot(str)
     def pick_place(self, place: str) -> None:
+        self._note = ""
         self._place = place
         files = self._files_of(place)
         self._path = str(files[0].file.path) if files else ""
@@ -265,12 +306,19 @@ class ReviewScreen(LineSlots):
 
     @Slot(int)
     def pick_subtitle(self, number: int) -> None:
+        self._note = ""
         self._which = number
         self.refresh()
 
     @Slot(str, int)
     def open(self, path: str, line: int = -1) -> None:
-        """Open in Review: the screen on that file, and on that line where one is named."""
+        """Open in Review: the screen on that file, and on that line where one is named. A file outside the open place
+        opens its season or show in the library first, where the library shows it."""
+        if path and all(str(i.file.path) != path for i in self._files()):
+            index = self._workspace.tree.index_of(path)
+            if index.isValid():
+                self._workspace.select(index.parent() if index.parent().isValid() else index)
+        self._note = ""
         self._place = self._path = path
         self._which = 0
         self._filter = "all"
@@ -375,6 +423,93 @@ class ReviewScreen(LineSlots):
             return tr("review.saved_failed", error=failed[0])
         return tr_plural("review.saved", len(written), file=written[0] if written else "")
 
+    # Approval
+
+    def _ready(self, place: bool) -> list[Waiting]:
+        """The waiting files Approve and mux acts on: the one that shows, or every one in the selected place; a file
+        whose lines are being translated again is not ready."""
+        subtitle = self._current()
+        paths = (
+            {i.file.path for i in self._files_of(self._group())}
+            if place
+            else {subtitle.item.file.path}
+            if subtitle is not None
+            else set()
+        )
+        return [w for w in self._waiting() if w.path in paths and not w.busy]
+
+    def _group(self) -> str:
+        """The place the place actions of approval reach: the selected season or show; with one file selected, the
+        open place around it."""
+        return self._place if not self._place or (self._place.startswith("s") and self._place[1:].isdigit()) else ""
+
+    @Slot(bool)
+    def approve(self, place: bool) -> None:
+        """Approve and mux the file that shows, or every waiting file of the place: the mux runs with the subtitles as
+        laid now. The screen then moves to the next file that waits in the place."""
+        files = self._ready(place)
+        if self.queue is None or not files:
+            return
+        if self.queue.approve(files, self._results(), self._workspace.edits_of):
+            self._next_waiting()
+        else:
+            self._note = tr("review.made_again")
+            self.refresh()
+
+    @Slot()
+    def mux_without(self) -> None:
+        """The file that shows goes on without the subtitle that shows; its lines and edits stay."""
+        subtitle = self._current()
+        held = self._waiting_of(subtitle.item.file.path) if subtitle is not None else None
+        if self.queue is None or subtitle is None or held is None or held.busy:
+            return
+        self.queue.without(held, subtitle.key, self._results(), self._workspace.edits_of)
+        self._next_waiting()
+
+    @Slot()
+    def send_back(self) -> None:
+        """Send back: the marked lines of the subtitle that shows, or every line no edit changed, translated again as a
+        new step of the file's job; the file keeps waiting and the edits stay."""
+        subtitle = self._current()
+        held = self._waiting_of(subtitle.item.file.path) if subtitle is not None else None
+        base = self._base(subtitle) if subtitle is not None else None
+        if self.queue is None or subtitle is None or held is None or held.busy or base is None:
+            return
+        lines = self.actions.send_back(subtitle.key, base)
+        if not lines:
+            return
+        self._workspace.save_soon()
+        self.queue.send_back(held, self._results(), self._workspace.edits_of, len(lines))
+        self._filter = "all"
+        self._workspace.replan()
+        self.refresh()
+
+    def _next_waiting(self) -> None:
+        """The next file of the place that waits, after the one that shows; else the note that none is left."""
+        paths = [i.file.path for i in self._files_of(self._group())]
+        waits = {w.path for w in self._waiting() if not w.busy}
+        shown = Path(self._path)
+        after = paths[paths.index(shown) + 1 :] + paths if shown in paths else paths
+        found = next((p for p in after if p in waits), None)
+        if found is not None:
+            self._path, self._which, self._note = str(found), 0, ""
+        else:
+            self._note = tr("review.approved_all")
+        self.refresh()
+
+    @Slot()
+    def open_waiting(self) -> None:
+        """The tab with files waiting: the screen on the first that waits in the open place. Where none does, the
+        screen stays in that place and says so: a waiting file elsewhere is opened from its own place."""
+        waits = set(self.waiting_paths())
+        found = next((i.file.path for i in self._files() if i.file.path in waits), None)
+        if found is not None:
+            self.open(str(found))
+            return
+        self._note = tr("review.none_waiting")
+        self.refresh()
+        self.opened.emit()
+
     # The files and their subtitles
 
     def _files(self) -> list[MediaItem]:
@@ -394,7 +529,9 @@ class ReviewScreen(LineSlots):
     def _subtitles(self, items: Sequence[MediaItem]) -> list[_Subtitle]:
         found = []
         for item in items:
-            work = subtitle_work(self._preview_of(item))
+            # A file that waits shows what its job made, sent-back lines included.
+            held = self._waiting_of(item.file.path)
+            work = held.plan if held is not None else subtitle_work(self._preview_of(item))
             # Those an earlier Apply wrote beside the video plan nothing until edited, and show all the same.
             for finished in (*work.finished, *work.written_earlier) if work is not None else ():
                 if finished.steps:
@@ -402,7 +539,11 @@ class ReviewScreen(LineSlots):
         return found
 
     def _target(self) -> _Subtitle | None:
-        return self._current()
+        """The subtitle the line actions act on; none while its file's lines are being made again, which show read
+        only until they are back."""
+        subtitle = self._current()
+        held = self._waiting_of(subtitle.item.file.path) if subtitle is not None else None
+        return None if held is not None and held.busy else subtitle
 
     def _current(self) -> _Subtitle | None:
         items = [i for i in self._files() if str(i.file.path) == self._path]
@@ -430,13 +571,26 @@ class ReviewScreen(LineSlots):
     def _build(self) -> dict[str, Any]:
         places = self._places()
         subtitle = self._current()
-        empty = {"places": places, "rows": [], "filters": [], "strip": [], "unfit": [], "subtitles": []}
+        empty = {
+            "places": places,
+            "rows": [],
+            "filters": [],
+            "strip": [],
+            "unfit": [],
+            "subtitles": [],
+            "note": self._note,
+        }
         if subtitle is None:
-            return {**empty, "empty": tr("review.none")}
+            # One message: the note about approval already says why nothing shows.
+            return {**empty, "empty": "" if self._note else tr("review.none")}
         self._path = str(subtitle.item.file.path)
-        head = self._head(subtitle)
         base = self._base(subtitle)
+        head = self._head(subtitle, base)
         if base is None:
+            held = self._waiting_of(subtitle.item.file.path)
+            if held is not None and held.busy:
+                said = tr_plural("review.sending", held.sending) if held.sending else tr("review.making_again")
+                return {**empty, "head": head, "save": "apply", "sending": said, "rows": self._sent_rows(subtitle)}
             return {**empty, "head": head, "save": "apply", "empty": tr("review.not_made")}
         layered = self.actions.laid(subtitle.key, base)
         limits = subtitle.plan.timing.limits
@@ -444,21 +598,35 @@ class ReviewScreen(LineSlots):
         fixable = self.actions.fixable(layered.cues)
         held = self._workspace.batches.edits.of(subtitle.key).edits
         fixes = self._results().timing_fixes(subtitle.plan, subtitle.finished)
-        lines = line_rows(layered, held, self._reference(subtitle), limits, fixes)
+        lines = line_rows(
+            layered,
+            held,
+            self._reference(subtitle),
+            limits,
+            fixes,
+            marked=self.actions.marked(subtitle.key, base),
+            translated=translated(subtitle.finished),
+            accepted=self.actions.accepted(subtitle.key, base),
+        )
+        self._seen[subtitle.key] = lines
         cleanup = self._cleanup_rows(subtitle)
         every = sorted([*lines, *cleanup], key=lambda row: (row["start"], row["kind"] == "line"))
         counts = {
             "all": len(lines),
             "look": sum(row["look"] != "" for row in lines),
-            "steps": len(cleanup) + sum(row["fix"] for row in lines),
+            "steps": len(cleanup) + sum(row["fix"] or row["translated"] for row in lines),
             "edited": sum(row["edited"] for row in lines),
+            "marked": sum(row["marked"] for row in lines),
         }
         shown = {
             "all": every,
             "look": [r for r in lines if r["look"]],
-            "steps": sorted([*cleanup, *(r for r in lines if r["fix"])], key=lambda r: r["start"]),
+            "steps": sorted([*cleanup, *(r for r in lines if r["fix"] or r["translated"])], key=lambda r: r["start"]),
             "edited": [r for r in lines if r["edited"]],
+            "marked": [r for r in lines if r["marked"]],
         }[self._filter]
+        # Only a translation's lines can be marked to translate again.
+        filters = [k for k in FILTERS if k != "marked" or translated(subtitle.finished)]
         return {
             **empty,
             "head": head,
@@ -481,7 +649,7 @@ class ReviewScreen(LineSlots):
                 )
             ],
             "sync": self._sync(subtitle),
-            "filters": [{"key": k, "label": tr(f"review.filter.{k}", count=counts[k])} for k in FILTERS],
+            "filters": [{"key": k, "label": tr(f"review.filter.{k}", count=counts[k])} for k in filters],
             "filter": self._filter,
             "rows": shown[:_SHOWN],
             "unfit": [
@@ -492,23 +660,58 @@ class ReviewScreen(LineSlots):
             "edited": bool(held),
         }
 
+    def _sent_rows(self, subtitle: _Subtitle) -> list[dict[str, Any]]:
+        """While a waiting file's subtitle is made again: the lines as they were before, read only. Sent back, they are
+        the result of the step before the again step; made again from a declined cleanup change, the steps before are
+        new too, so they are the lines this screen last showed (none after a restart)."""
+        finished, plan = subtitle.finished, subtitle.plan
+        if len(finished.steps) < 2 or finished.steps[-1].kind is not StepKind.AGAIN:
+            return [{**row, "readonly": True} for row in self._seen.get(subtitle.key, [])]
+        try:
+            base = read_cues(self._results().output(plan, finished, len(finished.steps) - 2), finished.language)
+        except (OSError, ValueError):
+            return []
+        layered = self.actions.laid(subtitle.key, base)
+        rows = line_rows(layered, self._edits(subtitle), self._reference(subtitle), plan.timing.limits)
+        return [{**row, "readonly": True} for row in rows[:_SHOWN]]
+
     def _sync(self, subtitle: _Subtitle) -> str:
         """What the sync found where it needs review, with where; empty otherwise."""
         report = self._results().sync_report(subtitle.plan, subtitle.finished)
         return sync_found(report) if report is not None and report.needs_look else ""
 
-    def _head(self, subtitle: _Subtitle) -> dict[str, Any]:
+    def _head(self, subtitle: _Subtitle, base: list[Cue] | None) -> dict[str, Any]:
+        """The file, its language and steps; for a file that waits, its approval: how many lines are marked, what
+        Approve and mux ▾, Send back and Mux without it say, and whether they can act."""
         item, finished = subtitle.item, subtitle.finished
         where = (
             tr("review.beside", file=finished.target.name) if finished.target is not None else tr("review.into_video")
         )
-        steps = tr("common.list_separator").join(tr(f"jobs.phase.{s.kind.value}") for s in finished.steps)
+        steps = tr("common.list_separator").join(
+            dict.fromkeys(tr(f"jobs.phase.{s.kind.value}") for s in finished.steps)
+        )
+        held = self._waiting_of(item.file.path)
+        marked = len(self.actions.marked(subtitle.key, base)) if base is not None else 0
+        ready = len(self._ready(True))
+        language = finished.language.name if finished.language is not None else tr("tracks.no_language")
         return {
             "title": _title(item),
             "language": code(finished.language),
-            "waits": finished.waits,
+            "waits": held is not None,
             "line": tr("review.head", where=where, steps=steps),
+            "marked": tr_plural("review.marked", marked) if held is not None and marked else "",
+            "ready": held is not None and not held.busy,
+            "translated": translated(finished),
+            "approve_place": tr("review.approve.place", place=self._place_label(), count=ready),
+            "place_ready": ready > 0,
+            "send_back": tr_plural("review.send_back.marked", marked) if marked else tr("review.send_back.every"),
+            "without_ask": tr("review.without.ask", language=language),
         }
+
+    def _place_label(self) -> str:
+        """The place approval's place actions reach, in words: a season, or the open place's title."""
+        group = self._group()
+        return tr("library.season", number=int(group[1:])) if group else self._workspace.batch["title"]
 
     def _reference(self, subtitle: _Subtitle) -> list[Cue]:
         """The reference as the steps worked against it, where it was kept: moved to the speech, else cleaned."""
@@ -574,7 +777,7 @@ class ReviewScreen(LineSlots):
             return []
         subtitles = {id(s.item): s for s in self._subtitles(items)}
         looks = {path: self._looks(s) for path, s in ((s.item.file.path, s) for s in subtitles.values())}
-        waits = {s.item.file.path for s in subtitles.values() if s.finished.waits}
+        waits = set(self.waiting_paths())
 
         def row(place: str, label: str, depth: int, files: Sequence[MediaItem]) -> dict[str, Any]:
             paths = [i.file.path for i in files]
@@ -622,10 +825,17 @@ class FinishedLines(LineSlots):
         if base is None:
             return None
         fixes = self.store().timing_fixes(plan, finished)
-        rows = line_rows(
-            self.actions.laid(self.subtitle.key, base), self._edits(self.subtitle), (), plan.timing.limits, fixes
+        key = self.subtitle.key
+        return line_rows(
+            self.actions.laid(key, base),
+            self._edits(self.subtitle),
+            (),
+            plan.timing.limits,
+            fixes,
+            marked=self.actions.marked(key, base),
+            translated=translated(finished),
+            accepted=self.actions.accepted(key, base),
         )
-        return rows
 
     def refresh(self) -> None:
         self.changed.emit()
@@ -651,10 +861,17 @@ def line_rows(
     reference: Sequence[Cue],
     limits: tuple[float, float] = (SHORTEST, FASTEST),
     fixes: Sequence[Fix] = (),
+    *,
+    marked: Collection[int] = (),
+    translated: bool = False,
+    accepted: Collection[int] = (),
 ) -> list[dict[str, Any]]:
     """The rows every view draws a finished subtitle's lines with: start and end, how long it shows, the reference's
     text over the line's time, the text, the change of its end where an edit or a timing fix moved it (`fix`, and
-    `fix_declined` where the user kept the end the steps gave), whether it is edited, and why it needs a look."""
+    `fix_declined` where the user kept the end the steps gave), whether it is edited, and why it needs a look. A line
+    of a translation is a change of the steps (`translated`), with its mark to translate again (`marked`) or its ✓
+    taken (`accepted`)."""
+    marks, taken = set(marked), set(accepted)
     hours = bool(layered.lines) and layered.lines[-1].cue.end >= 3600
     flagged = check(layered.cues, limits)
     reasons: dict[int, str] = {}
@@ -694,9 +911,17 @@ def line_rows(
                 "fix": fixed,
                 "fix_declined": declined,
                 "look": reasons.get(index, ""),
+                "translated": translated,
+                "marked": index in marks,
+                "accepted": index in taken,
             }
         )
     return rows
+
+
+def translated(finished: FinishedSubtitle) -> bool:
+    """A translation, whose every line is a change of the steps, declined by marking it to translate again."""
+    return any(step.kind is StepKind.TRANSLATE for step in finished.steps)
 
 
 def line_clock(seconds: float, hours: bool) -> str:

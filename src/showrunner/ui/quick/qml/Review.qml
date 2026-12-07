@@ -19,6 +19,9 @@ Item {
     readonly property string saveState: view.save ?? ""
     // A note belongs to the file and the state it was said about.
     readonly property string shownFile: (view.head ?? {}).title ?? ""
+    readonly property var head: view.head ?? ({})
+    // A file that waits for approval: Approve and mux takes Save's place, and ⋯ holds Send back and Mux without it.
+    readonly property bool waits: head.waits ?? false
 
     onShownFileChanged: note = ""
     onSaveStateChanged: if (saveState === "unsaved") note = ""
@@ -162,10 +165,16 @@ Item {
                             }
 
                             UiText {
-                                visible: (screen.view.head ?? {}).waits ?? false
+                                objectName: "reviewWaiting"
+                                visible: screen.waits
                                 text: Strings.t("review.waiting")
                                 color: Theme.change
                                 font.pixelSize: Theme.text_sm
+                            }
+
+                            HelpTip {
+                                visible: screen.waits
+                                topic: "review_approval"
                             }
                         }
 
@@ -175,9 +184,13 @@ Item {
 
                             Layout.fillWidth: true
                             textFormat: Text.StyledText
+                            readonly property string marked: screen.head.marked ?? ""
+
                             text: line.replace(/&/g, "&amp;").replace(/</g, "&lt;")
-                                + (screen.saveState === "unsaved"
+                                + (screen.saveState === "unsaved" && !screen.waits
                                    ? " <font color='" + Theme.change + "'>" + Strings.t("review.unsaved") + "</font>" : "")
+                                + (marked !== ""
+                                   ? " " + Strings.t("status.separator") + " <font color='" + Theme.change + "'>" + marked + "</font>" : "")
                             color: Theme.muted
                             font.pixelSize: Theme.text_sm
                             wrapMode: Text.WordWrap
@@ -238,8 +251,67 @@ Item {
                         onClicked: saveMenu.popup(saveButton, 0, saveButton.height)
                     }
 
+                    ActionButton {
+                        id: moreButton
+
+                        objectName: "moreButton"
+                        Layout.alignment: Qt.AlignTop
+                        visible: screen.waits
+                        iconName: "more"
+                        Accessible.name: Strings.t("review.more")
+                        onClicked: moreMenu.popup(moreButton, 0, moreButton.height)
+                    }
+
+                    // Approve and mux: the click approves this file, ▾ offers every waiting file of the place too. Greyed
+                    // while lines sent back are translated again; the tip hangs on the wrapper, as below.
+                    Item {
+                        Layout.alignment: Qt.AlignTop
+                        visible: screen.waits
+                        implicitWidth: approveRow.implicitWidth
+                        implicitHeight: approveRow.implicitHeight
+
+                        HoverHandler {
+                            id: approveHover
+                        }
+
+                        Tip {
+                            visible: approveHover.hovered && !approveMenu.visible
+                            text: Strings.t((screen.head.ready ?? false) ? "review.approve_tip" : "review.sending_tip")
+                        }
+
+                        Row {
+                            id: approveRow
+
+                            spacing: Theme.stroke
+
+                            ActionButton {
+                                objectName: "approveButton"
+                                kind: "primary"
+                                enabled: screen.head.ready ?? false
+                                text: Strings.t("review.approve")
+                                onClicked: {
+                                    lines.keepEdit()
+                                    screen.review.approve(false)
+                                }
+                            }
+
+                            ActionButton {
+                                id: approveMore
+
+                                objectName: "approveMenuButton"
+                                kind: "primary"
+                                enabled: screen.head.ready ?? false
+                                iconName: "down"
+                                Accessible.name: Strings.t("review.approve")
+                                // Its right edge under the button's, so it stays in the window.
+                                onClicked: approveMenu.popup(approveMore, approveMore.width - approveMenu.width, approveMore.height)
+                            }
+                        }
+                    }
+
                     // The tip hangs on a wrapper: a disabled button gets no hover.
                     Item {
+                        visible: !screen.waits
                         Layout.alignment: Qt.AlignTop
                         implicitWidth: writeButton.implicitWidth
                         implicitHeight: writeButton.implicitHeight
@@ -282,6 +354,48 @@ Item {
                 }
 
                 ActionMenu {
+                    id: approveMenu
+
+                    objectName: "approveMenu"
+                    actions: [
+                        {"key": "file", "text": Strings.t("review.approve.file"), "enabled": screen.head.ready ?? false},
+                        {"key": "place", "text": screen.head.approve_place ?? "", "enabled": screen.head.place_ready ?? false}
+                    ]
+                    onPicked: key => {
+                        lines.keepEdit()
+                        screen.review.approve(key === "place")
+                    }
+                }
+
+                ActionMenu {
+                    id: moreMenu
+
+                    objectName: "moreMenu"
+                    actions: [
+                        {"key": "send", "text": screen.head.send_back ?? "", "enabled": (screen.head.ready ?? false) && (screen.head.translated ?? false)},
+                        {"key": "without", "text": Strings.t("review.mux_without"), "enabled": screen.head.ready ?? false, "group": true}
+                    ]
+                    onPicked: key => {
+                        lines.keepEdit()
+                        if (key === "send")
+                            screen.review.send_back()
+                        else
+                            withoutAsk.open()
+                    }
+                }
+
+                // Mux without it asks once: the video is remade without this subtitle.
+                ConfirmPopup {
+                    id: withoutAsk
+
+                    objectName: "withoutAsk"
+                    heading: screen.head.without_ask ?? ""
+                    text: Strings.t("review.without.text")
+                    yes: Strings.t("review.mux_without")
+                    onAccepted: screen.review.mux_without()
+                }
+
+                ActionMenu {
                     id: fixMenu
 
                     objectName: "fixTimingMenu"
@@ -321,6 +435,34 @@ Item {
                         {"key": "place", "text": Strings.t("review.save.place"), "enabled": true}
                     ]
                     onPicked: key => screen.say(screen.review.save_new_file(key === "place"))
+                }
+
+                // What approval did, or the lines being translated again: boxed, as the board draws them.
+                Rectangle {
+                    objectName: "approvalNote"
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    Layout.maximumWidth: approvalText.implicitWidth + 2 * Theme.space_lg
+                    Layout.fillWidth: true
+                    readonly property string said: (screen.view.sending ?? "") !== "" ? screen.view.sending : (screen.view.note ?? "")
+                    visible: said !== ""
+                    implicitHeight: approvalText.implicitHeight + 2 * Theme.space_md
+                    radius: Theme.radius_md
+                    color: Theme.panel_3
+                    border.width: Theme.stroke
+                    border.color: Theme.line_strong
+
+                    UiText {
+                        id: approvalText
+
+                        objectName: "approvalText"
+                        anchors.fill: parent
+                        anchors.leftMargin: Theme.space_lg
+                        anchors.rightMargin: Theme.space_lg
+                        verticalAlignment: Text.AlignVCenter
+                        text: parent.said
+                        wrapMode: Text.WordWrap
+                    }
                 }
 
                 // What the last action did; boxed where it could do nothing.

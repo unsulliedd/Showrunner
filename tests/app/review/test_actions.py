@@ -8,6 +8,7 @@ from showrunner.app.review.actions import LineActions, needing_look, next_needin
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles import FinishedSubtitle, Source, Step, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.edits import Anchor
 
 BASE = [Cue(1.0, 2.0, "One."), Cue(2.1, 4.0, "Two words"), Cue(4.3, 6.0, "Three.")]
 
@@ -126,3 +127,21 @@ def test_keeping_the_end_of_a_fixed_line_is_an_edit_that_reverts_with_the_line()
     assert actions.laid("a", fixed_base).cues[1].end == 4.4
     assert actions.revert_line("a", fixed_base, 1)
     assert actions.laid("a", fixed_base).cues[1].end == 5.2
+
+
+def test_a_mark_holds_the_line_as_the_steps_made_it_and_send_back_takes_the_marks() -> None:
+    actions = LineActions(EditLayer())
+    assert actions.mark("a", BASE, 1)
+    assert actions.edit("a", BASE, 0, "Uno.")
+    assert actions.marked("a", BASE) == [1]
+    # An edited line is sent only where it is marked; its mark names the line as the steps made it.
+    assert actions.mark("a", BASE, 0)
+    assert actions.marked("a", BASE) == [0, 1]
+    assert actions.mark("a", BASE, 0, marked=False)
+    assert actions.send_back("a", BASE) == (Anchor(2.1, 4.0, "Two words"),)
+    assert actions.marked("a", BASE) == []
+    assert actions.layer.of("a").rounds == ((Anchor(2.1, 4.0, "Two words"),),)
+    # Sent back is not undone: the job already runs it.
+    assert not actions.undo("a")
+    # With nothing marked, every line no edit changed goes.
+    assert actions.send_back("a", BASE) == (Anchor(2.1, 4.0, "Two words"), Anchor(4.3, 6.0, "Three."))

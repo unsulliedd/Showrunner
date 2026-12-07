@@ -12,11 +12,14 @@ AbstractButton {
     property string iconName: ""
     property bool iconAfter: false
     property int size: Theme.row_md
+    // Said after the label in the change colour, as the Review tab's count of files waiting for approval.
+    property string badge: ""
     readonly property color ink: !enabled ? Theme.faint : kind === "primary" ? Theme.control_ink : Theme.ink
 
     implicitHeight: size
     // From the label's own width, so a button given less room elides its label without a binding loop.
-    implicitWidth: label.implicitWidth + (glyph.visible ? glyph.width + content.spacing : 0) + 2 * Theme.space_lg
+    implicitWidth: label.implicitWidth + (glyph.visible ? glyph.width + content.spacing : 0)
+                   + (badgeText.visible ? badgeText.implicitWidth + content.spacing : 0) + 2 * Theme.space_lg
     hoverEnabled: true
     focusPolicy: Qt.StrongFocus
     Accessible.role: checkable ? Accessible.CheckBox : Accessible.Button
@@ -61,6 +64,15 @@ AbstractButton {
                 text: control.text
                 color: control.ink
                 font.weight: control.kind === "primary" ? Font.Medium : Font.Normal
+            }
+
+            UiText {
+                id: badgeText
+
+                anchors.verticalCenter: parent.verticalCenter
+                visible: control.badge !== ""
+                text: control.badge
+                color: Theme.change
             }
         }
     }

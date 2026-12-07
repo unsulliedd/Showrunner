@@ -109,10 +109,15 @@ def run_job(
         states[step.position] = (state, message)
 
     def finished(result: StepResult) -> tuple[StepState, str, StepResult]:
+        if result.held:
+            return StepState.HELD, result.message, result
         return StepState.DONE if result.ok else StepState.FAILED, result.message, result
 
     def attempt(step: StoredStep) -> tuple[StepState, str, StepResult | None]:
         earlier = [states[s.position][0] for s in job.steps if s.path == step.path and s.position < step.position]
+        # The file waits for approval: its later steps wait with it rather than being skipped.
+        if StepState.HELD in earlier:
+            return StepState.HELD, "", None
         if any(state is not StepState.DONE for state in earlier):
             return StepState.SKIPPED, "", None
         stage = by_id.get(step.plan.stage)
@@ -138,7 +143,8 @@ def run_job(
             verdict, message = _check_stamp(step)
         if verdict is not None:
             return verdict, message, None
-        record(step, StepState.RUNNING)
+        # The message stays while the step runs: a step sent back says so until it ends.
+        record(step, StepState.RUNNING, step.message)
         if step_changed is not None:
             step_changed(StepRecord(step.position, step.path, step.plan.stage, StepState.RUNNING))
         report = None if step_progress is None else lambda fraction: step_progress(step.path, step.plan.stage, fraction)
@@ -151,7 +157,8 @@ def run_job(
         return finished(result)
 
     for step in job.steps:
-        if step.state in FINAL:
+        # A file that waits for approval goes on only once it is approved, which makes its steps pending again.
+        if step.state in FINAL or step.state is StepState.HELD:
             continue
         if cancel is not None and cancel.is_set():
             cancelled = True

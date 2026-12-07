@@ -192,7 +192,8 @@ class Run(QObject):
             paths=frozenset(i.file.path for i in items),
             profiles=profiles,
             stages=stages,
-            out=workspace.files_out() | {i.file.path for i in items if i.file.path in workspace.excluded_files},
+            out=workspace.files_out()
+            | {i.file.path for i in items if i.file.path in workspace.excluded_files | workspace.waiting_files},
             key=key,
             live=live,
             name=tr("common.list_separator").join((head.over, head.title))

@@ -54,6 +54,11 @@ _AGAIN = (
     "else."
 )
 
+_EARLIER = (
+    "A reader found the earlier translation of these cues wrong. It was, by number:\n{earlier}\n\nTranslate the cues "
+    "again, better, without repeating a wrong translation."
+)
+
 _NUMBER = re.compile(r"^\s*\[(\d+)\]\s*(.*)$")
 _FENCE = re.compile(r"^\s*```")
 
@@ -89,6 +94,13 @@ def translate_request(
 ) -> ChatRequest:
     message = Message(Role.USER, window_text(cues, window, context))
     return ChatRequest(model, system_prompt(source, target, names), (message,), temperature=TEMPERATURE)
+
+
+def again_request(request: ChatRequest, earlier: Sequence[str]) -> ChatRequest:
+    """The request of a window sent back: the earlier translation of each of its cues follows, so the answer is a new
+    one and not the kept answer of the same request."""
+    listed = "\n".join(f"[{number}]\n{text}" for number, text in enumerate(earlier, start=1))
+    return replace(request, messages=(*request.messages, Message(Role.USER, _EARLIER.format(earlier=listed))))
 
 
 def retry_request(window: Window, request: ChatRequest, answer: str) -> ChatRequest:

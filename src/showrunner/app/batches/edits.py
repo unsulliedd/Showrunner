@@ -1,8 +1,9 @@
 """The edit layer: the user's work on each finished subtitle, kept with the workspace and never pruned.
 
 A finished subtitle is named by what it is made of (`ResultStore.subtitle_key`): the video, where it comes from, its
-language, its paired file or track. For each it holds the edits laid over the steps' last result and the cleanup changes
-declined, which its clean step reads. The kept step results stay caches; nothing here points into them.
+language, its paired file or track. For each it holds the edits laid over the steps' last result, the cleanup changes
+declined, which its clean step reads, the translated lines marked to translate again, and the rounds of marked lines
+sent back, each an again step of its plan. The kept step results stay caches; nothing here points into them.
 
 Undo and redo hold every change of a subtitle's layer while the app runs, whichever view made it; Revert works on the
 layer itself, so it outlives them.
@@ -10,20 +11,24 @@ layer itself, so it outlives them.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections.abc import Collection
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from showrunner.core.cue import Cue
 from showrunner.stages.subtitles.edits import Anchor, Decline, Edit
+from showrunner.stages.subtitles.plan import Round
 
 
 @dataclass(frozen=True, slots=True)
 class FileEdits:
     edits: tuple[Edit, ...] = ()
     declines: frozenset[Decline] = frozenset()
+    marks: frozenset[Anchor] = frozenset()  # lines as the steps made them, marked to translate again
+    rounds: tuple[Round, ...] = ()  # the marked lines of each Send back, in order
 
     def __bool__(self) -> bool:
-        return bool(self.edits or self.declines)
+        return bool(self.edits or self.declines or self.marks or self.rounds)
 
 
 @dataclass(slots=True)
@@ -36,6 +41,9 @@ class EditLayer:
     def __init__(self) -> None:
         self.files: dict[str, FileEdits] = {}
         self._history: dict[str, _History] = {}  # while the app runs only
+        # Translated lines accepted as they are, which then show no ✓ and ✕; accepting is the default, so nothing
+        # is kept of it but this, while the app runs.
+        self.accepted: dict[str, set[Anchor]] = {}
 
     def of(self, key: str) -> FileEdits:
         return self.files.get(key, FileEdits())
@@ -52,12 +60,24 @@ class EditLayer:
         return True
 
     def set_edits(self, key: str, edits: tuple[Edit, ...] | list[Edit]) -> bool:
-        return self.set(key, FileEdits(tuple(edits), self.of(key).declines))
+        return self.set(key, replace(self.of(key), edits=tuple(edits)))
 
     def decline(self, key: str, decline: Decline, declined: bool = True) -> bool:
         """Decline a cleanup change, or take the decline back (accept, the default)."""
         held = self.of(key).declines
-        return self.set(key, FileEdits(self.of(key).edits, held | {decline} if declined else held - {decline}))
+        return self.set(key, replace(self.of(key), declines=held | {decline} if declined else held - {decline}))
+
+    def mark(self, key: str, anchors: Collection[Anchor], marked: bool = True) -> bool:
+        """Mark lines to translate again, or take the mark back."""
+        held = self.of(key).marks
+        return self.set(key, replace(self.of(key), marks=held | set(anchors) if marked else held - set(anchors)))
+
+    def send(self, key: str, lines: Round) -> None:
+        """A round sent back: its lines become an again step and every mark goes. Not undone with the line actions,
+        since the job already runs it: the history of the subtitle starts again here."""
+        held = self.of(key)
+        self._put(key, replace(held, marks=frozenset(), rounds=(*held.rounds, lines)))
+        self._history.pop(key, None)
 
     def can_undo(self, key: str) -> bool:
         return bool(self._history.get(key, _History()).undo)
@@ -96,6 +116,8 @@ class EditLayer:
                     for edit in held.edits
                 ],
                 "declines": [[d.rule, d.text] for d in sorted(held.declines)],
+                "marks": [_anchor_json(a) for a in sorted(held.marks, key=_anchor_json)],
+                "rounds": [[_anchor_json(a) for a in lines] for lines in held.rounds],
             }
             for key, held in sorted(self.files.items())
         ]
@@ -121,12 +143,25 @@ class EditLayer:
                 for d in entry.get("declines") or ()
                 if isinstance(d, list) and len(d) == 2 and all(isinstance(v, str) for v in d)
             )
-            layer._put(key, FileEdits(tuple(edits), declines))
+            marks = frozenset(found for a in entry.get("marks") or () if (found := _anchor(a)) is not None)
+            rounds = tuple(
+                lines
+                for r in entry.get("rounds") or ()
+                if isinstance(r, list) and (lines := tuple(a for a in map(_anchor, r) if a is not None))
+            )
+            layer._put(key, FileEdits(tuple(edits), declines, marks, rounds))
         return layer
 
 
 def _anchor_json(anchor: Anchor) -> list[object]:
     return [anchor.start, anchor.end, anchor.text]
+
+
+def _anchor(data: Any) -> Anchor | None:
+    try:
+        return Anchor(float(data[0]), float(data[1]), str(data[2]))
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _cue_json(cue: Cue) -> list[object]:

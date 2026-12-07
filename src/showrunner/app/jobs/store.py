@@ -63,6 +63,9 @@ class StepState(StrEnum):
     FAILED = "failed"
     STALE = "stale"  # the file changed since the preview; a new preview is needed
     SKIPPED = "skipped"  # an earlier step of the same file did not finish
+    # The file waits for the user's approval: its subtitle step made the subtitles, and it and the file's later steps
+    # run on once the file is approved. Not final: the job is not finished, and not run again by itself.
+    HELD = "held"
 
 
 FINAL = frozenset({StepState.DONE, StepState.FAILED, StepState.STALE, StepState.SKIPPED})
@@ -242,6 +245,32 @@ class JobStore:
                 "UPDATE steps SET state = ?, message = ? WHERE job = ? AND position = ?",
                 (state.value, message, job_id, position),
             )
+
+    def set_plan(self, job_id: int, position: int, plan: StagePlan) -> None:
+        """Replace a step's plan, for a file whose subtitles the user changed while it waits for approval."""
+        with self._connect() as connection:
+            connection.execute(
+                "UPDATE steps SET plan = ? WHERE job = ? AND position = ?", (pickle.dumps(plan), job_id, position)
+            )
+
+    def paths(self, job_id: int) -> list[Path]:
+        """The files of a job, in the order of its steps, each once."""
+        with self._connect() as connection:
+            rows = connection.execute("SELECT item FROM steps WHERE job = ? ORDER BY position", (job_id,)).fetchall()
+        try:
+            return list(dict.fromkeys(pickle.loads(item).file.path for (item,) in rows))
+        except Exception:  # a job another version stored: it is listed as it is, without its files
+            return []
+
+    def holding(self, message: str) -> list[int]:
+        """The jobs with a step that waits for approval, or one still to end whose message starts with `message`, oldest
+        first."""
+        with self._connect() as connection:
+            rows = connection.execute(
+                "SELECT DISTINCT job FROM steps WHERE state = ? OR (message LIKE ? AND state IN (?, ?)) ORDER BY job",
+                (StepState.HELD.value, f"{message}%", StepState.PENDING.value, StepState.RUNNING.value),
+            ).fetchall()
+        return [job for (job,) in rows]
 
     def unfinished(self) -> list[JobSummary]:
         """Jobs with a step that has not reached a final state, oldest first."""

@@ -19,7 +19,8 @@ MenuItem {
     topPadding: topInset
     bottomPadding: 0
     implicitHeight: Theme.row_md + topInset
-    implicitWidth: Theme.menu_width
+    // Its text's own width: the menu keeps its width and widens only for a row that would not fit it.
+    implicitWidth: implicitContentWidth + leftPadding + rightPadding
 
     // Beside the menu rather than under the row, which would cover the rows below. Also shown for the highlighted row,
     // so the keys reach it too.

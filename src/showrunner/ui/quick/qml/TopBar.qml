@@ -72,7 +72,16 @@ Item {
             kind: bar.reviewShown ? "outline" : "ghost"
             iconName: "eye"
             text: Strings.t("review.tab")
-            onClicked: bar.reviewToggled()
+            // The files that wait for approval; gone when none waits. With some waiting, the tab opens on the first.
+            badge: app.review.waiting_count > 0 ? Strings.f("review.tab_waiting", {"count": app.review.waiting_count}) : ""
+            Accessible.description: app.review.waiting_count > 0
+                ? Strings.f("review.tab_waiting_tip", {"count": app.review.waiting_count}) : ""
+            onClicked: {
+                if (!bar.reviewShown && app.review.waiting_count > 0)
+                    app.review.open_waiting()
+                else
+                    bar.reviewToggled()
+            }
         }
 
         Item {

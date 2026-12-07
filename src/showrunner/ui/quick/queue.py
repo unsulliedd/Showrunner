@@ -1,18 +1,26 @@
 """The drawer's Queue tab: places added from the library's menu, each a stored job made when it was added, run one
 after another through `Jobs`, which runs Apply's jobs too, so a queue item is written, checked and its original kept
-or recycled exactly as Apply does it. The queue lives in the job store and comes back after a restart, paused."""
+or recycled exactly as Apply does it. The queue lives in the job store and comes back after a restart, paused.
+
+A job that ends with files waiting for approval stays an item, Apply's too, so it is found again after a restart. A file
+approved on the Review screen, or sent back to be translated again, runs at once, before the items still waiting,
+or as soon as the running job ends: the user asked for that file now."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from PySide6.QtCore import Property, QObject, Signal, Slot
 
-from showrunner.app.jobs.queue import ItemState, can_retry, item_state, next_item, place
+from showrunner.app.jobs import approval
+from showrunner.app.jobs.approval import Waiting
+from showrunner.app.jobs.queue import RUNNABLE, ItemState, can_retry, item_state, next_item, place
+from showrunner.app.jobs.results import ResultStore
 from showrunner.app.jobs.run import JobResult
 from showrunner.app.jobs.store import FINAL, QueuedJob, QueueMark, StepState, UnresumableJobError
+from showrunner.stages.subtitles.plan import EditsOf
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.jobs import Jobs, reason_text
 
@@ -22,6 +30,8 @@ class Queue(QObject):
 
     changed = Signal()
     noted = Signal()
+    # The files that wait for approval, or are being translated again, changed.
+    waiting_changed = Signal()
 
     def __init__(self, jobs: Jobs, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -32,7 +42,11 @@ class Queue(QObject):
         self._going = False  # Start was pressed and neither Pause nor the end of the queue came since
         self._closing = False  # the window closes: a cancelled job is interrupted, not cancelled by the user
         self._note = ""
+        self._waiting = approval.waiting(self._store)
+        self._approved: list[int] = []  # jobs with a file the user approved or sent back, to run before the rest
         jobs.ended.connect(self._on_ended)
+        jobs.started.connect(self._reload_waiting)
+        jobs.held.connect(self._reload_waiting)
         jobs.changed.connect(self.changed)
 
     def _reload(self) -> None:
@@ -89,6 +103,13 @@ class Queue(QObject):
         self.changed.emit()
 
     def _on_ended(self, result: JobResult | None) -> None:
+        # Apply's job too stays an item once a file waits, so it is found again after a restart.
+        held = self._jobs.last
+        waits = result is not None and any(r.state is StepState.HELD for r in result.steps)
+        if waits and held is not None and held[0] not in {item.id for item in self._items}:
+            self._store.enqueue(*held)
+            self._items = self._store.queued()
+        self._reload_waiting()
         if self._running is not None:
             if result is None:
                 self._store.set_mark(self._running, QueueMark.FAILED, self._jobs.failure)
@@ -97,6 +118,7 @@ class Queue(QObject):
                 self._store.set_mark(self._running, QueueMark.CANCELLED)
             self._running = None
             self._items = self._store.queued()
+        self._run_approved()
         self._next()  # also after an Apply's job, which the queue waited for
         self.changed.emit()
 
@@ -105,6 +127,63 @@ class Queue(QObject):
         cancelled, so the next start lists it to go on with."""
         self._going = False
         self._closing = True
+
+    # Approval
+
+    @property
+    def waiting(self) -> list[Waiting]:
+        return self._waiting
+
+    def _reload_waiting(self) -> None:
+        found = approval.waiting(self._store)
+        if found != self._waiting:
+            self._waiting = found
+            self.waiting_changed.emit()
+
+    def approve(self, files: Sequence[Waiting], results: ResultStore, edits_of: EditsOf) -> bool:
+        """Approve the files; False where one has its subtitles made again first, and waits once more."""
+        went = [approval.approve(self._store, results, file, edits_of) for file in files]
+        self._run(file.job for file in files)
+        return all(went)
+
+    def without(self, file: Waiting, key: str, results: ResultStore, edits_of: EditsOf) -> None:
+        approval.without(self._store, results, file, key, edits_of)
+        self._run([file.job])
+
+    def send_back(self, file: Waiting, results: ResultStore, edits_of: EditsOf, lines: int) -> None:
+        approval.send_back(self._store, results, file, edits_of, lines)
+        self._run([file.job])
+
+    def _run(self, jobs: Iterable[int]) -> None:
+        self._approved += [job for job in dict.fromkeys(jobs) if job not in self._approved]
+        queued = {item.id for item in self._store.queued()}
+        for job in self._approved:
+            # A job held before the queue kept every such job (one that stopped with the app) becomes an item now.
+            if job not in queued and (paths := self._store.paths(job)):
+                self._store.enqueue(job, paths[0].stem, paths)
+        self._items = self._store.queued()
+        self._reload_waiting()
+        self._run_approved()
+        self.changed.emit()
+
+    def _run_approved(self) -> None:
+        """Start the next job with an approved file, unless a job runs; it then starts once that one ends."""
+        if self._running is not None or self._jobs.busy:
+            return
+        while self._approved:
+            job = self._approved.pop(0)
+            item = next((i for i in self._items if i.id == job), None)
+            if item is None or item_state(item, False) not in RUNNABLE:
+                continue
+            self._running = item.id
+            try:
+                self._jobs.start(item.id, item.name, queued=True)
+            except UnresumableJobError as error:
+                self._running = None
+                self._store.set_mark(item.id, QueueMark.UNREADABLE, str(error))
+                self._items = self._store.queued()
+                continue
+            return
 
     @Slot()
     def start(self) -> None:
@@ -203,6 +282,8 @@ class Queue(QObject):
             # Every step has ended and none failed: the rest changed on disk, or follow a step of their file that did.
             written = sum(s is StepState.DONE for s in item.states)
             detail = tr("queue.detail.changed", done=written, total=len(item.states), left=len(item.states) - written)
+        elif state is ItemState.HELD:
+            detail = tr_plural("queue.detail.held", sum(w.job == item.id for w in self._waiting))
         elif state in (ItemState.CANCELLED, ItemState.UNREADABLE):
             detail = tr(f"queue.detail.{state.value}")
         else:

@@ -39,6 +39,7 @@ from showrunner.app.settings.app_settings import load_settings
 from showrunner.core.media import MediaItem, SubtitleFile
 from showrunner.stages.subtitles import AiModels, FinishedSubtitle
 from showrunner.stages.subtitles.edits import Decline, Edit
+from showrunner.stages.subtitles.plan import Round
 from showrunner.stages.tracks import TrackRule, TracksOptions
 from showrunner.tools.dependencies.detect import DependencyStatus, State
 from showrunner.ui.i18n.catalog import tr, tr_plural
@@ -164,6 +165,8 @@ class Workspace(QObject):
         self.run_preview: Preview | None = None  # the same with the left-out groups emptied, as Apply runs it
         self.left_out = LeftOut()  # what this run alone leaves out; exclusion is saved and lives in `batches`
         self.excluded_files: frozenset[Path] = frozenset()  # every excluded video of the library
+        # The videos a job holds for approval: planned, but out of every run and count until approved.
+        self.waiting_files: frozenset[Path] = frozenset()
         self.preview_filter = "all"
         self.view: BatchView | None = None
         self.shown: dict[str, Any] = {}  # what QML reads about the batch, built once per plan or choice
@@ -499,9 +502,11 @@ class Workspace(QObject):
             for stage in self.make_pipeline(statuses)
         )
 
-    def edits_of(self, video: Path, finished: FinishedSubtitle) -> tuple[tuple[Edit, ...], frozenset[Decline]]:
+    def edits_of(
+        self, video: Path, finished: FinishedSubtitle
+    ) -> tuple[tuple[Edit, ...], frozenset[Decline], tuple[Round, ...]]:
         held = self.batches.edits.of(subtitle_key(video, finished))
-        return held.edits, held.declines
+        return held.edits, held.declines, held.rounds
 
     def replan(self) -> None:
         """Show the choices at once, then plan the batch again in the background."""
@@ -634,7 +639,7 @@ class Workspace(QObject):
             counts = dict.fromkeys(("tracks", "subtitles", "names"), 0)
             implied = 0
             for file in files:
-                if file.item.file.path not in self.excluded_files:
+                if file.item.file.path not in self.excluded_files | self.waiting_files:
                     for tab, count in tab_counts(file).items():
                         counts[tab] += count
                     implied += implied_flags(file)
@@ -738,6 +743,7 @@ class Workspace(QObject):
             held_inside={g: n for g in ChangeGroup if (n := self.left_out.held_inside(self.key, g))},
             files_out=self.files_out(),
             excluded=self.excluded_files,
+            waiting=self.waiting_files,
             blocks=blocked_stages(profile),
             profiles=self.batches.file_profiles(self.items, self.key),
             mkvtoolnix_missing=self.statuses is not None and (status is None or status.state is not State.FOUND),

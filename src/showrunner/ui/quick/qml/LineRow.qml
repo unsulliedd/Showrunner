@@ -7,8 +7,9 @@ import Showrunner
 // start, end, duration, the reference's text, the finished text, edited in place, and its quality), each cell at the
 // width the table gives its column (`columns`), so every row's cells start at the same place. Rows are parted by a
 // thin line; the only upright lines are the header's dividers. A change a step made is kept unless declined: one
-// button at the right edge declines or restores it, on the hovered or selected row and on declined rows. An edited line carries the amber dot and Revert. The row only draws and says what was asked; `actions` (the
-// view's Python object) carries it out.
+// button at the right edge declines or restores it, on the hovered or selected row and on declined rows. An edited line carries the amber dot and Revert. A translated line carries ✓, which accepts it, and ✕,
+// which marks it to translate again; a marked line says so, with ↶ to unmark. The row only draws and says what was
+// asked; `actions` (the view's Python object) carries it out.
 Item {
     id: row
 
@@ -20,6 +21,8 @@ Item {
     property bool selected: false
     property bool editing: false
     readonly property bool cleanup: modelData.kind === "cleanup"
+    // Shown while its lines are made again: no buttons and no editing until they are back.
+    readonly property bool readOnly: modelData.readonly ?? false
     // A line whose end a timing step moved: it carries accept and decline as a cleanup change does.
     readonly property bool timingFix: modelData.fix ?? false
     readonly property bool declined: cleanup ? (modelData.declined ?? false) : (modelData.fix_declined ?? false)
@@ -86,10 +89,10 @@ Item {
         acceptedButtons: Qt.LeftButton | Qt.RightButton
         onPressed: mouse => {
             row.chosen()
-            if (mouse.button === Qt.RightButton && !row.cleanup)
+            if (mouse.button === Qt.RightButton && !row.cleanup && !row.readOnly)
                 row.menuAsked()
         }
-        onDoubleClicked: if (!row.cleanup) row.startEditing()
+        onDoubleClicked: if (!row.cleanup && !row.readOnly) row.startEditing()
     }
 
     Row {
@@ -250,6 +253,62 @@ Item {
                     font.strikeout: row.modelData.fix_declined ?? false
                 }
 
+                // A translation: accept it, or mark it to translate again.
+                Row {
+                    objectName: "translationButtons"
+                    visible: !row.editing && !row.readOnly && (row.modelData.translated ?? false)
+                             && !(row.modelData.marked ?? false)
+                             && !(row.modelData.accepted ?? false)
+                    spacing: Theme.space_xs
+
+                    IconButton {
+                        objectName: "acceptTranslation"
+                        iconName: "check"
+                        label: Strings.t("review.accept_translation")
+                        tip: Strings.t("review.accept_translation_tip")
+                        onClicked: row.actions.accept_translation(row.modelData.index)
+                    }
+
+                    IconButton {
+                        objectName: "markLine"
+                        iconName: "x"
+                        label: Strings.t("review.mark")
+                        tip: Strings.t("review.mark_tip")
+                        onClicked: row.actions.mark(row.modelData.index, true)
+                    }
+                }
+
+                // Marked to translate again, and its unmark, wrap as one.
+                Row {
+                    objectName: "markedLine"
+                    visible: row.modelData.marked ?? false
+                    spacing: Theme.space_xs
+
+                    Rectangle {
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: Theme.dot
+                        height: Theme.dot
+                        radius: Theme.dot / 2
+                        color: Theme.change
+                    }
+
+                    UiText {
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: Strings.t("review.marked_label")
+                        color: Theme.change
+                        font.pixelSize: Theme.text_sm
+                    }
+
+                    IconButton {
+                        objectName: "unmarkLine"
+                        anchors.verticalCenter: parent.verticalCenter
+                        iconName: "resume"
+                        label: Strings.t("review.unmark")
+                        tip: Strings.t("review.unmark")
+                        onClicked: row.actions.mark(row.modelData.index, false)
+                    }
+                }
+
                 // Edited and its Revert wrap as one.
                 Row {
                     visible: row.modelData.edited ?? false
@@ -272,6 +331,7 @@ Item {
 
                     IconButton {
                         objectName: "revertLine"
+                        visible: !row.readOnly
                         anchors.verticalCenter: parent.verticalCenter
                         iconName: "resume"
                         label: Strings.t("review.menu.revert")
@@ -287,7 +347,7 @@ Item {
                 anchors.verticalCenter: quality.verticalCenter
                 implicitWidth: Theme.row_sm
                 implicitHeight: Theme.row_sm
-                visible: (row.cleanup || row.timingFix) && (row.declined || row.selected || hover.hovered || visualFocus)
+                visible: !row.readOnly && (row.cleanup || row.timingFix) && (row.declined || row.selected || hover.hovered || visualFocus)
                 iconName: row.declined ? "redo" : "undo"
                 label: Strings.t(row.declined ? "review.accept" : "review.decline")
                 tip: Strings.t(row.declined ? "review.accept_tip"

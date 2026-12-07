@@ -55,7 +55,7 @@ from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
 from showrunner.stages.subtitles.sync import settle, sync_runner
 from showrunner.stages.subtitles.timing import timing_runner
-from showrunner.stages.subtitles.translate import read_report, translate_runner
+from showrunner.stages.subtitles.translate import again_runner, read_report, translate_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.stages.tracks import PlanRefused, plan_tracks
 from showrunner.tools.cleanit import OCR_EXTRA, OCR_SET, RuleBook, RuleSet
@@ -96,6 +96,8 @@ class StepResult:
     detail: object = None  # the stage's own result, for the views
     # The file's path after the step, when the step gave the file another one (a remux to a new name).
     moved_to: Path | None = None
+    # The file waits for the user's approval before its later steps run; the step is not finished.
+    held: bool = False
 
 
 class Recovery(StrEnum):
@@ -141,7 +143,7 @@ RECHECK = Resumed(Recovery.RECHECK)
 # The message of a metadata step whose edits the file does not show when read back: "missed: <missed>/<planned>".
 MISSED = "missed"
 # The message of a subtitle step whose engine is missing at Apply: "not-available: <phase>", the phase being a step
-# kind, `reference_phase` for the reference, or "approval". The plan leaves out work no engine can do, so this is said
+# kind or `reference_phase` for the reference. The plan leaves out work no engine can do, so this is said
 # only when an engine went missing between the plan and the run.
 NOT_AVAILABLE = "not-available"
 APPROVAL = StepKind.APPROVAL.value
@@ -156,6 +158,7 @@ RUNNERS: dict[StepKind, Runner] = {
     StepKind.TRANSLATE: translate_runner(lambda: AI.backend, RULES.book),
     StepKind.RESPLIT: resplit_runner(lambda: AI.backend),
     StepKind.TIMING: timing_runner,
+    StepKind.AGAIN: again_runner(lambda: AI.backend, RULES.book),
 }
 # The Jobs phases of a file's subtitle step in the order they run; a file shows the ones its plan holds. "beside"
 # writes the subtitles that go beside the video, once their work is done.
@@ -170,6 +173,7 @@ SUBTITLE_PHASES = (
     "sync",
     "resplit",
     "timing",
+    "again",
     "approval",
     "beside",
 )
@@ -480,7 +484,8 @@ class SubtitlesStage:
 
     def __post_init__(self) -> None:
         server = {StepKind.AI: None} if self.ai is not None else {}
-        object.__setattr__(self, "available", available({**self.runners, **server}))
+        # The Review screen approves a waiting file, so the wait is work that can always be done.
+        object.__setattr__(self, "available", available({**self.runners, **server, StepKind.APPROVAL: None}))
 
     id: ClassVar[str] = "subtitles"
     remuxes: ClassVar[bool] = False
@@ -634,9 +639,10 @@ class SubtitlesStage:
                 if edited is None:
                     return StepResult(False, f"{BesideFailure.WRITE.value}: {store.final(work, finished).name}")
                 keep_quality(store, edited, finished.language, work.timing.limits)
-        # Nothing approves in this version: a plan waits only where approval is registered as available.
+        # The subtitles are made: the file waits for the user, who approves it on the Review screen, before anything
+        # is written beside the video or muxed.
         if work.waits:
-            return StepResult(False, f"{NOT_AVAILABLE}: {APPROVAL}")
+            return StepResult(True, held=True)
         for number, finished in enumerate(work.finished):
             if finished.target is None or number in settled:
                 continue
@@ -694,7 +700,9 @@ def _fell_back(work: StepWork) -> bool:
     if work.step.kind is StepKind.RESPLIT:
         return work.step.uses_ai and (split := read_resplit(work.output)) is not None and bool(split.by_timing)
     return (
-        work.step.kind is StepKind.TRANSLATE and (found := read_report(work.output)) is not None and found.needs_review
+        work.step.kind in (StepKind.TRANSLATE, StepKind.AGAIN)
+        and (found := read_report(work.output)) is not None
+        and found.needs_review
     )
 
 

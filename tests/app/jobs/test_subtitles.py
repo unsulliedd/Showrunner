@@ -70,7 +70,7 @@ CLEANUP = CleanupSets(
     }
 )
 WORK = SubtitlesOptions(cleanup={"Hearing impaired": RuleSetUse.USED}, sync=SyncEngine.FFSUBSYNC)
-# Every kind of work but the wait for approval, which nothing can give yet.
+# Every kind of work an engine does; the wait for approval is the Review screen's.
 ENGINES = tuple(kind for kind in StepKind if kind not in (StepKind.APPROVAL, StepKind.STARTS))
 
 
@@ -177,15 +177,12 @@ def test_work_no_engine_can_do_is_left_out_and_the_track_change_still_remuxes(se
     assert [plan.stage for plan in file.writes] == ["mux"]
 
 
-def test_a_wait_for_approval_nothing_can_give_leaves_the_subtitle_out(setup) -> None:
+def test_a_wait_for_approval_is_always_available_and_the_subtitle_waits(setup) -> None:
     item, profile, engines, results = setup
     waits = profile.with_options("subtitles", replace(WORK, approval=Approval.EVERY))
     work = SubtitlesStage(results, dict.fromkeys(ENGINES, engines), CLEANUP).plan(item, waits).plan
     assert isinstance(work, SubtitlePlan)
-    assert [f.missing for f in work.left_out] == [(StepKind.APPROVAL,)]
-    # With approval available the subtitle is planned and waits.
-    work = SubtitlesStage(results, dict.fromkeys(StepKind, engines), CLEANUP).plan(item, waits).plan
-    assert isinstance(work, SubtitlePlan)
+    assert work.left_out == ()
     assert work.waits
 
 
