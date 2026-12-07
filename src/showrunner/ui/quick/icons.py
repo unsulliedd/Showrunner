@@ -71,6 +71,7 @@ ICONS: dict[str, str] = {
     "grip": '<path d="M9 6h.01M15 6h.01M9 12h.01M15 12h.01M9 18h.01M15 18h.01" stroke-width="3"/>',
     "no_entry": '<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>',
     "pause": '<path d="M8 5.5v13M16 5.5v13"/>',
+    "more": '<path d="M5.5 12h.01M12 12h.01M18.5 12h.01" stroke-width="3"/>',
     "video": '<rect x="3" y="6" width="13" height="12" rx="2.5"/><path d="M16 10.5l5-3v9l-5-3"/>',
     "home": '<path d="M4 11l8-6.5 8 6.5M6 9.5v10h4.5v-5h3v5H18v-10"/>',
 }  # fmt: skip

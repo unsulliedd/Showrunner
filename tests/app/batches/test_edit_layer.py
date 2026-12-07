@@ -16,8 +16,12 @@ def test_edits_and_declines_go_out_with_the_workspace_and_come_back(tmp_path) ->
     batches.edits.set_edits("a", [EDIT])
     batches.edits.decline("a", Decline("rule", "text"))
     batches.edits.set_edits("b", [Edit((Anchor(3.0, 4.0, "Two"),), ())])
+    batches.edits.mark("b", [Anchor(5.0, 6.0, "Three")])
+    # A layer that holds only marks or rounds sent back is kept too.
+    batches.edits.send("c", (Anchor(1.0, 2.0, "Bir"),))
     again = Batches.from_json(ProfileStore(tmp_path), batches.to_json())
     assert again.edits.files == batches.edits.files
+    assert again.edits.of("c").rounds == ((Anchor(1.0, 2.0, "Bir"),),)
 
 
 def test_an_entry_that_cannot_be_read_is_skipped_and_the_rest_kept() -> None:

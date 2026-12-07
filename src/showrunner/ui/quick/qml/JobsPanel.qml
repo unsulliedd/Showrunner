@@ -253,6 +253,22 @@ Item {
                         }
                     }
 
+                    // A file that waits for approval: Approve… opens it on the Review screen.
+                    ActionButton {
+                        objectName: "approveJob"
+                        Layout.leftMargin: fileColumn.width + Theme.space_lg
+                        visible: row.modelData.state === "held"
+                        kind: "outline"
+                        size: Theme.row_sm
+                        text: Strings.t("jobs.approve")
+                        onClicked: app.review.open(row.modelData.path, -1)
+
+                        Tip {
+                            visible: parent.hovered
+                            text: Strings.t("jobs.approve_tip")
+                        }
+                    }
+
                     // A sync that needs a look: take it as it is, or open it to look.
                     Repeater {
                         model: row.modelData.looks

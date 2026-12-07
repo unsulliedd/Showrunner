@@ -285,6 +285,7 @@ FocusScope {
         readonly property bool cuttable: /\S\s+\S/.test(text)
         // Cleanup's rows lie among the lines, so the next line is looked for rather than counted.
         readonly property bool followed: lines.rows.some(row => row.kind === "line" && row.index === line + 1)
+        readonly property var shown: line >= 0 ? (lines.rows[lines.current] ?? {}) : ({})
 
         actions: [
             {"key": "edit", "text": Strings.t("review.menu.edit"), "enabled": line >= 0},
@@ -296,7 +297,8 @@ FocusScope {
             {"key": "split", "text": Strings.t("review.menu.split"), "enabled": cuttable},
             {"key": "words_next", "text": Strings.t("review.menu.words_next"), "enabled": cuttable && followed},
             {"key": "words_previous", "text": Strings.t("review.menu.words_previous"), "enabled": cuttable && line > 0},
-            {"key": "revert", "text": Strings.t("review.menu.revert"), "enabled": (lines.rows[lines.current] ?? {}).edited ?? false, "group": true}
+            {"key": "mark", "text": Strings.t((shown.marked ?? false) ? "review.unmark" : "review.mark"), "enabled": shown.translated ?? false, "group": true},
+            {"key": "revert", "text": Strings.t("review.menu.revert"), "enabled": shown.edited ?? false}
         ]
         onPicked: key => {
             const line = lineMenu.line
@@ -315,6 +317,8 @@ FocusScope {
                 lines.actions.merge(line)
             else if (key === "split" || key === "words_next" || key === "words_previous")
                 gaps.ask(key, line, (lines.rows.find(row => row.kind === "line" && row.index === line) ?? {}).text ?? "")
+            else if (key === "mark")
+                lines.actions.mark(line, !(lineMenu.shown.marked ?? false))
             else if (key === "revert")
                 lines.actions.revert_line(line)
         }

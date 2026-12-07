@@ -123,3 +123,14 @@ def test_a_stored_failure_is_worded_and_any_other_message_is_kept() -> None:
     assert job.view(2.0)["rows"][0]["result"] == [
         "Not written: 1 of 2 changes were not in the file when it was read back after the edit."
     ]
+
+
+def test_a_file_that_waits_for_approval_says_so_and_offers_approve() -> None:
+    job = progress(step(0, A, "subtitles"), step(1, A, "mux"))
+    job.step_changed(record(0, A, "subtitles", StepState.RUNNING), 0.0)
+    job.step_changed(record(0, A, "subtitles", StepState.HELD), 1.0)
+    job.step_changed(record(1, A, "mux", StepState.HELD), 1.0)
+    job.finish(JobResult(()), 2.0)
+    (row,) = job.view(2.0)["rows"]
+    assert (row["state"], row["time"], row["result"]) == ("held", "waits for approval", [])
+    assert job.view(2.0)["summary"] == "0 done, 0 failed, 1 not written."

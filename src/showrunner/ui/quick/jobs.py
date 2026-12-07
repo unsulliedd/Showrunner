@@ -20,7 +20,7 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from showrunner.app.jobs.run import JobResult, Read, StepRecord
-from showrunner.app.jobs.stages import MISSED, NOT_AVAILABLE, SUBTITLE_PHASES, Stage, subtitle_phases
+from showrunner.app.jobs.stages import APPROVAL, MISSED, NOT_AVAILABLE, SUBTITLE_PHASES, Stage, subtitle_phases
 from showrunner.app.jobs.store import FINAL, JobStore, JobSummary, StepState, StoredJob, UnresumableJobError
 from showrunner.app.jobs.worker import JobRunner
 from showrunner.app.settings.app_settings import load_settings
@@ -359,6 +359,8 @@ class JobProgress:
             return "stale"
         if StepState.RUNNING in states:
             return "running" if self.running else "stopped"
+        if StepState.HELD in states:
+            return "held"
         if all(s is StepState.DONE for s in states):
             return "done"
         if StepState.SKIPPED in states:
@@ -368,7 +370,9 @@ class JobProgress:
     def _row(self, file: FileRun, now: float) -> dict[str, Any]:
         state = self._file_state(file)
         phases = [phase for p in file.steps for phase in self._phases(p)]
-        if state == "running" and file.started is not None:
+        if state == "held":
+            time_text = tr("jobs.state.held")
+        elif state == "running" and file.started is not None:
             time_text = tr("jobs.so_far", time=clock(now - file.started))
         elif file.started is not None and file.ended is not None:
             time_text = clock(file.ended - file.started)
@@ -452,6 +456,10 @@ class JobProgress:
             marks = ["done"] * at + ["failed"] + ["waiting"] * (len(names) - at - 1)
         elif state in (StepState.STALE, StepState.SKIPPED):
             marks = ["skipped"] * len(names)
+        elif state is StepState.HELD and isinstance(work, SubtitlePlan):
+            # The subtitles are made; the file stands at the wait for approval, and what follows it waits too.
+            at = names.index(APPROVAL) if APPROVAL in names else len(names)
+            marks = ["done"] * at + ["waiting"] * (len(names) - at)
         else:
             marks = ["waiting"] * len(names)
         fraction = self.fractions.get(position, 0.0)
@@ -472,7 +480,7 @@ class JobProgress:
         ]
 
     def _result_lines(self, file: FileRun, state: str) -> list[str]:
-        if state in ("waiting", "running") or (state == "done" and self.running):
+        if state in ("waiting", "running", "held") or (state == "done" and self.running):
             return []  # a finished file says what was checked once the job ends; failures say why at once
         if state == "stopped":
             return [tr("jobs.result.stopped")]
@@ -526,6 +534,7 @@ class Jobs(QObject):
     offer_changed = Signal()
     started = Signal()
     ended = Signal(object)
+    held = Signal()  # a step ended waiting for approval
 
     def __init__(
         self,
@@ -614,6 +623,13 @@ class Jobs(QObject):
             self._runner.pause()
 
     @property
+    def last(self) -> tuple[int, str, list[Path]] | None:
+        """The last job, running or ended: its id, its name and its files."""
+        if self._progress is None:
+            return None
+        return self._progress.job.id, self._progress.name, [f.path for f in self._progress.files]
+
+    @property
     def failure(self) -> str:
         """The error that stopped the last job as a whole; empty when none did."""
         return self._progress.failed if self._progress is not None else ""
@@ -622,6 +638,8 @@ class Jobs(QObject):
         if self._progress is not None:
             self._progress.step_changed(record, self._now())
             self._changed()
+        if record.state is StepState.HELD:
+            self.held.emit()
 
     def _on_fraction(self, path: Path, stage: str, fraction: float) -> None:
         if self._progress is not None:

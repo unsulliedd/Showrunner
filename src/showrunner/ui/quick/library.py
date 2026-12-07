@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Iterator
+from pathlib import Path
 
 from PySide6.QtCore import QAbstractItemModel, QByteArray, QModelIndex, QPersistentModelIndex, Qt
 
@@ -21,7 +22,9 @@ from showrunner.ui.library.model import (
 from showrunner.ui.library.proxy import LibraryFilter
 
 _FIRST = Qt.ItemDataRole.UserRole + 100
-KIND, LABEL, NUMBER, SUMMARY, PROBLEM, PROBLEM_TIP, PLANNED, ROW_ID, EXCLUDED, KEPT = range(_FIRST, _FIRST + 10)
+KIND, LABEL, NUMBER, SUMMARY, PROBLEM, PROBLEM_TIP, PLANNED, ROW_ID, EXCLUDED, KEPT, WAITING = range(
+    _FIRST, _FIRST + 11
+)
 ROLE_NAMES = {
     KIND: "kind",
     LABEL: "label",
@@ -33,6 +36,7 @@ ROLE_NAMES = {
     ROW_ID: "row_id",  # a video's path, a group's place in the tree
     EXCLUDED: "excluded",  # a place that is excluded from every run, whether on its own or through a parent
     KEPT: "kept",  # a place that keeps its files as they are, on its own (not one inside it)
+    WAITING: "waiting",  # the first file at or below the row that waits for approval, by path; else ""
 }
 _PROBLEM_ROLES = {Mark.FAILED: "drop", Mark.UNSURE: "change"}
 
@@ -44,6 +48,7 @@ class LibraryTree(LibraryFilter):
 
     _excluded: frozenset[str] = frozenset()
     _kept: frozenset[str] = frozenset()
+    _waiting: tuple[Path, ...] = ()
 
     def set_excluded(self, rows: Iterable[str]) -> None:
         """Mark the rows, by row id, that are excluded: videos and folders alike, since a folder can be excluded while
@@ -55,6 +60,13 @@ class LibraryTree(LibraryFilter):
         """Mark the rows, by row id, whose places keep their files as they are."""
         old, self._kept = self._kept, frozenset(rows)
         self._changed(old ^ self._kept, KEPT)
+
+    def set_waiting(self, paths: Iterable[Path]) -> None:
+        """The files that wait for approval: each row at or above one carries the mark."""
+        old, self._waiting = self._waiting, tuple(paths)
+        if old != self._waiting:
+            for index in self._indexes(QModelIndex()):
+                self.dataChanged.emit(index, index, [WAITING])
 
     def _changed(self, rows: frozenset[str], role: int) -> None:
         if rows:
@@ -119,6 +131,9 @@ class LibraryTree(LibraryFilter):
             return self.row_id(index) in self._excluded
         if role == KEPT:
             return self.row_id(index) in self._kept
+        if role == WAITING:
+            under = set(model.video_paths(source)) if self._waiting else set()
+            return str(next((p for p in self._waiting if p in under), ""))
         if role == PROBLEM:
             return _PROBLEM_ROLES.get(Mark(source.data(MARK_ROLE)), "") if kind.is_video else ""
         if role == PROBLEM_TIP:

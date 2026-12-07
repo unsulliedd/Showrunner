@@ -136,6 +136,9 @@ class WindowController(QObject):
         self.subtitle_settings = SubtitleSettings(workspace, self._language_picker, parent=self)
         self.review_screen = ReviewScreen(workspace, parent=self)
         self.review_screen.written.connect(self.run.read_beside)
+        self.review_screen.attach(self.run.queue)
+        self.run.queue.waiting_changed.connect(self._waiting_changed)
+        self._waiting_changed()
         self._finished_lines = FinishedLines(workspace, lambda: self.review_screen.store(), parent=self)
         self.lines_panel = LinesPanel(workspace, parent=self, finished=self._finished_lines)
         self._cleanup_editor = CleanupEditor(
@@ -318,6 +321,14 @@ class WindowController(QObject):
     recent_actions = _slot("folders", "recent_actions", result=list)
 
     # Selection and the open place
+
+    def _waiting_changed(self) -> None:
+        """The files a job holds for approval: the library marks them, and the counts and Apply leave them out."""
+        waiting = self.review_screen.waiting_paths()
+        self.workspace.tree.set_waiting(waiting)
+        if frozenset(waiting) != self.workspace.waiting_files:
+            self.workspace.waiting_files = frozenset(waiting)
+            self.workspace.refresh()
 
     @Slot(QModelIndex)
     def select(self, index: QModelIndex) -> None:

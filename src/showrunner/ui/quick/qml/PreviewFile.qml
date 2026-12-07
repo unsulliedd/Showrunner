@@ -14,7 +14,9 @@ Item {
     property bool expanded: false
     property bool locked: false
     readonly property bool excluded: file.state === "excluded"
-    readonly property bool out: file.state === "out" || excluded
+    // Waits for approval in a job of its own: no second run can take it, so it has no box either.
+    readonly property bool waiting: file.state === "waiting"
+    readonly property bool out: file.state === "out" || excluded || waiting
     readonly property bool unticked: file.state === "out"
 
     signal toggled()
@@ -52,7 +54,7 @@ Item {
 
             Tick {
                 objectName: "tickFile"
-                visible: !card.excluded
+                visible: !card.excluded && !card.waiting
                 ticked: !card.unticked
                 enabled: !card.locked
                 label: card.file.title
@@ -61,7 +63,7 @@ Item {
             }
 
             Item {
-                visible: card.excluded
+                visible: card.excluded || card.waiting
                 implicitWidth: Theme.row_sm
                 implicitHeight: Theme.row_sm
             }

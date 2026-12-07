@@ -22,6 +22,7 @@ AbstractButton {
     required property bool excluded
     required property bool kept
     required property string row_id
+    required property string waiting
 
     readonly property bool isSelected: row_id === app.selected
     // What the mark at the row's end says: a file that needs a look, or changes planned at or below the row.
@@ -128,6 +129,32 @@ AbstractButton {
                 text: row.summary
                 color: Theme.faint
                 font.pixelSize: mono ? Theme.text_xs : Theme.text_sm
+            }
+
+            // A file at or below the row waits for approval: the mark opens the Review screen on the first that waits.
+            UiText {
+                objectName: "waitingMark"
+                anchors.verticalCenter: parent.verticalCenter
+                visible: row.waiting !== ""
+                text: Strings.t("review.waits_mark")
+                color: Theme.change
+                font.pixelSize: Theme.text_sm
+
+                // A mouse area, not a tap handler: the row, a button, would take the press from a handler.
+                MouseArea {
+                    id: waitingArea
+
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    cursorShape: Qt.PointingHandCursor
+                    onClicked: {
+                        app.select(row.treeView.index(row.row, row.column))
+                        app.review.open(row.waiting, -1)
+                    }
+                }
+
+                ToolTip.visible: waitingArea.containsMouse
+                ToolTip.text: Strings.t("library.waiting_tip")
             }
 
             // Excluded places carry the no-entry mark, dimmed with the row; the tooltip says what it means and how to

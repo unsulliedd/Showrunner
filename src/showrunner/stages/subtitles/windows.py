@@ -86,11 +86,13 @@ def run_windows(
     again: Again | None = None,
     cancel: threading.Event | None = None,
     progress: Callable[[float], None] | None = None,
+    windows: Sequence[Window] | None = None,
 ) -> WindowRun:
     """Each window through `backend`, one after the other, the answers kept in the folder `kept`. Raises
     `ProcessCancelledError` on a cancel between or during windows, and `AiError` when the server or the model is
-    gone."""
-    windows = split(len(cues), size, overlap)
+    gone. `windows` asks only those, in place of every cue split by `size`; the answer then holds their cues
+    alone."""
+    windows = split(len(cues), size, overlap) if windows is None else windows
     answered: list[Cue] = []
     failed: list[WindowFailure] = []
     reused = retried = 0

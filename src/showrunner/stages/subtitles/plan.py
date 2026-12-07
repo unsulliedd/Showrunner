@@ -23,7 +23,7 @@ from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
 from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, flags_with_name
 from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name, numbered_name, numbered_of
-from showrunner.stages.subtitles.edits import Decline, Edit
+from showrunner.stages.subtitles.edits import Anchor, Decline, Edit
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
     KEEP,
@@ -96,6 +96,9 @@ class StepKind(StrEnum):
     # The ends of the lines too short, too fast or overlapping moved where there is room; the last step of a finished
     # subtitle.
     TIMING = "timing"
+    # The lines the user marked on the finished subtitle translated again, each from the reference over its time; one
+    # step per Send back, after the timing fixes.
+    AGAIN = "again"
     # Not a step of `FinishedSubtitle.steps`: the wait for the user before the file's mux (`waits`), available like a
     # step once a view can approve.
     APPROVAL = "approval"
@@ -148,7 +151,9 @@ class Step:
 
     @property
     def uses_ai(self) -> bool:
-        return self.kind is StepKind.TRANSLATE or (self.kind is StepKind.RESPLIT and self.way is Lines.WITH_AI)
+        return self.kind in (StepKind.TRANSLATE, StepKind.AGAIN) or (
+            self.kind is StepKind.RESPLIT and self.way is Lines.WITH_AI
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -270,11 +275,16 @@ class SubtitlePlan:
 
 # Whether the kept result of a finished subtitle's steps, in the plan it is part of, reads as the file at the path.
 type KeptAs = Callable[[SubtitlePlan, FinishedSubtitle, Path], bool]
-# The user's work on a finished subtitle of a video: its edits and its declined cleanup changes.
-type EditsOf = Callable[[Path, FinishedSubtitle], tuple[tuple[Edit, ...], frozenset[Decline]]]
+# The lines of one Send back, each as the steps before it made it.
+type Round = tuple[Anchor, ...]
+# The user's work on a finished subtitle of a video: its edits, its declined cleanup changes and the lines sent back to
+# be translated again, by round.
+type EditsOf = Callable[[Path, FinishedSubtitle], tuple[tuple[Edit, ...], frozenset[Decline], tuple[Round, ...]]]
 
 # The clean step's setting that holds the declined cleanup changes of one file.
 DECLINES = "declines"
+# The again step's setting that holds the lines it translates again.
+AGAIN_LINES = "lines"
 
 
 def declined_step(step: Step, declines: Collection[Decline]) -> Step:
@@ -294,8 +304,36 @@ def declines_of(step: Step) -> frozenset[Decline]:
         return frozenset()
 
 
-def with_edits(finished: FinishedSubtitle, edits: tuple[Edit, ...], declines: Collection[Decline]) -> FinishedSubtitle:
-    steps = tuple(declined_step(s, declines) if s.kind is StepKind.CLEAN else s for s in finished.steps)
+def again_step(translate: Step, lines: Round) -> Step:
+    """The step that translates `lines` again with what the translation used: its model, names, rules and window."""
+    found = json.dumps([[a.start, a.end, a.text] for a in lines], ensure_ascii=False)
+    return replace(translate, kind=StepKind.AGAIN, settings=(*translate.settings, (AGAIN_LINES, found)))
+
+
+def again_lines(step: Step) -> Round:
+    value = dict(step.settings).get(AGAIN_LINES)
+    try:
+        return tuple(Anchor(float(s), float(e), str(t)) for s, e, t in json.loads(value)) if value else ()
+    except (TypeError, ValueError):
+        return ()
+
+
+def with_edits(
+    finished: FinishedSubtitle,
+    edits: tuple[Edit, ...],
+    declines: Collection[Decline],
+    rounds: Sequence[Round] = (),
+) -> FinishedSubtitle:
+    """The finished subtitle with the user's work: the edits laid over it, the declines in its clean step and one again
+    step per round sent back, last. A subtitle that is not a translation has nothing to translate again."""
+    steps = tuple(
+        declined_step(s, declines) if s.kind is StepKind.CLEAN else s
+        for s in finished.steps
+        if s.kind is not StepKind.AGAIN
+    )
+    translate = next((s for s in steps if s.kind is StepKind.TRANSLATE), None)
+    if translate is not None:
+        steps += tuple(again_step(translate, lines) for lines in rounds if lines)
     return replace(finished, edits=edits, steps=steps)
 
 

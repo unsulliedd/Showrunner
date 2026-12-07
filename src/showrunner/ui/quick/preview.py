@@ -80,7 +80,7 @@ GROUP_ICONS = {ChangeGroup.TRACKS: "audio", ChangeGroup.NAMES: "names", ChangeGr
 _SINGLE = ("new_file", "order", "subtitle_file")  # kinds of change a file has at most one of
 FILTERS = ("all", "look")
 # A file's state in Preview: in the run, in it but needing a look, unticked (skipped this time), or excluded.
-OUT_STATES = ("out", "excluded")
+OUT_STATES = ("out", "excluded", "waiting")
 # What no stage of this version changes, listed under "Stays as it is".
 STAYS = ("chapters", "attachments", "artwork")
 _LOOK = (FileOutcome.REFUSED, FileOutcome.NEEDS_REMUX, FileOutcome.UNWRITTEN, FileOutcome.MISSING)
@@ -97,6 +97,8 @@ class PreviewInput:
     groups_out: Set[ChangeGroup] = frozenset()
     files_out: Set[Path] = frozenset()  # left out of this run alone
     excluded: Set[Path] = frozenset()  # out of every run until included again
+    # Held by a job until approved on the Review screen: out of every run, so no second job takes them.
+    waiting: Set[Path] = frozenset()
     blocks: dict[str, StageBlock] = field(default_factory=dict)
     # Each file's own options, which differ from the open place's where it or a place between them chose otherwise.
     profiles: Mapping[Path, Profile] = field(default_factory=dict)
@@ -128,7 +130,8 @@ def _by_path(files: Sequence[FilePreview]) -> dict[Path, FilePreview]:
 def _writing(given: PreviewInput, run: dict[Path, FilePreview]) -> tuple[list[MediaItem], list[MediaItem]]:
     """The files in the run, and of those the ones Apply writes: a file whose plans write nothing (MKVToolNix
     missing) is a look, not a run."""
-    included = [i for i in given.items if i.file.path not in given.files_out and i.file.path not in given.excluded]
+    out = given.files_out | given.excluded | given.waiting
+    included = [i for i in given.items if i.file.path not in out]
     return included, [i for i in included if (f := run.get(i.file.path)) is not None and f.writes]
 
 
@@ -148,7 +151,7 @@ def skipped(given: PreviewInput, written: int) -> int:
     planned = sum(
         sum(parts(f).values())
         for i in given.items
-        if i.file.path not in given.excluded and (f := full.get(i.file.path)) is not None and f.writes
+        if i.file.path not in given.excluded | given.waiting and (f := full.get(i.file.path)) is not None and f.writes
     )
     return max(planned - written, 0)
 
@@ -701,15 +704,20 @@ def _row(
     )
     if path in given.excluded:
         state = "excluded"
+    elif path in given.waiting:
+        state = "waiting"
     elif path in given.files_out:
         state = "out"
     elif warning or (run_file is not None and (run_file.outcome in _LOOK or bool(sync_looks_of(run_file)))):
         state = "look"
     else:
         state = "in"
-    count = sum(found.values())
+    # A waiting file's changes are its job's: Preview counts none of them.
+    count = 0 if state == "waiting" else sum(found.values())
     every = parts(full_file)
-    if count:
+    if state == "waiting":
+        summary = tr("preview.file.waiting")
+    elif count:
         summary = _summary(found)
     elif state != "excluded" and (planned := sum(every.values())):
         summary = tr_plural("top.skipped", planned)

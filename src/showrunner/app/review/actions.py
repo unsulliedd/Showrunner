@@ -29,7 +29,8 @@ from showrunner.stages.subtitles.beside import (
     reads_as_original,
     write_beside,
 )
-from showrunner.stages.subtitles.edits import Change, Decline, Edit, Layered, lay
+from showrunner.stages.subtitles.edits import Anchor, Change, Decline, Edit, Laid, Layered, lay
+from showrunner.stages.subtitles.plan import Round
 from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
 from showrunner.stages.subtitles.timing import Timing, fix, fixed
 from showrunner.tools.recycle import recycle as shell_recycle
@@ -123,11 +124,55 @@ class LineActions:
         return self.layer.set_edits(key, lines.revert(self.layer.of(key).edits, number))
 
     def revert_file(self, key: str) -> bool:
-        """Every edit and decline of the subtitle gone: it is as the steps make it."""
-        return self.layer.set(key, FileEdits())
+        """Every edit, decline and mark of the subtitle gone: it is as the steps make it. The rounds sent back stay:
+        they are steps of a job that already ran them."""
+        return self.layer.set(key, FileEdits(rounds=self.layer.of(key).rounds))
 
     def decline(self, key: str, decline: Decline, declined: bool = True) -> bool:
         return self.layer.decline(key, decline, declined)
+
+    def mark(self, key: str, base: Sequence[Cue], index: int, marked: bool = True) -> bool:
+        """Mark to translate again: the line as the steps made it, or every line an edit of it holds; or unmark."""
+        laid = self.laid(key, base).lines
+        if not 0 <= index < len(laid):
+            return False
+        return self.layer.mark(key, self._anchors(key, laid[index]), marked)
+
+    def accept(self, key: str, base: Sequence[Cue], index: int) -> bool:
+        """Accept a translated line as it is: it is kept anyway; its ✓ and ✕ go."""
+        laid = self.laid(key, base).lines
+        if not 0 <= index < len(laid):
+            return False
+        self.layer.accepted.setdefault(key, set()).update(self._anchors(key, laid[index]))
+        return True
+
+    def accepted(self, key: str, base: Sequence[Cue]) -> list[int]:
+        held = self.layer.accepted.get(key, set())
+        return [n for n, line in enumerate(self.laid(key, base).lines) if held & set(self._anchors(key, line))]
+
+    def marked(self, key: str, base: Sequence[Cue]) -> list[int]:
+        """The laid lines marked to translate again, by index."""
+        marks = self.layer.of(key).marks
+        laid = self.laid(key, base).lines
+        return [n for n, line in enumerate(laid) if marks & set(self._anchors(key, line))]
+
+    def send_back(self, key: str, base: Sequence[Cue]) -> Round:
+        """The marked lines as a round sent back to be translated again, or, with none marked, every line no edit
+        changed; the marks go. Empty where there is nothing to send."""
+        laid = self.laid(key, base).lines
+        marks = self.layer.of(key).marks
+        if marks:
+            lines = tuple(a for line in laid for a in self._anchors(key, line) if a in marks)
+        else:
+            lines = tuple(line.anchor for line in laid if line.anchor is not None)
+        if lines:
+            self.layer.send(key, lines)
+        return lines
+
+    def _anchors(self, key: str, line: Laid) -> tuple[Anchor, ...]:
+        if line.edit is None:
+            return (line.anchor,) if line.anchor is not None else ()
+        return self.layer.of(key).edits[line.edit].anchors
 
     def undo(self, key: str) -> bool:
         return self.layer.undo(key)

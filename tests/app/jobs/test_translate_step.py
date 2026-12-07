@@ -1,6 +1,6 @@
 """The translate step of a job: a wanted language the file lacks is translated from the reference, a translation where
 windows fell back is not kept so the next run asks for them again, one where every window fell back fails the step,
-and a wait for approval nothing can give leaves the translation out while the file's other work goes on."""
+and a translation that waits for approval is made before the step holds."""
 
 from __future__ import annotations
 
@@ -90,18 +90,18 @@ def test_a_translation_where_every_window_fell_back_fails_the_step(tmp_path: Pat
         failing.apply(failing.plan(video, profile), None)
 
 
-def test_a_translation_waiting_for_approval_is_left_out_until_a_view_can_approve(
-    tmp_path: Path, translator: Any
-) -> None:
+def test_a_translation_waiting_for_approval_is_made_and_the_step_holds(tmp_path: Path, translator: Any) -> None:
     options = SubtitlesOptions(languages={"de": Wanted.WANTED}, approval=Approval.TRANSLATIONS)
     profile = Profile.defaults("Test").with_options("subtitles", options)
-    plan = stage(tmp_path, translator()).plan(item(tmp_path), profile)
+    given = stage(tmp_path, translator())
+    plan = given.plan(item(tmp_path), profile)
     work = plan.plan
     assert isinstance(work, SubtitlePlan)
-    # Approval keeps its choice: the translation waits for a view that does not exist yet, so it is left out and
-    # nothing of the file waits; its other changes plan as they would without it.
-    assert [(f.language, f.missing) for f in work.left_out] == [(Language("deu"), (StepKind.APPROVAL,))]
-    assert (work.finished, work.waits, plan.state) == ((), False, PlanState.UNCHANGED)
+    assert (work.left_out, work.waits, plan.state) == ((), True, PlanState.CHANGES)
+    # The translation is made, and the file then waits for the user before anything is written or muxed.
+    result = given.apply(plan, None)
+    assert (result.ok, result.held) == (True, True)
+    assert next(cue.text for cue in read_cues(given.results.final(work, work.finished[0]))) == "tr line 0"
 
 
 def test_a_second_always_run_beside_the_video_asks_nothing_and_leaves_the_ai_file(

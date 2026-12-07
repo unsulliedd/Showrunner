@@ -20,6 +20,8 @@ class ItemState(StrEnum):
     CHANGED = "changed"  # a file changed on disk after it was queued, so its planned changes were not written
     CANCELLED = "cancelled"
     UNREADABLE = "unreadable"
+    # Every step has ended but those of the files that wait for approval: the item goes on once they are approved.
+    HELD = "held"
 
 
 def item_state(item: QueuedJob, running: bool) -> ItemState:
@@ -39,12 +41,14 @@ def item_state(item: QueuedJob, running: bool) -> ItemState:
         return ItemState.DONE
     if all(state is StepState.PENDING for state in item.states):
         return ItemState.WAITING
+    if all(state in FINAL or state is StepState.HELD for state in item.states):
+        return ItemState.HELD
     return ItemState.INTERRUPTED
 
 
 RUNNABLE = frozenset({ItemState.WAITING, ItemState.INTERRUPTED})
 # An item in one of these still holds its files: adding one of them again would plan from a file it may yet change.
-UNFINISHED = RUNNABLE | {ItemState.RUNNING, ItemState.FAILED, ItemState.CANCELLED}
+UNFINISHED = RUNNABLE | {ItemState.RUNNING, ItemState.FAILED, ItemState.CANCELLED, ItemState.HELD}
 
 
 def can_retry(item: QueuedJob, state: ItemState) -> bool:
