@@ -42,8 +42,10 @@ Item {
     readonly property real stripWidth: offsets[offsets.length - 1]
     readonly property real scrolled: scroll.contentX
     // The cells each row builds: the same count wherever the strip is scrolled, so a scroll rebinds them to other files
-    // instead of making new ones, and a whole show builds only what is in view.
-    readonly property int built: Math.min(files.length, Math.ceil(shown / Theme.strip_pitch) + 2)
+    // instead of making new ones, and a whole show builds only what is in view. A Repeater makes every cell again when
+    // its count changes, so the count moves in steps of several cells: a resize crosses a step only now and then.
+    readonly property int built: Math.min(files.length, Math.ceil((Math.ceil(shown / Theme.strip_pitch) + 2)
+                                                                  / Theme.strip_built_step) * Theme.strip_built_step)
     readonly property int first: Math.max(0, Math.min(files.length - built, at(scrolled)))
     // The cell of the file the Inspector shows, marked down the strip.
     readonly property int selected: files.findIndex(file => file.paths.indexOf(app.focus_path) >= 0)

@@ -5,6 +5,8 @@ made."""
 from __future__ import annotations
 
 import json
+import threading
+from collections.abc import Callable
 
 from PySide6.QtCore import QModelIndex
 from pytestqt.qtbot import QtBot
@@ -89,6 +91,41 @@ def test_a_show_s_choice_reaches_its_season_and_episode_marked_and_each_can_over
     states = [row[COMMENTARY]["state"] for row in cells(controller)]
     assert states[2] == "dropped"
     assert states.count("dropped") == 1
+
+
+def test_a_sweep_from_before_a_show_s_choice_does_not_bring_back_its_seasons_old_dots(
+    controller: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    """The sweep of a large library ends long after the library was read: a choice made on a show meanwhile is
+    planned again in every place, not only in the place open now."""
+    open_season(controller, library, qtbot)
+    sweeper = controller.workspace._sweeper
+    qtbot.waitUntil(lambda: not sweeper.busy)
+    hold = threading.Event()
+    request = sweeper.request
+    held = [True]
+
+    def first_held(token: object, work: Callable[[], object]) -> None:
+        if held:
+            held.clear()
+            request(token, lambda: (hold.wait(30), work())[1])
+        else:
+            request(token, work)
+
+    sweeper.request = first_held  # type: ignore[method-assign]
+    controller.workspace.sweep()  # still running from the library's read, as on a large library
+    season = controller.tree.index_of(str(library.items[2].file.path)).parent()
+    second = [i.file.path for i in library.items if "Show Name" in str(i.file.path) and "Season 2" in str(i.file.path)]
+    controller.select(season.parent())
+    controller.toggle_keep(COMMENTARY)
+    settle(controller, qtbot)
+    assert [controller.workspace.marks.get(path) for path in second] == ["planned"] * len(second)
+    controller.select(season)
+    settle(controller, qtbot)
+    qtbot.waitUntil(lambda: sweeper._waiting is not None)  # the sweep after the choice
+    hold.set()  # the first sweep ends, planned without the choice
+    qtbot.waitUntil(lambda: not sweeper.busy)
+    assert [controller.workspace.marks.get(path) for path in second] == ["planned"] * len(second)
 
 
 def test_a_batch_without_choices_plans_nothing(controller: WindowController, library: Library, qtbot: QtBot) -> None:

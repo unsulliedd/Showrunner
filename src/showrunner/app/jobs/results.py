@@ -141,6 +141,14 @@ class ResultStore:
                 return read_translation(self.output(plan, finished, index))
         return None
 
+    def again_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> TranslateReport | None:
+        """What the last round of lines sent back to be translated again did, or has done so far while it runs; None
+        before it ran, or for a subtitle never sent back. The rounds before it are kept results."""
+        for index in reversed(range(len(finished.steps))):
+            if finished.steps[index].kind is StepKind.AGAIN:
+                return read_translation(self.output(plan, finished, index))
+        return None
+
     def resplit_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> ResplitReport | None:
         """What the finished subtitle's re-split with AI did, or has done so far while it runs; None before it ran, or
         for one re-split by timing or not at all."""

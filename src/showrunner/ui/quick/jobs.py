@@ -37,6 +37,7 @@ from showrunner.ui.quick.preview import (
     clock,
     flagged,
     held_before,
+    kept_again,
     kept_quality,
     kept_resplit,
     kept_starts,
@@ -60,7 +61,9 @@ _log = logging.getLogger(__name__)
 # order: the original moves only after the new file passed its check.
 PHASES: dict[str, tuple[str, ...]] = {"mux": ("write", "check", "original", "rename"), "metadata": ("edit",)}
 # The phases that show how far they are, in percent, while they run.
-_PERCENT_PHASES = ("write", "ocr", "sync", "translate", "resplit")
+_PERCENT_PHASES = ("write", "ocr", "sync", "translate", "again", "resplit")
+# The phases that ask the model window by window, and say which window they ask for.
+_WINDOW_PHASES = ("translate", "again", "resplit")
 # A step's message when the AI server or its model went away while it ran, by the kind of failure.
 _AI_FAILURES = {ErrorKind.UNREACHABLE.value: "ai_unreachable", ErrorKind.MODEL_MISSING.value: "ai_model_missing"}
 _BESIDE_FAILURES = {failure.value for failure in BesideFailure}
@@ -74,6 +77,8 @@ _FAILED_PHASE = {
     Failure.STALE: "write",
 }
 REFRESH_MS = 1000  # how often the elapsed times of a running job are drawn again
+# The least time between two drawings of a long step's fraction: each drawing converts every row of the view for QML.
+PROGRESS_MS = 100
 
 
 def check_text(problem: VerifyProblem) -> str:
@@ -181,10 +186,11 @@ def quality_text(plan: SubtitlePlan, *, looks: bool = False) -> list[str]:
 
 
 def window_text(plan: SubtitlePlan, phase: str = "translate") -> str:
-    """ "window 3 of 14": the window the translation or re-split with AI that is running asks the model for; empty
-    when none runs. Re-split by timing has no windows."""
+    """ "window 3 of 14": the window the translation, the lines sent back, or the re-split with AI that is running
+    asks the model for; empty when none runs. Re-split by timing has no windows."""
+    kept = {"translate": kept_translation, "again": kept_again}.get(phase, kept_resplit)
     for finished in plan.finished:
-        report = kept_translation(plan, finished) if phase == "translate" else kept_resplit(plan, finished)
+        report = kept(plan, finished)
         if report is not None and not report.finished:
             return tr("jobs.translate.window", number=report.done + 1, total=report.windows)
     return ""
@@ -473,7 +479,7 @@ class JobProgress:
                 "state": mark,
                 "percent": percent if mark == "active" and name in _PERCENT_PHASES else -1,
                 "note": window_text(work, name)
-                if isinstance(work, SubtitlePlan) and mark == "active" and name in ("translate", "resplit")
+                if isinstance(work, SubtitlePlan) and mark == "active" and name in _WINDOW_PHASES
                 else "",
             }
             for name, mark in zip(names, marks, strict=True)
@@ -520,7 +526,8 @@ class JobProgress:
         return lines
 
 
-type Pipeline = Callable[[], tuple[Sequence[Stage], Read]]
+# The stages a job runs with, or a function that makes them on the job's pool thread, and the reader.
+type Pipeline = Callable[[], tuple[Sequence[Stage] | Callable[[], Sequence[Stage]], Read]]
 
 
 class Jobs(QObject):
@@ -559,11 +566,10 @@ class Jobs(QObject):
         self._timer = QTimer(self)
         self._timer.setInterval(REFRESH_MS)
         self._timer.timeout.connect(self._changed)
-        # Progress reports that wait together, as while the GUI thread is busy, are drawn once: a timer of 0 ms fires
-        # once the events already waiting are handled.
+        # Progress reports are drawn at most every `PROGRESS_MS`; a step that starts or ends is drawn at once.
         self._reported = QTimer(self)
         self._reported.setSingleShot(True)
-        self._reported.setInterval(0)
+        self._reported.setInterval(PROGRESS_MS)
         self._reported.timeout.connect(self._changed)
 
     # Running
@@ -720,6 +726,7 @@ class Jobs(QObject):
         """Every change of the job: the kept view is forgotten before anyone hears of it. A slot of `changed` would
         come too late, as QML's bindings hear the signal first."""
         self._view = None
+        self._reported.stop()  # the fractions reported so far are drawn now
         self.changed.emit()
 
     # The top bar's part of the view on their own: QML converts the whole view, a row per file, on each read of it.

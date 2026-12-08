@@ -22,6 +22,7 @@ from showrunner.app.ai import AI, AiStatus, default_model
 from showrunner.app.dependencies.service import check, programs_from
 from showrunner.app.languages import read_languages, use_languages
 from showrunner.app.library.loader import BackgroundJob
+from showrunner.app.rules import RULES
 from showrunner.tools.dependencies.detect import State
 from showrunner.tools.dependencies.specs import SPEC_BY_ID
 from showrunner.ui.i18n.catalog import tr
@@ -41,6 +42,11 @@ _SYNC_PROGRAMS: tuple[str, ...] = ("alass", "lapse")
 AI_RETRY_MS = 30_000
 
 
+def _planned_with(status: AiStatus | None) -> tuple[str, tuple[str, ...]] | None:
+    """What the plans take from an answer of the AI server: nothing while none runs."""
+    return (status.backend, status.models) if status is not None and status.running else None
+
+
 def check_shown() -> Statuses:
     return {spec_id: check(SPEC_BY_ID[spec_id]) for spec_id in (*_PLANNED_PROGRAMS, *_SYNC_PROGRAMS)}
 
@@ -49,6 +55,7 @@ class FoundPrograms(QObject):
     programs_changed = Signal()
     languages_read = Signal()  # MKVToolNix's list of languages arrived, or its absence is known
     ai_changed = Signal()  # the AI server started or stopped answering, or its models changed
+    rules_read = Signal()  # the cleanup rule book was read the first time
 
     def __init__(
         self,
@@ -65,6 +72,7 @@ class FoundPrograms(QObject):
         self.known_codes: frozenset[str] | None = None  # the codes MKVToolNix accepts; None without it
         self._languages_from: Path | None = None  # the mkvmerge whose list of languages was asked for
         self._asking_ai = False
+        self._asking_rules = False
         self._ai_before: AiStatus | None = None  # the answer the plans had when the server was last asked
         # Each new plan asks the AI server again once its last answer is old, so the plans follow it within moments.
         workspace.rebuilt.connect(self.check_ai)
@@ -110,7 +118,11 @@ class FoundPrograms(QObject):
                 _log.info("The AI server does not answer: %s", status.detail)
             self.ai_changed.emit()
             self.programs_changed.emit()
-            self._workspace.replan()
+            # A plan holds Apply back while it runs, so an answer the plans read as before (the first answer that
+            # no server runs) plans nothing again.
+            if _planned_with(status) != _planned_with(self._ai_before):
+                self._workspace.replan()
+                self._workspace.sweep_soon()
 
     def _on_ai_failed(self, error: Exception) -> None:
         self._asking_ai = False
@@ -118,6 +130,7 @@ class FoundPrograms(QObject):
 
     def refresh(self) -> None:
         self.check_ai(now=True)
+        self._load_rules()
         # Bound slots: a check that ends after the window is gone reaches nothing, as Qt drops a deleted receiver.
         job = BackgroundJob(self._check)
         job.finished.connect(self._on_statuses)
@@ -142,6 +155,27 @@ class FoundPrograms(QObject):
             self._offered = True
             self._jobs.check_unfinished()
 
+    def _load_rules(self) -> None:
+        """Read the cleanup rule book once, in the background: the built-in sets take seconds to read and check, which
+        held the window from opening. Plans made meanwhile know no rule set; the book plans the place again."""
+        if self._asking_rules or self._workspace.rules_known:
+            return
+        self._asking_rules = True
+        job = BackgroundJob(RULES.book)
+        job.finished.connect(self._on_rules)
+        job.failed.connect(self._on_rules_failed)
+        job.start()
+
+    def _on_rules(self, _book: object) -> None:
+        self._asking_rules = False
+        self._workspace.rules_known = True
+        self._workspace.rules_changed()  # plans again, the other places a moment later
+        self.rules_read.emit()
+
+    def _on_rules_failed(self, error: Exception) -> None:
+        self._asking_rules = False
+        _log.error("Reading the cleanup rules failed: %s", error)
+
     def _load_languages(self, mkvmerge: Path | None) -> None:
         """Read MKVToolNix's list of languages once per program: the picker works without it, and with it gains the
         codes babelfish lacks and the check of a typed tag. Asked in the background, taken here, where languages are
@@ -155,9 +189,13 @@ class FoundPrograms(QObject):
         job.start()
 
     def _on_languages_read(self, rows: object) -> None:
-        self.known_codes = use_languages(rows) if isinstance(rows, tuple) else use_languages(None)
+        codes = use_languages(rows) if isinstance(rows, tuple) else use_languages(None)
+        changed, self.known_codes = codes != self.known_codes, codes
         self.languages_read.emit()
-        self._workspace.replan()  # a saved choice of a code that only MKVToolNix lists can now be read
+        if changed:
+            # A saved choice of a code that only MKVToolNix lists can now be read; the same list plans nothing again.
+            self._workspace.replan()
+            self._workspace.sweep_soon()
 
     @property
     def programs(self) -> list[dict[str, Any]]:

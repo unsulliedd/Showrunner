@@ -47,15 +47,21 @@ class Queue(QObject):
         jobs.ended.connect(self._on_ended)
         jobs.started.connect(self._reload_waiting)
         jobs.held.connect(self._reload_waiting)
-        jobs.changed.connect(self.changed)
+        self._rows: list[dict[str, Any]] | None = None  # what `rows` gives until the next change
+        jobs.changed.connect(self._changed)
+
+    def _changed(self) -> None:
+        """The kept rows are forgotten before QML hears of the change, which reads them once for each row."""
+        self._rows = None
+        self.changed.emit()
 
     def _reload(self) -> None:
         self._items = self._store.queued()
-        self.changed.emit()
+        self._changed()
 
     def _set_note(self, text: str) -> None:
         self._note = text
-        self.changed.emit()
+        self._changed()
 
     # Adding
 
@@ -100,7 +106,7 @@ class Queue(QObject):
             break
         else:
             self._going = False
-        self.changed.emit()
+        self._changed()
 
     def _on_ended(self, result: JobResult | None) -> None:
         # Apply's job too stays an item once a file waits, so it is found again after a restart.
@@ -120,7 +126,7 @@ class Queue(QObject):
             self._items = self._store.queued()
         self._run_approved()
         self._next()  # also after an Apply's job, which the queue waited for
-        self.changed.emit()
+        self._changed()
 
     def stop(self) -> None:
         """The window closes: start nothing more. The running item stops with its job and is interrupted, not
@@ -139,6 +145,7 @@ class Queue(QObject):
         if found != self._waiting:
             self._waiting = found
             self.waiting_changed.emit()
+            self._changed()  # a held item counts its waiting files
 
     def approve(self, files: Sequence[Waiting], results: ResultStore, edits_of: EditsOf) -> bool:
         """Approve the files; False where one has its subtitles made again first, and waits once more."""
@@ -164,7 +171,7 @@ class Queue(QObject):
         self._items = self._store.queued()
         self._reload_waiting()
         self._run_approved()
-        self.changed.emit()
+        self._changed()
 
     def _run_approved(self) -> None:
         """Start the next job with an approved file, unless a job runs; it then starts once that one ends."""
@@ -189,7 +196,7 @@ class Queue(QObject):
     def start(self) -> None:
         self._going = True
         self._next()
-        self.changed.emit()
+        self._changed()
 
     @Slot()
     def pause(self) -> None:
@@ -197,7 +204,7 @@ class Queue(QObject):
         self._going = False
         if self._running is not None:
             self._jobs.pause()
-        self.changed.emit()
+        self._changed()
 
     @Slot(int)
     def cancel(self, job_id: int) -> None:
@@ -264,7 +271,9 @@ class Queue(QObject):
 
     @Property(list, notify=changed)
     def rows(self) -> list[dict[str, Any]]:
-        return [self._row(item) for item in self._items]
+        if self._rows is None:
+            self._rows = [self._row(item) for item in self._items]
+        return self._rows
 
     def _row(self, item: QueuedJob) -> dict[str, Any]:
         running = item.id == self._running

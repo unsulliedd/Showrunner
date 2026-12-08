@@ -369,6 +369,7 @@ SIZES: dict[str, int] = {
     "strip_pitch": 26,  # one file's width in the strip
     "strip_cell": 18,  # the frame of a cell that differs
     "strip_run": 40,  # the least width of a run of files that follow every track, folded into one
+    "strip_built_step": 8,  # not a size: the strip builds its cells in groups of this many files
     "window_min_width": 1024,
     "window_min_height": 640,
     "pulse_ms": 700,  # not a size: one half of a loading placeholder's pulse, in milliseconds

@@ -61,3 +61,14 @@ def test_two_paused_rules_stay_paused_while_one_is_unpaused(store: RuleStore) ->
     store.pause_builtin(second, True)
     store.pause_builtin(first, False)
     assert [r.name for r in store.book().sets["tidy"].rules if r.paused] == [second]
+
+
+def test_ready_never_waits_and_never_gives_a_book_being_read(store: RuleStore) -> None:
+    assert store.ready() is None  # not read yet: the window plans without rules meanwhile
+    book = store.book()
+    assert store.ready() is book
+    store.save(RuleSet("mine", (RuleDef("a", "b"),)))
+    assert "mine" in (store.ready() or book).sets  # a changed file is read again here, which is quick
+    whole = store.ready()
+    with store._lock:  # another thread reads the book now
+        assert store.ready() is whole

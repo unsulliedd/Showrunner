@@ -336,7 +336,11 @@ class Places(QObject):
         key = self._workspace.key
         if key is None or key.parent is None:
             return {}
-        return {f"{stage_id}.{name}": self._field_mark(stage_id, name) for stage_id, name in _MARKED_FIELDS}
+        # Built once per refresh: QML reads the whole map once for each field it marks.
+        return self._workspace.part(
+            "field_marks",
+            lambda: {f"{stage_id}.{name}": self._field_mark(stage_id, name) for stage_id, name in _MARKED_FIELDS},
+        )
 
     def _field_mark(self, stage_id: str, name: str) -> dict[str, str]:
         key = self._workspace.key

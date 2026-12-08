@@ -4,18 +4,24 @@ the needs-review mark, and why a translation stopped."""
 from __future__ import annotations
 
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 
 import pytest
 
+from showrunner.app.jobs.hashing import FileStamp
 from showrunner.app.jobs.results import ResultStore
+from showrunner.app.jobs.run import StepRecord
 from showrunner.app.jobs.stages import PlanState, StagePlan
+from showrunner.app.jobs.store import StepState, StoredJob, StoredStep
+from showrunner.app.profiles.profile import Profile
 from showrunner.core.language import Language
+from showrunner.core.media import MediaFile, MediaItem, Movie
 from showrunner.core.track import SubtitleProperties, Track, TrackKind
 from showrunner.stages.subtitles import FinishedSubtitle, ReferenceTrack, Source, Step, StepKind, SubtitlePlan
 from showrunner.stages.subtitles.translate import TranslateReport, write_report
 from showrunner.ui.quick import preview
-from showrunner.ui.quick.jobs import reason_text, translate_text, window_text
+from showrunner.ui.quick.jobs import JobProgress, reason_text, translate_text, window_text
 from showrunner.ui.quick.preview import translation_found
 
 ENGLISH = Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties())
@@ -116,3 +122,31 @@ def test_a_translation_an_earlier_run_put_into_the_video_names_its_track() -> No
     plan = SubtitlePlan(Path("Show.mkv"), written_earlier=(earlier,))
     (row,) = preview._subtitle_lines(Planned(plan), False)  # type: ignore[arg-type]
     assert row["text"] == "Written earlier: the track AI translation"
+
+
+def test_lines_sent_back_show_their_own_phase_with_the_window_they_ask_for(store: ResultStore) -> None:
+    sent_back = replace(TURKISH, steps=(*TURKISH.steps, Step(StepKind.AGAIN, model="sample:9b")), waits=True)
+    plan = replace(PLAN, finished=(sent_back,))
+    output = store.output(plan, sent_back, 2)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_report(output, TranslateReport("sample:9b", 3, 1))
+    assert window_text(plan, "again") == "window 2 of 3"
+    assert window_text(plan) == ""  # the translation itself ran before and is not running
+    item = MediaItem(Movie("Show"), MediaFile(plan.video, "matroska"))
+    stored = StoredStep(
+        0, item, FileStamp(1, 1, "x"), StagePlan("subtitles", PlanState.CHANGES, plan, True), StepState.PENDING
+    )
+    job = JobProgress(
+        StoredJob(1, 0.0, "key", Profile.defaults("Test"), (stored,)), "Show", datetime(2026, 1, 1), lambda p: ("", "")
+    )
+    job.step_changed(StepRecord(0, plan.video, "subtitles", StepState.RUNNING, "sent-back: 4"), 0.0)
+    job.step_progress(plan.video, "subtitles", 0.7)  # half way through the fourth of five phases
+    phases = job.view(1.0)["rows"][0]["phases"]
+    assert [(p["label"], p["state"]) for p in phases] == [
+        ("Read reference", "done"),
+        ("Translate", "done"),
+        ("Clean", "done"),
+        ("Translate again", "active"),
+        ("Approval", "waiting"),
+    ]
+    assert (phases[3]["percent"], phases[3]["note"]) == (50, "window 2 of 3")
