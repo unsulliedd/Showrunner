@@ -128,6 +128,8 @@ def test_a_change_of_the_ai_server_plans_the_places_again(
     controller: WindowController, server: Server, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     started(controller, qtbot)
+    # The question asked at start, still on its way, would make the one below ask nothing.
+    qtbot.waitUntil(lambda: not controller.found._asking_ai)
     replans: list[bool] = []
     monkeypatch.setattr(controller.workspace, "replan", lambda: replans.append(True))
     server.running = True
