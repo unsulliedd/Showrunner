@@ -64,6 +64,26 @@ def test_a_field_is_marked_with_the_place_it_comes_from_and_can_be_overridden(se
     assert _title_mark(controller)["from"] == "From the show"
 
 
+def test_the_field_marks_are_built_once_until_the_next_choice(
+    setup: Setup, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """QML reads the whole map once for each field it marks, and each mark walks the places above."""
+    controller = setup.controller
+    _open(setup, qtbot, up=2)
+    controller.start_template("title_template")
+    _open(setup, qtbot)
+    built: list[str] = []
+    mark = type(controller.places)._field_mark
+    monkeypatch.setattr(
+        type(controller.places), "_field_mark", lambda self, stage, name: built.append(name) or mark(self, stage, name)
+    )
+    first = controller.field_marks
+    assert controller.field_marks is first
+    assert len(built) == len(first)
+    controller.clear_template()
+    assert _title_mark(controller) == {"from": "", "over": "Overrides the show"}
+
+
 def test_the_season_s_text_follows_an_episode_s_own_choices(setup: Setup, qtbot: QtBot) -> None:
     controller, third = setup.controller, setup.season[2]
     _open(setup, qtbot)

@@ -307,7 +307,7 @@ class LinesPanel(QObject):
                 "quality": quality,
             }
         names, why = self._sets(item, shown)
-        book = self._rules.book()
+        book = self._rules.ready() or RuleBook()  # cleaned by no rule until the book is read
         effect = self._effect(item, shown, names, book)
         if effect is None:
             return {"empty": self._missing(item, shown), "languages": languages, "rows": [], "quality": quality}

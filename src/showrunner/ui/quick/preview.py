@@ -354,6 +354,13 @@ def fell_back_text(report: TranslateReport) -> str:
     return tr("subtitles.translate.found.review", fell_back=fell_back, total=report.windows)
 
 
+def kept_again(
+    plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None
+) -> TranslateReport | None:
+    """What the last round of lines sent back to be translated again did, or has done so far while it runs."""
+    return (store or ResultStore(results_dir())).again_report(plan, finished)
+
+
 def kept_resplit(
     plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None
 ) -> ResplitReport | None:

@@ -531,9 +531,10 @@ class CleanupEditor(QObject):
     # Building the view
 
     def _build(self) -> dict[str, Any]:
-        book = self._rules.book()
-        current = self._current()
-        rule = self._rule_now()
+        # Read when the window opens, before the rule book is: it lists no set until the book arrives.
+        book = self._rules.ready() or RuleBook()
+        current = self._current() if book.sets else None
+        rule = self._rule_now() if current is not None else None
         sets = [
             {
                 "name": s.name,

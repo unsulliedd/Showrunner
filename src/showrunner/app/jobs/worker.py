@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QObject, Signal
 
@@ -17,7 +17,8 @@ class JobRunner(QObject):
     """One job at a time, started fresh or resumed alike. `progress` counts finished steps; `finished` carries a
     `JobResult`, whose `cancelled` is set when Cancel stopped it and `paused` when Pause did. `step_progress` carries
     the file, the stage and the fraction done of a long step; `step_changed` a `StepRecord` as a step starts running
-    and as it ends."""
+    and as it ends. `stages` may be a function that makes them, called on the pool thread before the first step, for
+    stages whose making waits for something the window reads in the background."""
 
     progress = Signal(int, int)
     step_progress = Signal(object, str, float)
@@ -25,10 +26,16 @@ class JobRunner(QObject):
     finished = Signal(object)
     failed = Signal(object)
 
-    def __init__(self, store: JobStore, stages: Sequence[Stage], read: Read, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        store: JobStore,
+        stages: Sequence[Stage] | Callable[[], Sequence[Stage]],
+        read: Read,
+        parent: QObject | None = None,
+    ) -> None:
         super().__init__(parent)
         self._store = store
-        self._stages = tuple(stages)
+        self._stages = stages if callable(stages) else tuple(stages)
         self._read = read
         self._cancel = threading.Event()
         self._pause = threading.Event()
@@ -48,7 +55,7 @@ class JobRunner(QObject):
             return run_job(
                 self._store,
                 job_id,
-                self._stages,
+                tuple(self._stages()) if callable(self._stages) else self._stages,
                 read=self._read,
                 progress=self.progress.emit,
                 step_progress=self.step_progress.emit,

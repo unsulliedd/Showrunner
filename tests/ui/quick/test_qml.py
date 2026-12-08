@@ -808,6 +808,7 @@ def test_the_job_list_shrinks_and_clears_without_warnings(
     window = engine.rootObjects()[0]
     qtbot.waitUntil(window.isExposed)
     root = window.contentItem()
+    qtbot.waitUntil(lambda: controller.can_apply)  # a plan still running would leave the press unheard
     # An upper bound, not an expected time: ten files whose checks all fail take long on a busy runner.
     with qtbot.waitSignal(controller.jobs.ended, timeout=60_000):
         controller.apply()
@@ -1536,3 +1537,33 @@ def test_movie_track_cards_move_by_drag_and_by_keyboard(
     assert titles() == [before[2], before[0], before[1]]
     assert load() == []
     assert qt_warnings() == []
+
+
+def test_a_job_s_times_show_whole_past_an_hour_and_for_a_held_file(
+    load: Any, controller: WindowController, qtbot: QtBot
+) -> None:
+    """The time column is as wide as its longest text in its font: "1:20:27 so far", or "waits for approval"."""
+    from datetime import datetime
+
+    from showrunner.app.jobs.run import StepRecord
+    from showrunner.app.jobs.store import StepState
+
+    from .test_jobs_view import progress, record, step
+
+    first, second, third = Path("Show.S01E01.mkv"), Path("Show.S01E02.mkv"), Path("Show.S01E03.mkv")
+    job = progress(step(0, first, "mux"), step(1, second, "mux"), step(2, third, "mux"))
+    job.started = datetime(2026, 1, 1, 21, 4)
+    job.step_changed(record(0, first, "mux", StepState.RUNNING), 0.0)
+    job.step_changed(StepRecord(1, second, "mux", StepState.HELD, "", None), 0.0)
+    job.step_changed(record(2, third, "mux", StepState.RUNNING), 0.0)
+    job.step_changed(record(2, third, "mux", StepState.DONE), 3723.0)
+    load()
+    monkey_now = 4827.0  # 1:20:27 after the first file started
+    controller.jobs._now = lambda: monkey_now
+    controller.jobs._progress = job
+    controller.jobs._changed()
+    load.window.setProperty("drawerOpen", True)
+    assert load() == []
+    times = [i for i in _items(load.window.contentItem(), "jobTime") if i.isVisible()]
+    assert sorted(i.property("text") for i in times) == ["1:02:03", "1:20:27 so far", "waits for approval"]
+    assert [i.property("truncated") for i in times] == [False] * 3

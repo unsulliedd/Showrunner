@@ -6,10 +6,12 @@ from __future__ import annotations
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from functools import cache
 from typing import Any
 
 import yaml
 from jsonschema import ValidationError
+from jsonschema.validators import validator_for
 
 from showrunner.tools.cleanit.engine import cleanit_module
 from showrunner.tools.cleanit.model import Example, Match, RuleDef, RuleKind, RuleSet
@@ -85,9 +87,17 @@ def _dump(document: Mapping[str, Any]) -> str:
     return yaml.safe_dump(document, allow_unicode=True, sort_keys=False, width=120, default_flow_style=False)
 
 
+@cache
+def _validator() -> Any:
+    """Cleanit's own check of a rules file, made once. Its `validate` checks the schema itself against the JSON Schema
+    standard at every call, which took most of the seconds the built-in sets take to read."""
+    schema = cleanit_module("schema").RootSchema.schema
+    return validator_for(schema)(schema)
+
+
 def _validate(data: dict[str, Any]) -> None:
     try:
-        cleanit_module("utils").validate(data)
+        _validator().validate(data)
     except ValidationError as error:
         raise RulesFileError(error.message) from error
 

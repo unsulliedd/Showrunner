@@ -49,6 +49,19 @@ class RuleStore:
                 self.revision += 1
             return self._book
 
+    def ready(self) -> RuleBook | None:
+        """The book without waiting: None until a `book` call has read it once, which takes seconds for the built-in
+        sets and is made on a pool thread. Once read, a changed file is read again here, which is quick. While another
+        thread reads, the last whole book is given; a book being read is never seen."""
+        if not self._lock.acquire(blocking=False):
+            return self._book
+        try:
+            if self._book is None:
+                return None
+        finally:
+            self._lock.release()
+        return self.book()
+
     def save(self, rule_set: RuleSet) -> None:
         """Write an own set. Raises ValueError for a name an own set cannot have."""
         if rule_set.builtin or (problem := valid_name(rule_set.name)):

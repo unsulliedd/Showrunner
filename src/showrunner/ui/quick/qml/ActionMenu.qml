@@ -24,11 +24,16 @@ Menu {
         border.color: Theme.line_strong
     }
 
+    // A count, not the actions: Python gives a new list on every change of the place, and a new list would make every
+    // row again while the menu is open, so a row under the pointer would be gone when the click lands. The rows take
+    // the new texts and states in place.
     Instantiator {
-        model: actionMenu.actions
+        model: actionMenu.actions.length
 
         delegate: MenuRow {
-            required property var modelData
+            required property int index
+            // A list that shrinks reaches a row that is gone before the row is.
+            readonly property var modelData: actionMenu.actions[index] ?? ({ key: "", text: "", enabled: false })
 
             text: modelData.text
             tip: modelData.tip || ""

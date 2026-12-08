@@ -5,6 +5,7 @@ queue after a restart. The season and the stand-in mux stage are those of the Ap
 from __future__ import annotations
 
 import sqlite3
+import threading
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -14,7 +15,9 @@ from pytestqt.qtbot import QtBot
 
 from showrunner.app.jobs.run import StalePreviewError
 from showrunner.app.jobs.stages import TracksStage
+from showrunner.app.rules import RuleStore
 from showrunner.core.media import MediaFile
+from showrunner.tools.cleanit import RuleBook
 from showrunner.tools.probe import Programs
 from showrunner.ui.quick import run
 from showrunner.ui.quick.window import WindowController
@@ -54,6 +57,7 @@ def test_a_queued_place_keeps_the_settings_it_had_when_added(setup: Setup, qtbot
     assert controller.queue.note == "Show Name (2020), Season 1 was added to the queue: 10 files."
     (row,) = controller.queue.rows
     assert (row["state"], row["files"]) == ("waiting", "10 files")
+    assert controller.queue.rows is controller.queue.rows  # built once until the next change, not on each read
     assert setup.store.unfinished()  # a stored job, which the next start does not offer: the queue lists it
     controller.jobs.check_unfinished()
     assert controller.jobs.offer == {}
@@ -296,3 +300,35 @@ def test_an_apply_whose_job_cannot_be_stored_says_why_and_leaves_nothing_locked(
     assert not controller.locked
     # A plan that runs again meanwhile (the programs or the AI server checked anew) holds Apply until it ends.
     qtbot.waitUntil(lambda: controller.can_apply)
+
+
+def test_a_job_started_before_the_rule_book_waits_for_it_on_its_pool_thread(
+    setup: Setup, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The queue may start an item as the window starts, before the rule book was read: the window goes on, and the
+    job's steps run once the whole book is there."""
+    controller = setup.controller
+    add(controller, qtbot)
+    rules = RuleStore(lambda: tmp_path / "rules")
+    gate = threading.Event()
+    read_on: list[threading.Thread] = []
+    book = rules.book
+
+    def slow() -> RuleBook:
+        read_on.append(threading.current_thread())
+        gate.wait(30)
+        return book()
+
+    monkeypatch.setattr(rules, "book", slow)
+    monkeypatch.setattr(run, "RULES", rules)
+    try:
+        controller.queue.start()  # returns at once: the stages are made on the job's thread
+        assert controller.jobs.running
+        qtbot.waitUntil(lambda: bool(read_on))
+        assert threading.main_thread() not in read_on
+        assert [r["state"] for r in controller.jobs.view["rows"]] == ["waiting"] * 10  # no step without the book
+        gate.set()
+        wait_idle(controller, qtbot)
+        assert states(controller) == ["done"]
+    finally:
+        gate.set()

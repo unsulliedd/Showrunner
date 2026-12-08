@@ -149,6 +149,7 @@ class WindowController(QObject):
             picker=self._language_picker,
         )
         self._cleanup_editor.saved.connect(workspace.rules_changed)
+        self.found.rules_read.connect(self._cleanup_editor.refresh)
         self.lines_panel.track_read.connect(self._cleanup_editor.refresh)
         self.subtitle_settings.editor_asked.connect(self._cleanup_editor.open)
         self._rule_editor = RuleEditor(

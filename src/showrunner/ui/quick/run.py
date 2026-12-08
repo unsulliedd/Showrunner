@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from pathlib import Path
@@ -27,6 +27,7 @@ from showrunner.app.jobs.store import JobStore, StepState
 from showrunner.app.library.loader import BackgroundJob
 from showrunner.app.library.service import read_again, read_subtitles
 from showrunner.app.profiles.profile import Profile
+from showrunner.app.rules import RULES
 from showrunner.app.storage.paths import read_cache_path
 from showrunner.core.media import MediaFile, SubtitleFile
 from showrunner.stages.mux import MuxResult, Original
@@ -139,6 +140,7 @@ class Run(QObject):
             and not workspace.locked
             and not workspace.planning
             and workspace.statuses is not None
+            and workspace.rules_known
             and bool(workspace.current_files(workspace.run_preview))
             and workspace.change_count > 0
         )
@@ -167,6 +169,7 @@ class Run(QObject):
         return (
             workspace.key is not None
             and workspace.statuses is not None
+            and workspace.rules_known
             and self._applying is None
             and not workspace.locked
         )
@@ -296,9 +299,17 @@ class Run(QObject):
 
     # The job
 
-    def _job_pipeline(self) -> tuple[Sequence[Stage], Read]:
-        """The stages and the reader a job runs with: those of the programs found now."""
-        return self._workspace.stages(self._workspace.statuses or {}), self._reader()
+    def _job_pipeline(self) -> tuple[Callable[[], Sequence[Stage]], Read]:
+        """The stages and the reader a job runs with: those of the programs found now. The stages are made on the
+        job's pool thread: a job resumed or started from the queue before the rule book was read waits for it there,
+        as its plans were made with the rules, and the window goes on meanwhile."""
+        stages, statuses = self._workspace.stages, dict(self._workspace.statuses or {})
+
+        def make() -> Sequence[Stage]:
+            RULES.book()  # the whole book: until it is read once, the stages would know no rule set
+            return stages(statuses)
+
+        return make, self._reader()
 
     def _reader(self) -> Read:
         """A reader that holds what it needs: it runs on a pool thread, which must never reach this object."""

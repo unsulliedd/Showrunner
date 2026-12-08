@@ -9,6 +9,25 @@ Item {
     id: panel
 
     readonly property var job: app.jobs.view
+    // The time column fits the longest text it shows, measured as the column draws it: an hour-long time so far, or
+    // the words of a file that waits for approval.
+    readonly property real timeWidth: Math.max(longestTime.implicitWidth, heldWords.implicitWidth)
+
+    UiText {
+        id: longestTime
+
+        visible: false
+        font.pixelSize: Theme.text_sm
+        text: Strings.f("jobs.so_far", { time: "00:00:00" })
+    }
+
+    UiText {
+        id: heldWords
+
+        visible: false
+        font.pixelSize: Theme.text_sm
+        text: Strings.t("jobs.state.held")
+    }
 
     ColumnLayout {
         anchors.fill: parent
@@ -179,11 +198,15 @@ Item {
                             }
                         }
 
+                        // Counts, not the arrays: a new array on every change would make each phase and line again.
+                        // A count that shrinks reaches a phase that is gone before its delegate is.
                         Repeater {
-                            model: row.modelData.phases
+                            model: row.modelData.phases.length
 
                             delegate: ColumnLayout {
-                                required property var modelData
+                                required property int index
+                                readonly property var modelData: row.modelData.phases[index]
+                                                                 ?? ({ label: "", state: "waiting", percent: -1 })
 
                                 Layout.preferredWidth: Theme.jobs_phase
                                 spacing: Theme.space_xs
@@ -193,6 +216,9 @@ Item {
 
                                     UiText {
                                         Layout.fillWidth: true
+                                        // The running phase is named in full beside its window or percent: the phase
+                                        // widens for both, as "Translate again" and its window do not fit its width.
+                                        Layout.minimumWidth: modelData.state === "active" ? implicitWidth : 0
                                         text: modelData.label
                                         color: modelData.state === "waiting" || modelData.state === "skipped"
                                                ? Theme.faint : Theme.ink
@@ -229,7 +255,9 @@ Item {
                         }
 
                         UiText {
-                            Layout.preferredWidth: Theme.row_lg * 2
+                            objectName: "jobTime"
+                            Layout.minimumWidth: panel.timeWidth
+                            Layout.preferredWidth: panel.timeWidth
                             horizontalAlignment: Text.AlignRight
                             text: row.modelData.time
                             color: Theme.muted
@@ -238,10 +266,11 @@ Item {
                     }
 
                     Repeater {
-                        model: row.modelData.result
+                        model: row.modelData.result.length
 
                         delegate: UiText {
-                            required property var modelData
+                            required property int index
+                            readonly property var modelData: row.modelData.result[index] ?? ""
 
                             Layout.fillWidth: true
                             Layout.leftMargin: fileColumn.width + Theme.space_lg

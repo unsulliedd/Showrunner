@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
+from PySide6.QtCore import QCoreApplication
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
@@ -112,7 +113,7 @@ def make_setup(qtbot: QtBot, tmp_path: Path, **stand_in: Any) -> Setup:
     qtbot.waitUntil(lambda: not controller.planning)
     if controller.matrix["headers"][COMMENTARY]["state"] == "kept":  # a working copy saved by an earlier window
         controller.toggle_keep(COMMENTARY)
-    qtbot.waitUntil(lambda: not controller.planning and controller.change_count > 0)
+    qtbot.waitUntil(lambda: controller.can_apply)  # Apply pressed while a plan runs is not pressed at all
     return Setup(controller, library, season, bin, store, hold)
 
 
@@ -430,5 +431,10 @@ def test_progress_reports_that_wait_together_are_drawn_once(setup: Setup, qtbot:
         jobs._on_fraction(path, "mux", fraction)
     qtbot.waitUntil(lambda: bool(heard))
     assert heard[0] == 80  # not 60, then 70: the three reports were drawn as one
+    # A report that comes on its own waits out the rest of `PROGRESS_MS`: each drawing converts every row for QML.
+    jobs._on_fraction(path, "mux", 0.9)
+    QCoreApplication.processEvents()
+    assert heard == [80]
+    qtbot.waitUntil(lambda: heard == [80, 90])
     setup.hold.set()
     qtbot.waitUntil(lambda: not jobs.running, timeout=10_000)

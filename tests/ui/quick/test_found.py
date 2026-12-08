@@ -3,7 +3,9 @@ itself while it does not answer and when the app comes back to the front."""
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Iterator, Sequence
+from pathlib import Path
 from typing import Any, ClassVar
 
 import pytest
@@ -12,11 +14,15 @@ from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from showrunner.app.ai import AiWatch
+from showrunner.app.rules import RuleStore
 from showrunner.tools.ai.base import AiError, ErrorKind
+from showrunner.tools.cleanit import RuleBook
 from showrunner.ui.quick import found
+from showrunner.ui.quick import workspace as workspace_module
+from showrunner.ui.quick.engine import build_engine
 from showrunner.ui.quick.window import WindowController
 
-from .conftest import program_statuses
+from .conftest import close_engine, program_statuses
 from .test_discard import _all, _click, _visible
 
 
@@ -130,6 +136,21 @@ def test_a_change_of_the_ai_server_plans_the_places_again(
     assert replans
 
 
+def test_answers_that_change_no_plan_plan_nothing_again(
+    controller: WindowController, server: Server, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A plan holds Apply back while it runs: the first answer that no AI server runs, and a list of languages as
+    the one before, arrive at any time and must not plan the open place again."""
+    replans: list[bool] = []
+    monkeypatch.setattr(controller.workspace, "replan", lambda: replans.append(True))
+    with qtbot.waitSignal(controller.found.ai_changed):
+        controller.found.check_ai(now=True)
+    controller.found._on_languages_read(None)
+    assert replans == []
+    controller.found._on_languages_read(())  # MKVToolNix listed: its codes are new to the plans
+    assert replans == [True]
+
+
 def test_the_ai_server_is_asked_again_by_itself_only_while_it_does_not_answer(
     controller: WindowController, server: Server, qtbot: QtBot
 ) -> None:
@@ -187,3 +208,45 @@ def test_a_click_on_the_programs_and_refresh_in_their_menu_check_them_all_again(
 
 def found_texts(root: Any) -> list[Any]:
     return [item for item in _all(root) if item.isVisible() and isinstance(item.property("text"), str)]
+
+
+def test_the_rule_book_is_read_in_the_background_and_plans_the_place_again_once(
+    controller: WindowController, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Reading the built-in rule sets takes seconds: the window opens and plans meanwhile, with no rule set and Apply
+    held back, as before the programs are checked; the book plans the place again once it arrives."""
+    rules = RuleStore(lambda: tmp_path / "rules")
+    gate = threading.Event()
+    read_on: list[threading.Thread] = []
+    book = rules.book
+
+    def slow() -> RuleBook:
+        read_on.append(threading.current_thread())
+        gate.wait(30)
+        return book()
+
+    monkeypatch.setattr(rules, "book", slow)
+    monkeypatch.setattr(found, "RULES", rules)
+    monkeypatch.setattr(workspace_module, "RULES", rules)
+    monkeypatch.setattr(controller.cleanup_editor, "_rules", rules)
+    monkeypatch.setattr(controller.lines_panel, "_rules", rules)
+    changed: list[bool] = []
+    rules_changed = controller.workspace.rules_changed
+    monkeypatch.setattr(controller.workspace, "rules_changed", lambda: changed.append(True) or rules_changed())
+    started(controller, qtbot)
+    engine = build_engine(controller)  # the cleanup editor's view is read as the window opens
+    try:
+        assert engine.rootObjects()
+        assert not controller.workspace.rules_known
+        assert controller.cleanup_editor.view["sets"] == []
+        assert threading.main_thread() not in read_on
+        gate.set()
+        qtbot.waitUntil(lambda: controller.workspace.rules_known)
+        assert changed == [True]
+        qtbot.waitUntil(lambda: controller.cleanup_editor.view["sets"] != [])
+        controller.found.refresh()  # Refresh in the status bar reads no book again
+        qtbot.wait(50)
+        assert changed == [True]
+    finally:
+        gate.set()
+        close_engine(engine, qtbot)

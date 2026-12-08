@@ -31,10 +31,11 @@ from showrunner.app.jobs.counts import implied_flags, tab_counts
 from showrunner.app.jobs.groups import ChangeGroup, without
 from showrunner.app.jobs.preview import FileOutcome, FilePreview, Preview, preview_each
 from showrunner.app.jobs.results import subtitle_key
-from showrunner.app.jobs.stages import Stage, pipeline
+from showrunner.app.jobs.stages import CleanupSets, Stage, pipeline
 from showrunner.app.library.library import Library, Mark
 from showrunner.app.profiles.profile import Profile
 from showrunner.app.profiles.store import ProfileStore
+from showrunner.app.rules import RULES
 from showrunner.app.settings.app_settings import load_settings
 from showrunner.core.media import MediaItem, SubtitleFile
 from showrunner.stages.subtitles import AiModels, FinishedSubtitle
@@ -75,6 +76,9 @@ SIDE_PANELS: dict[str, tuple[str, ...]] = {
 }
 # A choice is written to the workspace file this long after the last one, so a burst of clicks writes once.
 SAVE_DELAY_MS = 400
+# The places not open are planned again for their tree dots this long after the last choice or rule change, so typing
+# in a field plans the library once.
+SWEEP_DELAY_MS = 800
 # The tree dot of a file whose plan needs a decision, and of one with planned changes.
 _LOOK_DOT, _PLANNED_DOT = "needs_look", "planned"
 _LOOK = (FileOutcome.REFUSED, FileOutcome.NEEDS_REMUX, FileOutcome.UNWRITTEN)
@@ -93,6 +97,9 @@ def default_pipeline(statuses: Statuses) -> tuple[Stage, ...]:
         ffmpeg=ffmpeg_from(statuses),
         ai=_ai_models(),
         sync_programs=found_programs(statuses),
+        # Never waits for the rule book, which is read on a pool thread once the window starts: until then the plans
+        # know no rule set, as they know no program before the programs are checked, and Apply waits for both.
+        cleanup=CleanupSets(book.sets if (book := RULES.ready()) is not None else {}),
     )
 
 
@@ -148,6 +155,7 @@ class Workspace(QObject):
         self.store = store
         self.batches: Batches = load_batches(store)
         self.statuses: Statuses | None = None
+        self.rules_known = False  # the rule book was read; until then the plans know no rule set
         self.rules_revision = 0  # counts the edits of the cleanup rules, which every plan that cleans depends on
         self.make_pipeline = make_pipeline
         self._locked_paths = locked_paths  # the files a job writes or that are read again after it
@@ -184,6 +192,10 @@ class Workspace(QObject):
         self._save_timer.setSingleShot(True)
         self._save_timer.setInterval(SAVE_DELAY_MS)
         self._save_timer.timeout.connect(self.save_batches)
+        self._sweep_timer = QTimer(self)
+        self._sweep_timer.setSingleShot(True)
+        self._sweep_timer.setInterval(SWEEP_DELAY_MS)
+        self._sweep_timer.timeout.connect(self.sweep)
 
     # Saving
 
@@ -347,11 +359,13 @@ class Workspace(QObject):
         """A cleanup rule set was written: the plans that clean are made again with it."""
         self.rules_revision += 1
         self.replan()
+        self.sweep_soon()
 
     def copy_changed(self) -> None:
         """Every edit of a working copy ends here: the views follow at once, a new plan starts, the file is saved."""
         self.replan()
         self.save_soon()
+        self.sweep_soon()
         self.batch_changed.emit()
 
     def tracks(self) -> TracksOptions:
@@ -496,7 +510,8 @@ class Workspace(QObject):
     # Live plans
 
     def stages(self, statuses: Statuses) -> tuple[Stage, ...]:
-        """The stages for the programs found, whose plans carry the user's work on each finished subtitle."""
+        """The stages for the programs found, whose plans carry the user's work on each finished subtitle. A job makes
+        them on its pool thread: only plain attributes are read here, no Qt object."""
         return tuple(
             replace(stage, edits=self.edits_of) if any(f.name == "edits" for f in fields(stage)) else stage
             for stage in self.make_pipeline(statuses)
@@ -590,10 +605,17 @@ class Workspace(QObject):
     def _sweep_token(self) -> tuple[Any, ...]:
         return (tuple(i.file.path for i in self.model.library.items), repr(self.statuses), self.rules_revision)
 
+    def sweep_soon(self) -> None:
+        """Plan every place again for its dots a moment after the last change. The open place's own plan covers its
+        choices, but a sweep that was still running when they were made would bring back the dots from before them."""
+        self._sweep_timer.start()
+
     def sweep(self) -> None:
         """Plan every file of the library in the background, each by its own place in its show or the Movies group,
-        for the tree's dots. Waits for the programs, without which the stages that need them would plan nothing."""
-        if self.statuses is None:
+        for the tree's dots. Waits for the programs and the rule book, without which the stages that need them would
+        plan nothing."""
+        self._sweep_timer.stop()
+        if self.statuses is None or not self.rules_known:
             return
         groups: list[tuple[tuple[MediaItem, ...], dict[Path, Profile]]] = []
         for row in range(self.model.rowCount()):

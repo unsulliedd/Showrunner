@@ -91,6 +91,19 @@ def test_a_long_season_folds_until_every_file_is_asked_for_and_then_scrolls_besi
     assert min(c.property("at") for c in cells(rows)) == 1
 
 
+def test_a_resize_keeps_the_cells_it_built(load: Any, controller: WindowController, qtbot: QtBot) -> None:
+    """A Repeater makes every cell again when its count changes: a drag of one file's width keeps them all."""
+    matrix, rows = open_matrix(load, controller, long_show(1, 100), qtbot, 1400)
+    built = matrix.property("built")
+    first = cells(rows)[0]
+    first.setProperty("seen", True)
+    for width in (1400 + SIZES["strip_pitch"], 1400 + 2 * SIZES["strip_pitch"]):
+        load.window.setWidth(width)
+        assert load() == []
+        assert matrix.property("built") == built
+        assert cells(rows)[0].property("seen") is True
+
+
 def test_a_narrow_place_takes_the_short_labels(
     load: Any, controller: WindowController, library: Library, qtbot: QtBot
 ) -> None:

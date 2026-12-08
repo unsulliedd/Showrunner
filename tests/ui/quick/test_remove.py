@@ -22,7 +22,7 @@ from showrunner.app.storage.paths import workspace_path
 from showrunner.tools.probe import Programs
 from showrunner.ui.quick.window import WindowController
 
-from .conftest import program_statuses
+from .conftest import drawn, program_statuses
 from .test_choices import settle
 from .test_discard import _all, _click, _evaluate, _named, _row, _visible
 
@@ -397,10 +397,37 @@ def test_the_library_menu_lists_remove_and_close_with_tips_and_remove_takes_the_
     assert "not listed at all" in entries["Remove from list"].property("tip")
     assert "out of every run" in entries["Exclude"].property("tip")
     assert "Another Show (2018)" in entries["Close folder"].property("tip")
-    # The menu is drawn before the click, which is otherwise sometimes lost.
-    with qtbot.waitSignal(window.frameSwapped):
-        pass
+    # The open menu is drawn before the click: a popup takes a click only once a frame has laid it out. The frames are
+    # asked for, as a wait for the next frame alone may see one drawn before the menu, or none at all.
+    drawn(window, qtbot)
     _click(window, entries["Remove from list"])
+    qtbot.waitUntil(lambda: "Another Show - S01E01.mkv" not in listed(controller))
+    assert load() == []
+
+
+def test_the_library_menu_keeps_its_rows_when_the_place_s_actions_change_while_it_is_open(
+    load: Any, controller: WindowController, folders: tuple[Path, Path], qtbot: QtBot
+) -> None:
+    """Python gives a new list of actions on every change of the place, as when the programs are found while the
+    menu is open: the rows take the new states in place, so the row under the pointer is still there for the click."""
+    _, other = folders
+    load()
+    open_folders(controller, qtbot, *folders)
+    load()
+    window, root = load.window, load.window.contentItem()
+    menu = _named(window, "libraryMenu")
+    index = row(controller, other, "Another Show - S01E01.mkv", up=2)
+    _click(window, _row(root, controller.tree.row_id(index)), Qt.MouseButton.RightButton)
+    qtbot.waitUntil(lambda: bool(menu.property("visible")))
+    queue, remove = _evaluate(menu, "itemAt(5)"), _evaluate(menu, "itemAt(6)")
+    assert (queue.property("text"), queue.property("available")) == ("Add to queue", False)
+    # The programs are checked and the rules read now: the place can be queued.
+    controller.workspace.statuses, controller.workspace.rules_known = program_statuses(), True
+    controller.workspace.batch_changed.emit()
+    assert _evaluate(menu, "itemAt(5)") is queue
+    assert queue.property("available") is True
+    drawn(window, qtbot)
+    _click(window, remove)
     qtbot.waitUntil(lambda: "Another Show - S01E01.mkv" not in listed(controller))
     assert load() == []
 

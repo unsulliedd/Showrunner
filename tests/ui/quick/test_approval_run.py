@@ -120,3 +120,63 @@ def test_apply_holds_the_file_and_approve_and_mux_runs_the_rest(controller: Wind
     assert "Merhaba!" in written[0].read_text(encoding="utf-8")
     (item,) = controller.queue.rows
     assert item["state"] == "done"
+
+
+def test_the_review_tab_counts_a_held_file_while_the_job_still_runs(
+    qapp: QApplication, qtbot: QtBot, tmp_path: Path
+) -> None:
+    """A season's job holds its first file for approval and goes on with the next: the tab counts the first file
+    before the job ends."""
+    root = tmp_path / "media"
+    library = rooted_library(root)
+    items = []
+    for item in library.items:
+        paired = tuple(replace(s, path=root / s.path) for s in item.subtitles)
+        if item.file.path.exists():
+            for subtitle in paired:
+                subtitle.path.write_text(SRT, encoding="utf-8")
+        items.append(replace(item, subtitles=paired))
+    library = replace(library, items=tuple(items))
+    season = sorted(i.file.path for i in library.items if i.file.path.exists())
+    gate = threading.Event()
+
+    read: list[StepWork] = []
+
+    def slow_after_the_first(work: StepWork, cancel: threading.Event | None) -> None:
+        read.append(work)
+        if len(read) > 1:
+            gate.wait(30)  # a long step of a later file
+        copy(work, cancel)
+
+    results = ResultStore(tmp_path / "results")
+    subtitles = SubtitlesStage(results, {StepKind.READ: slow_after_the_first, StepKind.SYNC: copy}, CleanupSets())
+    mux = StandInMux(Path("mkvmerge"), Programs(mkvmerge=Path("mkvmerge")), bin=tmp_path / "bin", results=results)
+    controller = WindowController(
+        statuses=program_statuses,
+        get_program=lambda _id: None,
+        jobs=JobStore(tmp_path / "jobs.sqlite3"),
+        make_pipeline=lambda _statuses: (TracksStage(), subtitles, mux),
+        read=lambda path: next(i.file for i in library.items if i.file.path == path),
+    )
+    try:
+        controller.model.set_library(library)
+        controller.start()
+        qtbot.waitUntil(lambda: controller.programs[0]["state"] != "checking")
+        controller.select(controller.tree.index_of(str(season[0])).parent())
+        qtbot.waitUntil(lambda: not controller.planning)
+        for key, value in (("output", "new-file"), ("sync", "ffsubsync"), ("approval", "every")):
+            controller.set_subtitle_choice(key, value)
+        qtbot.waitUntil(lambda: controller.can_apply)
+        controller.review_screen._results = lambda: results
+        review = controller.review_screen
+        assert review.waiting_count == 0
+        controller.apply()
+        qtbot.waitUntil(lambda: review.waiting_count == 1, timeout=10_000)
+        assert controller.jobs.running
+        gate.set()
+        qtbot.waitUntil(lambda: not controller.jobs.running, timeout=20_000)
+        assert review.waiting_count == len(season)
+    finally:
+        gate.set()
+        controller.stop_jobs()
+        controller.deleteLater()
