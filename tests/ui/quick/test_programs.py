@@ -14,9 +14,10 @@ from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
 from showrunner.app.dependencies import service
-from showrunner.tools.dependencies.detect import DependencyStatus, State
+from showrunner.tools.dependencies.detect import DependencyStatus, Location, State
 from showrunner.tools.dependencies.install import Asset, DownloadPlan, InstallCancelledError
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive
+from showrunner.ui.quick import programs as programs_module
 from showrunner.ui.quick.programs import Programs, row
 from showrunner.ui.quick.window import WindowController
 
@@ -56,6 +57,67 @@ def test_the_first_show_checks_every_program_once(
     assert [r["id"] for r in programs.rows] == [spec.id for spec in SPECS]
     programs.show()
     assert not programs.busy
+
+
+def test_the_silero_row_is_a_bundle_with_no_locate_and_says_why_it_does_not_run(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = SPEC_BY_ID["silero"]
+    monkeypatch.setattr(programs_module, "system_tag", lambda: "cp314-win_amd64")
+    model = Path("tools") / "silero" / "silero_vad.onnx"
+    missing = row(spec, DependencyStatus(spec.id, State.MISSING), False)
+    assert (missing["name"], missing["state"], missing["details"], missing["problem"]) == (
+        "Silero voice detection",
+        "Not found",
+        [],
+        "",
+    )
+    assert (missing["locatable"], missing["downloadable"], missing["download"]) == (False, True, "Download")
+    assert missing["unlocks"] == (
+        "Turns on: telling voices from music and effects, for the speech check and holes on every audio track"
+    )
+    found = row(spec, DependencyStatus(spec.id, State.FOUND, model, Location.TOOLS, "6.2"), False)
+    assert found["details"] == [
+        "Silero 6.2 with onnxruntime 1.32.0 · Installed by Showrunner",
+        str(model.parent),
+    ]
+    assert not found["downloadable"]  # loaded, and pinned: only the official page
+    assert row(SPEC_BY_ID["ffmpeg"], DependencyStatus("ffmpeg", State.FOUND, Path("ffmpeg")), False)["downloadable"]
+    other = DependencyStatus(spec.id, State.BROKEN, model, Location.TOOLS, "6.2", "other-system: cp312-win_amd64")
+    broken = row(spec, other, False)
+    assert (broken["state"], broken["details"]) == ("Does not run", [])
+    assert broken["problem"] == "Made for Python 3.12; Showrunner now runs on 3.14"
+    assert (broken["download"], broken["download_kind"]) == ("Download", "primary")
+    failed = row(spec, replace(other, detail="onnxruntime does not load: DLL load failed\nmore"), False)
+    assert failed["problem"] == "onnxruntime does not load: DLL load failed"
+    monkeypatch.setattr(programs_module, "system_tag", lambda: "cp314-win_arm64")
+    elsewhere = row(spec, DependencyStatus(spec.id, State.MISSING), False)
+    assert (elsewhere["state"], elsewhere["details"]) == (
+        "Not found",
+        ["No download for this system (cp314-win_arm64)"],
+    )
+    assert not elsewhere["downloadable"]
+    # Every program that is not a bundle can be located and downloaded as before.
+    assert row(SPEC_BY_ID["ffmpeg"], None, False)["locatable"]
+
+
+def test_a_bundle_asks_once_naming_every_host_it_downloads_from(
+    qapp: QApplication, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assets = (
+        Asset("https://files.pythonhosted.org/packages/w.whl", "w.whl", 17_123_630, "a" * 64),
+        Asset("https://raw.githubusercontent.com/m/silero_vad.onnx", "silero_vad.onnx", 2_327_524, "b" * 64),
+    )
+    plan = DownloadPlan("silero", SPEC_BY_ID["silero"].source.variants[0], "6.2", assets)
+    monkeypatch.setattr(service, "plan_download", lambda spec_id, variant=None: plan)
+    programs = Programs()
+    programs.download("silero", "")
+    qtbot.waitUntil(lambda: bool(programs.question))
+    assert programs.question["text"] == (
+        "Download Silero voice detection 6.2 (19.5 MB) from files.pythonhosted.org and raw.githubusercontent.com "
+        "and install it into Showrunner's tools folder?"
+    )
+    programs.answer(False)
 
 
 def test_a_download_waits_for_a_yes(

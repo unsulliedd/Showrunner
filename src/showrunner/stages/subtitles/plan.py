@@ -86,6 +86,9 @@ class StepKind(StrEnum):
     # The sound read as speech, which a sync against the audio needs. Not a step of `FinishedSubtitle.steps`: only a
     # kind of work a plan can miss (`missing`), where the program that reads the sound is not there.
     AUDIO = "audio"
+    # Not a step either: voices told from music and effects by Silero, which the starts step does where it is
+    # installed, for the holes of a sync and its check on the speech.
+    VOICE = "voice"
     # Not steps either: an AI server that answers, and the model a translation or re-split asks for installed on it.
     AI = "ai"
     MODEL = "model"
@@ -190,6 +193,9 @@ class ReferenceTrack:
     # The place chose a group of audio tracks to read the speech from that this file has none of, so Automatic's is
     # read; the Reference row names such files.
     audio_fallback: bool = False
+    # The starts step also reads the voice map, which the syncs' holes and their check on the speech read in place of
+    # the energy map, on any track.
+    voice: bool = False
 
     @property
     def step(self) -> Step | None:
@@ -593,11 +599,13 @@ def best_fit(audio: bool, syncs: Mapping[SyncEngine, bool] | None = None) -> Syn
 
 
 def checks_speech(reference: ReferenceTrack | None) -> bool:
-    """Whether the syncs against `reference` are checked against the speech: where its speech map is read, from a track
-    with a centre channel. Mixed down from stereo, music and laughter pass for speech often enough that a right sync
-    lies off it in several stretches."""
+    """Whether the syncs against `reference` are checked against the speech: where its speech map is read, by Silero
+    on any track, or by its energy from a track with a centre channel. Mixed down from stereo, music and laughter pass
+    for speech by their energy often enough that a right sync lies off it in several stretches."""
     starts = reference.starts if reference is not None else None
-    return starts is not None and int(dict(starts.settings).get(CHANNELS) or 0) >= CENTRE_FROM
+    if starts is None or reference is None:
+        return False
+    return reference.voice or int(dict(starts.settings).get(CHANNELS) or 0) >= CENTRE_FROM
 
 
 def reads_speech(reference: ReferenceTrack | None) -> bool:
@@ -698,7 +706,8 @@ def _with_starts(
     own = (AUDIO, str(audio.index(chosen))), (CHANNELS, str(channels))
     longest = ((LONGEST_MOVE, value),) if move and (value := settings.get(LONGEST_MOVE)) else ()
     sounds = ((SOUNDS, KEEP),) if move and settings.get(SOUNDS) == KEEP else ()
-    return replace(reference, starts=Step(StepKind.STARTS, settings=(*own, *longest, *sounds)))
+    starts = Step(StepKind.STARTS, settings=(*own, *longest, *sounds))
+    return replace(reference, starts=starts, voice=StepKind.VOICE in available)
 
 
 def speech_track(

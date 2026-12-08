@@ -19,8 +19,8 @@ from PySide6.QtWidgets import QFileDialog
 
 from showrunner.app.dependencies import service
 from showrunner.tools.dependencies.detect import DependencyStatus, State, file_name
-from showrunner.tools.dependencies.install import DownloadPlan, InstallCancelledError
-from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive, DependencySpec
+from showrunner.tools.dependencies.install import OTHER_SYSTEM, DownloadPlan, InstallCancelledError, system_tag
+from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive, DependencySpec, PinnedFiles
 from showrunner.tools.process import ProcessError
 from showrunner.ui.i18n.catalog import tr
 
@@ -37,8 +37,55 @@ def _megabytes(size: int) -> str:
     return tr("common.size_mb", value=f"{size / 1_000_000:,.1f}")
 
 
+def _python(tag: str) -> str:
+    """The Python version of a system tag: `cp314-win_amd64` is 3.14."""
+    digits = tag.split("-", 1)[0].removeprefix("cp").rstrip("t")
+    return f"{digits[0]}.{digits[1:]}" if len(digits) > 1 else tag
+
+
+def _bundle_problem(detail: str) -> str:
+    """Why an installed bundle does not run, in the user's words where the app knows the reason."""
+    made = detail.removeprefix(f"{OTHER_SYSTEM}: ")
+    if made == detail:
+        return detail.splitlines()[0] if detail else ""
+    now = system_tag()
+    if _python(made) != _python(now):
+        return tr("dependencies.bundle.other_python", made=_python(made), now=_python(now))
+    return tr("dependencies.bundle.other_system", made=made, now=now)
+
+
+def _bundle_row(spec: DependencySpec, source: PinnedFiles, status: DependencyStatus | None) -> dict[str, Any]:
+    """A bundle's row: the app's own download only, so no Locate, no search and no build choice; its problem, where
+    it does not run, said on a line of its own."""
+    found = _program_row(spec, status, False)
+    details: list[str] = []
+    problem = ""
+    if status is not None and status.state is State.FOUND and status.path is not None:
+        version = tr("dependencies.bundle_version", version=source.version, runtime=source.runtime)
+        location = tr(f"dependencies.location.{status.location.value}") if status.location else ""
+        details = [tr("dependencies.version_location", version=version, location=location), str(status.path.parent)]
+    elif status is not None and status.state is State.BROKEN:
+        problem = _bundle_problem(status.detail)
+        # Its files are of no use as they are: getting it is a first download, not a repeat.
+        found["download"] = tr("dependencies.download")
+    tag = system_tag()
+    for_system = tag in dict(source.files)
+    if not for_system:
+        details = [tr("dependencies.not_for_system", tag=tag)]
+    # A found bundle is loaded at every start, and on Windows its library then holds the folder a new copy would
+    # replace; its files are pinned, so a second download would bring the same bytes anyway.
+    downloadable = for_system and not (status is not None and status.state is State.FOUND)
+    return found | {"details": details, "problem": problem, "locatable": False, "downloadable": downloadable}
+
+
 def row(spec: DependencySpec, status: DependencyStatus | None, has_user_path: bool) -> dict[str, Any]:
     """What one program's row shows: its state, version and place, what it turns on and its actions."""
+    if isinstance(spec.source, PinnedFiles):
+        return _bundle_row(spec, spec.source, status)
+    return _program_row(spec, status, has_user_path)
+
+
+def _program_row(spec: DependencySpec, status: DependencyStatus | None, has_user_path: bool) -> dict[str, Any]:
     if status is None:
         state, tone = tr("dependencies.state.checking"), "faint"
     elif status.state is State.OUTDATED:
@@ -84,6 +131,9 @@ def row(spec: DependencySpec, status: DependencyStatus | None, has_user_path: bo
             for variant in spec.source.variants
             if len(spec.source.variants) > 1
         ],
+        "problem": "",
+        "locatable": True,
+        "downloadable": True,
     }
 
 
@@ -350,7 +400,12 @@ class Programs(QObject):
 
     def _confirm_download(self, spec: DependencySpec, plan: DownloadPlan) -> None:
         name = tr(spec.name_key)
-        host = urlsplit(plan.assets[0].url).hostname or ""
+        hosts = list(dict.fromkeys(urlsplit(asset.url).hostname or "" for asset in plan.assets))
+        host = (
+            tr("common.list_and", list=tr("common.list_separator").join(hosts[:-1]), last=hosts[-1])
+            if len(hosts) > 1
+            else hosts[0]
+        )
         size = plan.total_size
         values = {"name": name, "version": plan.version, "host": host}
         if plan.variant.archive is Archive.INSTALLER:

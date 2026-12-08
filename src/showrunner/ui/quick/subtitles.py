@@ -62,6 +62,7 @@ from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.languages import LanguagePicker
 from showrunner.ui.quick.preview import (
     NEEDS,
+    VOICE_PROGRAM,
     ai_flagged,
     ai_model,
     audio_text,
@@ -84,6 +85,7 @@ from showrunner.ui.quick.preview import (
     sync_found,
     taken_note,
     translation_found,
+    with_get,
     works_against,
     written_earlier,
 )
@@ -981,20 +983,24 @@ class SubtitleSettings(QObject):
                 report = kept_sync(work, finished) if done else None
                 translated = kept_translation(work, finished) if done else None
                 found = [sync_found(report)] if report is not None else []
-                if work is not None and any(s.kind is StepKind.SYNC for s in finished.steps):
-                    found += [text] if (text := speech_unchecked(work)) else []
                 found += [text] if translated is not None and (text := translation_found(translated)) else []
                 resplit = kept_resplit(work, finished) if done else None
                 if resplit is not None and resplit.finished and (step := resplit_step(finished)) is not None:
                     found.append(resplit_found(step, resplit))
                 quality = kept_quality(work, finished) if done else None
                 found += [text] if quality is not None and (text := quality_found(quality)) else []
+                # Last, so the link that gets voice detection ends the line.
+                syncs = work is not None and any(s.kind is StepKind.SYNC for s in finished.steps)
+                unchecked = speech_unchecked(work) if work is not None and syncs else ""
+                found += [unchecked] if unchecked else []
+                found_text = f" {tr('status.separator')} ".join(found)
                 plan.append(
                     {
                         "code": code(finished.language),
                         "steps": joined,
                         "cannot": tr("common.list_separator").join(reasons),
-                        "found": f" {tr('status.separator')} ".join(found),
+                        "found": found_text,
+                        "rich": with_get(found_text, VOICE_PROGRAM) if unchecked else "",
                         "review": (report is not None and report.needs_look)
                         or ai_flagged(translated, resplit, settings)
                         or flagged(quality, settings),

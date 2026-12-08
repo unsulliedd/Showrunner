@@ -18,6 +18,7 @@ from showrunner.tools.dependencies import install as install_module
 from showrunner.tools.dependencies.detect import DependencyStatus, State, file_name
 from showrunner.tools.dependencies.install import Asset, DownloadPlan
 from showrunner.tools.dependencies.specs import SPEC_BY_ID
+from showrunner.tools.silero import SileroError
 
 
 @pytest.fixture(autouse=True)
@@ -158,3 +159,53 @@ def test_only_programs_found_and_up_to_date_are_handed_on() -> None:
         "ffmpeg": DependencyStatus("ffmpeg", State.MISSING),
     }
     assert service.found_programs(statuses) == {"alass": Path("alass-cli")}
+
+
+def installed_silero(home: Path, tag: str) -> Path:
+    """The Silero folder as an install leaves it, made for `tag`."""
+    spec = SPEC_BY_ID["silero"]
+    folder = tools_dir() / "silero"
+    folder.mkdir(parents=True)
+    (folder / "silero_vad.onnx").write_bytes(b"model")
+    files = {file.name: file.sha256 for file in dict(spec.source.files)[tag]}  # type: ignore[union-attr]
+    (folder / "bundle.json").write_text(json.dumps({"tag": tag, "version": "6.2", "files": files}), encoding="utf-8")
+    return folder
+
+
+def test_silero_is_found_only_where_its_bundle_is_this_systems_and_loads(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = SPEC_BY_ID["silero"]
+    monkeypatch.setattr(install_module, "system_tag", lambda: "cp314-win_amd64")
+    assert service.check(spec).state is State.MISSING
+    # Never searched for elsewhere: a user path is not looked at.
+    service.set_user_path("silero", home)
+    assert service.check(spec).state is State.MISSING
+    folder = installed_silero(home, "cp312-win_amd64")
+    broken = service.check(spec)
+    assert (broken.state, broken.detail) == (State.BROKEN, "other-system: cp312-win_amd64")
+    (folder / "bundle.json").unlink()
+    folder.rename(folder.with_name("old"))
+    installed_silero(home, "cp314-win_amd64")
+    loaded = []
+    monkeypatch.setattr(service, "load_silero", lambda path: loaded.append(path) or "detector")
+    found = service.check(spec)
+    assert (found.state, found.version, found.path) == (State.FOUND, "6.2", folder / "silero_vad.onnx")
+    assert service.silero_from({"silero": found}) == "detector"
+    assert loaded == [folder, folder]
+
+
+def test_silero_that_does_not_load_is_broken_and_hands_on_no_detector(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(install_module, "system_tag", lambda: "cp314-win_amd64")
+    installed_silero(home, "cp314-win_amd64")
+
+    def fails(path: Path) -> None:
+        raise SileroError("onnxruntime does not load: DLL load failed")
+
+    monkeypatch.setattr(service, "load_silero", fails)
+    status = service.check(SPEC_BY_ID["silero"])
+    assert (status.state, status.detail) == (State.BROKEN, "onnxruntime does not load: DLL load failed")
+    assert service.silero_from({"silero": status}) is None
+    assert service.silero_from({}) is None

@@ -62,6 +62,7 @@ from showrunner.tools.cleanit import OCR_EXTRA, OCR_SET, RuleBook, RuleSet
 from showrunner.tools.ocr import READING, installed_languages, model_stamp
 from showrunner.tools.probe import Programs
 from showrunner.tools.recycle import recycle
+from showrunner.tools.silero import SileroVad
 from showrunner.tools.sync import ENGINES, SyncAdapter
 
 StepProgress = Callable[[float], None]  # the fraction of the step done, from 0 to 1
@@ -274,10 +275,14 @@ def sync_runners(
     return {StepKind.SYNC: sync_runner(adapters)}, support
 
 
-def starts_runners(ffmpeg: Path | None) -> dict[StepKind, Runner]:
+def starts_runners(ffmpeg: Path | None, silero: SileroVad | None = None) -> dict[StepKind, Runner]:
     """The engine that moves the reference's starts to the speech, which reads the audio with ffmpeg; none without it,
-    so the plans keep the starts as they are and say why."""
-    return {StepKind.STARTS: starts_runner(ffmpeg)} if ffmpeg is not None else {}
+    so the plans keep the starts as they are and say why. With Silero it also reads the voice map, so the plans have
+    the syncs' holes and checks read it."""
+    if ffmpeg is None:
+        return {}
+    runner = starts_runner(ffmpeg, silero)
+    return {StepKind.STARTS: runner, StepKind.VOICE: runner} if silero is not None else {StepKind.STARTS: runner}
 
 
 def _results() -> ResultStore:
@@ -554,8 +559,8 @@ class SubtitlesStage:
             return ""
 
         reference: Path | None = None
-        # The speech map, where the starts step read one from a centre channel: the results of a sync are checked
-        # against it.
+        # The speech map the results of a sync are checked against and find their holes in: the voice map where the
+        # starts step read one, else the energy map where it read one from a centre channel.
         heard: Path | None = None
         language = work.reference.track.language if work.reference and work.reference.track else None
         if work.reference is not None and (step := work.reference.step) is not None:
@@ -587,25 +592,30 @@ class SubtitlesStage:
                 return StepResult(False, failed)
             reference = synced
         if reads_speech(work.reference) and work.reference is not None and (starts := work.reference.starts):
-            # The speech map is kept by the video's stamp, apart from the move, so it is read from the audio once.
+            # The speech maps are kept by the video's stamp, apart from the move, so the audio is read once.
             speech = store.speech(work)
-            mapped = store.kept(speech, [work.video])
-            if not mapped:
-                speech.unlink(missing_ok=True)
+            voice = store.speech(work, voice=True) if work.reference.voice else None
+            unmapped = [found for found in (speech, voice) if found is not None and not store.kept(found, [work.video])]
+            for found in unmapped:
+                found.unlink(missing_ok=True)
             if reference is None:
-                # The audio is the reference: only its speech map is read, the map being the step's result.
-                given = StepWork(starts, work.video, None, speech, None, None, speech)
+                # The audio is the reference: only its maps are read, the energy map being the step's result.
+                given = StepWork(starts, work.video, None, speech, None, None, speech, speech=voice)
                 if failed := run(given, [work.video], StepKind.STARTS.value):
                     return StepResult(False, failed)
             else:
                 moved = store.starts(work)
-                given = StepWork(starts, work.video, reference, speech, language, None, moved)
+                if unmapped:
+                    # A kept move would skip the step, and with it the map it reads.
+                    moved.unlink(missing_ok=True)
+                given = StepWork(starts, work.video, reference, speech, language, None, moved, speech=voice)
                 if failed := run(given, [work.video, reference], StepKind.STARTS.value):
                     return StepResult(False, failed)
-                if not mapped and speech.is_file():
-                    store.keep(speech, [work.video])
                 reference = moved
-            heard = speech if checks_speech(work.reference) else None
+            for found in unmapped:
+                if found.is_file():
+                    store.keep(found, [work.video])
+            heard = (voice or speech) if checks_speech(work.reference) else None
         settled: set[int] = set()
         for number, finished in enumerate(work.finished):
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the
@@ -619,6 +629,9 @@ class SubtitlesStage:
             for index, step in enumerate(finished.steps):
                 output = store.output(work, finished, index)
                 inputs = [work.video, *([source] if source else []), *([reference] if reference else [])]
+                # A sync is made again against another map, as when voice detection is installed or removed.
+                if step.kind is StepKind.SYNC and heard is not None:
+                    inputs.append(heard)
                 given = StepWork(
                     step,
                     work.video,
@@ -732,6 +745,7 @@ def pipeline(
     ai: AiModels | None = None,
     sync_programs: Mapping[str, Path] | None = None,
     edits: EditsOf | None = None,
+    silero: SileroVad | None = None,
 ) -> tuple[Stage, ...]:
     """The stages in the order they run. A stage whose program is missing is left out, so its features are off
     and nothing else; a new stage is one more entry here. On a file Mux remuxes it writes the header as well and
@@ -742,13 +756,14 @@ def pipeline(
     decide which picture tracks can be read. `ffmpeg` is what syncing against the audio and moving the reference's
     starts to its speech need. `ai` are the AI models while a server answers; without them AI work is left out.
     `sync_programs` are the executables found, by dependency id, of the sync engines that run a program. `edits` gives
-    the plans the user's work on each finished subtitle."""
+    the plans the user's work on each finished subtitle. `silero` is the loaded voice detector, whose map the syncs'
+    holes and checks read on any track; without it they read the energy map of a centre channel."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
     sync, syncs = sync_runners(ffmpeg, sync_programs) if runners is None else ({}, None)
     reading = reading_runners(programs.mkvextract, tesseract)
-    engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg)} if runners is None else runners
+    engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg, silero)} if runners is None else runners
     subtitles = SubtitlesStage(results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits)
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:

@@ -88,6 +88,15 @@ SettingsPage {
                     }
                 }
 
+                // Why a bundle does not run, said in the drop tone.
+                UiText {
+                    Layout.fillWidth: true
+                    visible: card.modelData.problem !== ""
+                    text: card.modelData.problem
+                    color: Theme.drop
+                    font.pixelSize: Theme.text_sm
+                }
+
                 // While the program is checked, its version and place lines are held by pulsing bars, so the card
                 // keeps its height when they arrive.
                 Repeater {
@@ -134,6 +143,7 @@ SettingsPage {
                     spacing: Theme.space_sm
 
                     ActionButton {
+                        visible: card.modelData.locatable
                         text: Strings.t("dependencies.locate")
                         enabled: !page.programs.busy
                         onClicked: page.programs.locate(card.modelData.id)
@@ -148,6 +158,7 @@ SettingsPage {
 
                     ActionButton {
                         objectName: "download_" + card.modelData.id
+                        visible: card.modelData.downloadable
                         kind: card.modelData.download_kind
                         text: card.modelData.download
                         iconName: card.modelData.variants.length > 0 ? "down" : ""

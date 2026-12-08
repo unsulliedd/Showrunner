@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import sys
 import threading
 import urllib.request
 import zipfile
@@ -17,19 +18,22 @@ import pytest
 from showrunner.tools.dependencies import install as install_module
 from showrunner.tools.dependencies.http import InsecureUrlError, _HttpsOnlyRedirects, require_https
 from showrunner.tools.dependencies.install import (
+    OTHER_SYSTEM,
     Asset,
     DigestMismatchError,
     DownloadPlan,
     InstallCancelledError,
     InstallError,
+    NoDownloadError,
     UnsafeArchiveError,
+    bundle_problem,
     download_installer,
     find_variant,
     install,
     resolve,
     tar_program,
 )
-from showrunner.tools.dependencies.specs import SPEC_BY_ID, Archive, DependencySpec, Variant
+from showrunner.tools.dependencies.specs import SPEC_BY_ID, Archive, DependencySpec, PinnedFile, PinnedFiles, Variant
 from showrunner.tools.process import RunResult, run
 
 RELEASES_URL = "https://api.github.com/repos/owner/tool/releases?per_page=30"
@@ -405,3 +409,114 @@ def test_a_7z_entry_escaping_the_folder_is_rejected_before_unpacking(
         install(spec, plan_for(spec, {"tool.7z": b"7z"}, http), tmp_path / "tools", http, Recorder(), threading.Event())
     assert [c[1] for c in calls] == ["-tf"]
     assert leftovers(tmp_path / "tools") == []
+
+
+# A bundle: a wheel and a model, pinned
+
+
+WHEEL = zip_bytes({"onnxruntime/__init__.py": b"", "onnxruntime-9.9.dist-info/METADATA": b"Name: onnxruntime"})
+MODEL = b"model bytes"
+
+
+def bundle_spec(tag: str = "cp314-win_amd64", wheel: bytes = WHEEL, model: bytes = MODEL) -> DependencySpec:
+    files = (
+        PinnedFile("https://files.example/w.whl", "onnxruntime-9.9-w.whl", len(wheel), sha(wheel)),
+        PinnedFile("https://raw.example/silero_vad.onnx", "silero_vad.onnx", len(model), sha(model)),
+    )
+    source = PinnedFiles("6.2", "9.9", ((tag, files),))
+    return DependencySpec("silero", ("silero_vad.onnx",), None, None, None, "https://example", source, ())
+
+
+def bundle_http(wheel: bytes = WHEEL, model: bytes = MODEL) -> FakeHttp:
+    http = FakeHttp()
+    http.files = {"https://files.example/w.whl": wheel, "https://raw.example/silero_vad.onnx": model}
+    return http
+
+
+@pytest.fixture
+def this_system(monkeypatch: pytest.MonkeyPatch) -> str:
+    monkeypatch.setattr(install_module, "system_tag", lambda: "cp314-win_amd64")
+    return "cp314-win_amd64"
+
+
+def test_a_bundle_resolves_to_this_systems_pinned_files_without_the_network(this_system: str) -> None:
+    spec = bundle_spec()
+    plan = resolve(spec, find_variant(spec), FakeHttp())  # a fake with no documents: any lookup would fail
+    assert [(asset.name, asset.sha256) for asset in plan.assets] == [
+        ("onnxruntime-9.9-w.whl", sha(WHEEL)),
+        ("silero_vad.onnx", sha(MODEL)),
+    ]
+    assert (plan.version, plan.total_size) == ("6.2", len(WHEEL) + len(MODEL))
+    with pytest.raises(NoDownloadError) as raised:
+        resolve(bundle_spec("cp312-manylinux_2_28_x86_64"), find_variant(spec), FakeHttp())
+    assert raised.value.tag == this_system
+
+
+def test_a_bundle_installs_the_wheel_unpacked_and_the_model_as_it_is(tmp_path: Path, this_system: str) -> None:
+    spec = bundle_spec()
+    tools = tmp_path / "tools"
+    install(spec, resolve(spec, find_variant(spec), FakeHttp()), tools, bundle_http(), Recorder(), threading.Event())
+    folder = tools / "silero"
+    assert sorted(p.name for p in folder.iterdir()) == [
+        "bundle.json",
+        "onnxruntime",
+        "onnxruntime-9.9.dist-info",
+        "silero_vad.onnx",
+    ]
+    assert (folder / "silero_vad.onnx").read_bytes() == MODEL
+    assert bundle_problem(spec, folder) is None
+    assert leftovers(tools) == ["silero"]
+
+
+@pytest.mark.parametrize("broken", ["wheel", "model", "cancel", "zip"])
+def test_a_bundle_is_installed_whole_or_not_at_all(tmp_path: Path, this_system: str, broken: str) -> None:
+    spec = bundle_spec()
+    tools = tmp_path / "tools"
+    install(spec, resolve(spec, find_variant(spec), FakeHttp()), tools, bundle_http(), Recorder(), threading.Event())
+    before = sorted(p.name for p in (tools / "silero").iterdir())
+    # The next download: one part does not match its pin, it is cancelled, or the wheel is no zip.
+    wheel = b"not a zip" if broken == "zip" else WHEEL
+    pinned = bundle_spec(wheel=wheel)
+    http = bundle_http(
+        wheel=b"other" * 9 if broken == "wheel" else wheel, model=b"other model" if broken == "model" else MODEL
+    )
+    cancel = threading.Event()
+    if broken == "cancel":
+        cancel.set()
+    with pytest.raises(InstallError):
+        install(pinned, resolve(pinned, find_variant(pinned), FakeHttp()), tools, http, Recorder(), cancel)
+    assert sorted(p.name for p in (tools / "silero").iterdir()) == before
+    assert leftovers(tools) == ["silero"]
+
+
+def test_a_bundle_made_for_another_system_or_files_is_not_this_ones(tmp_path: Path, this_system: str) -> None:
+    spec = bundle_spec()
+    folder = tmp_path / "silero"
+    folder.mkdir()
+    assert bundle_problem(spec, folder) == "bundle.json is missing or unreadable"
+    record = {"tag": "cp312-win_amd64", "version": "6.2", "files": {}}
+    (folder / "bundle.json").write_text(json.dumps(record), encoding="utf-8")
+    assert bundle_problem(spec, folder) == f"{OTHER_SYSTEM}: cp312-win_amd64"
+    record = {"tag": this_system, "version": "6.2", "files": {"silero_vad.onnx": "0" * 64}}
+    (folder / "bundle.json").write_text(json.dumps(record), encoding="utf-8")
+    assert bundle_problem(spec, folder) == "made from other files than this version pins"
+
+
+def test_the_system_tag_names_python_and_the_system() -> None:
+    tag = install_module.system_tag()
+    assert tag.startswith(f"cp{sys.version_info.major}{sys.version_info.minor}")
+    assert tag.count("-") == 1
+
+
+def test_the_silero_pins_cover_both_systems_and_every_supported_python() -> None:
+    source = SPEC_BY_ID["silero"].source
+    assert isinstance(source, PinnedFiles)
+    tags = dict(source.files)
+    for python in ("cp312", "cp313", "cp314"):
+        for system in ("win_amd64", "manylinux_2_28_x86_64"):
+            wheel, model = tags[f"{python}-{system}"]
+            assert wheel.name == f"onnxruntime-{source.runtime}-{python}-{python}-{system}.whl"
+            assert wheel.url.endswith("/" + wheel.name)
+            assert wheel.url.startswith("https://files.pythonhosted.org/")
+            assert model.url.startswith("https://raw.githubusercontent.com/snakers4/silero-vad/")
+            assert len(wheel.sha256) == len(model.sha256) == 64

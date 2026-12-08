@@ -145,16 +145,27 @@ def test_best_fit_is_never_greyed_and_the_file_list_names_the_engine_that_runs(
     controller.deleteLater()
 
 
-def test_a_sync_whose_speech_has_no_centre_channel_says_it_is_not_checked() -> None:
+def test_a_sync_whose_speech_has_no_centre_channel_says_it_is_not_checked_where_silero_is_missing() -> None:
     paired = SubtitleFile(Path("a.tr.srt"), Language("tur"))
     tracks = TracksOptions(add_paired=[PairedFile.of(paired)])
 
-    def plan(channels: int) -> SubtitlePlan:
+    def plan(channels: int, voice: bool = False) -> SubtitlePlan:
         audio = Track(1, TrackKind.AUDIO, "A_AAC", Language("eng"), audio=AudioProperties(channels))
         english = Track(2, TrackKind.SUBTITLE, "S_TEXT/UTF8", Language("eng"), subtitle=SubtitleProperties())
         video = Track(0, TrackKind.VIDEO, "V_MPEGH/ISO/HEVC", video=VideoProperties(1920, 1080))
         file = MediaFile(Path("a.mkv"), "matroska", tracks=(video, audio, english))
-        return plan_subtitles(MediaItem(None, file, (paired,)), SubtitlesOptions(sync=SyncEngine.ALASS), tracks)  # type: ignore[arg-type]
+        available = set(StepKind) if voice else set(StepKind) - {StepKind.VOICE}
+        options = SubtitlesOptions(sync=SyncEngine.ALASS)
+        return plan_subtitles(MediaItem(None, file, (paired,)), options, tracks, available=available)  # type: ignore[arg-type]
 
-    assert preview.speech_unchecked(plan(2)) == "not checked against the speech: its audio has no centre channel"
+    unchecked = (
+        "not checked against the speech: its audio has no centre channel and Silero voice detection is not installed"
+    )
+    assert preview.speech_unchecked(plan(2)) == unchecked
     assert preview.speech_unchecked(plan(6)) == ""
+    assert preview.speech_unchecked(plan(2, voice=True)) == ""
+
+
+def test_get_it_ends_the_line_as_a_link_and_the_line_stays_plain_text() -> None:
+    rich = preview.with_get("1 < 2 & off", "silero")
+    assert rich == '1 &lt; 2 &amp; off <a href="silero">Get it</a>'

@@ -13,7 +13,7 @@ import pytest
 from tests.stages.subtitles.test_starts import _pcm
 
 from showrunner.app.jobs.preview import preview
-from showrunner.app.jobs.results import ResultStore
+from showrunner.app.jobs.results import ResultStore, _digest
 from showrunner.app.jobs.run import create_job
 from showrunner.app.jobs.stages import CleanupSets, SubtitlesStage, TracksStage, starts_runners, subtitle_phases
 from showrunner.app.jobs.store import JobStore
@@ -173,3 +173,66 @@ def test_a_map_from_a_track_with_no_centre_channel_checks_no_sync(setup) -> None
     plan = apply(stage, item, profile)
     assert stage.results.starts_report(plan) is not None  # the starts move against it all the same
     assert engines.heard == [None]
+
+
+class Silero:
+    """Hears a voice everywhere, so its map is told apart from the energy map by what it holds."""
+
+    def __init__(self) -> None:
+        self.reads = 0
+
+    def probabilities(self, pcm: bytes, cancel=None) -> list[float]:
+        self.reads += 1
+        return [0.9] * -(-len(pcm) // 1024)
+
+
+def with_silero(stage: SubtitlesStage, engines: Engines, silero: Silero) -> SubtitlesStage:
+    starts = starts_runners(Path("ffmpeg"), silero)  # type: ignore[arg-type]
+    runners = {StepKind.READ: engines, StepKind.SYNC: engines, **starts}
+    return SubtitlesStage(stage.results, runners, CleanupSets())
+
+
+def test_with_silero_the_syncs_read_the_voice_map_on_any_track_from_the_same_audio_read(setup) -> None:
+    item, profile, engines, stage, reads = setup
+    silero = Silero()
+    stereo = (*TRACKS[:1], replace(TRACKS[1], audio=AudioProperties(2)), *TRACKS[2:])
+    item = replace(item, file=replace(item.file, tracks=stereo))
+    plan = apply(with_silero(stage, engines, silero), item, profile)
+    assert plan.reference is not None
+    assert plan.reference.voice
+    voice = stage.results.speech(plan, voice=True)
+    assert voice != stage.results.speech(plan)
+    assert engines.heard == [voice]
+    assert all(voice.read_bytes())  # Silero's map, kept apart from the energy map
+    assert (reads, silero.reads) == ([0], 1)
+    # The starts moved on the energy map, as without Silero.
+    assert stage.results.starts_report(plan) == StartsReport(1, pytest.approx(0.3))
+
+
+def test_installing_or_removing_silero_makes_the_maps_and_syncs_again_but_not_the_reads(setup) -> None:
+    item, profile, engines, stage, _reads = setup
+    plan = apply(stage, item, profile)
+    assert engines.heard == [stage.results.speech(plan)]
+    # Installed: the kept move would skip the step, so it runs again to make the voice map; the sync, checked against
+    # another map, runs again too.
+    silero = Silero()
+    plan = apply(with_silero(stage, engines, silero), item, profile)
+    assert silero.reads == 1
+    assert engines.heard[-1] == stage.results.speech(plan, voice=True)
+    assert engines.ran[StepKind.SYNC] == 2
+    # Removed: back on the energy map, the sync made against it before is made again.
+    plan = apply(stage, item, profile)
+    assert engines.heard[-1] == stage.results.speech(plan)
+    assert engines.ran[StepKind.SYNC] == 3
+    assert engines.ran[StepKind.READ] == 1  # the reference is read once all along
+
+
+def test_the_two_maps_are_kept_apart_and_the_energy_map_keeps_its_place(tmp_path: Path, setup) -> None:
+    item, profile, _engines, stage, _reads = setup
+    plan = stage.plan(item, profile).plan
+    assert isinstance(plan, SubtitlePlan)
+    store = ResultStore(tmp_path / "results")
+    assert store.speech(plan) != store.speech(plan, voice=True)
+    assert store.speech(plan).name == store.speech(plan, voice=True).name == "speech.map"
+    # Made of what it was made of before voice detection came, so the energy maps kept then are reused.
+    assert store.speech(plan).parent.name == _digest((str(plan.video), "0", "6", 1))

@@ -9,6 +9,7 @@ ones, skipped this time only.
 
 from __future__ import annotations
 
+import html
 from collections import Counter
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
@@ -286,6 +287,16 @@ def speech_unchecked(plan: SubtitlePlan) -> str:
     if reference is None or reference.starts is None or checks_speech(reference):
         return ""
     return tr("subtitles.sync.found.no_centre")
+
+
+# The program whose bundle checks the syncs on any track.
+VOICE_PROGRAM = "silero"
+
+
+def with_get(text: str, spec_id: str) -> str:
+    """`text` as styled text ending in a "Get it" link to the program `spec_id`, which the views open Settings >
+    Programs on."""
+    return f'{html.escape(text)} <a href="{spec_id}">{html.escape(tr("home.get"))}</a>'
 
 
 def kept_sync(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None) -> SyncReport | None:
@@ -895,6 +906,8 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
                 sentence += f" {tr('status.separator')} {unchecked}"
             look = report is not None and report.needs_look
             line = {**_line("file", "", "", out), "label": tr("preview.detail.sync"), "text": sentence}
+            if unchecked:
+                line["rich"] = with_get(sentence, VOICE_PROGRAM)
             rows.append({**line, "accept": number if look else -1})
         if work is not None and (resplit := resplit_step(finished)) is not None:
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")

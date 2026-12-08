@@ -30,7 +30,7 @@ from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.resplit import REVISION as RESPLIT_REVISION
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
-from showrunner.stages.subtitles.starts import MOVE_REVISION, StartsReport
+from showrunner.stages.subtitles.starts import MOVE_REVISION, VOICE_REVISION, StartsReport
 from showrunner.stages.subtitles.starts import REVISION as SPEECH_REVISION
 from showrunner.stages.subtitles.starts import read_report as read_starts
 from showrunner.stages.subtitles.sync import REVISION as SYNC_REVISION
@@ -39,6 +39,7 @@ from showrunner.stages.subtitles.timing import REVISION as TIMING_REVISION
 from showrunner.stages.subtitles.timing import Fix, read_fixes
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import read_report as read_translation
+from showrunner.tools.dependencies.specs import SILERO_MODEL
 
 KEEP_DAYS = 14
 _RECORD = ".json"
@@ -210,12 +211,15 @@ class ResultStore:
             return None
         return read_starts(self.starts(plan))
 
-    def speech(self, plan: SubtitlePlan) -> Path:
-        """Where the speech map of the audio track the reference's starts are moved against is kept: made once per
-        video and track, whatever reads it, and made again by another way of making it."""
+    def speech(self, plan: SubtitlePlan, voice: bool = False) -> Path:
+        """Where the speech map of the audio track the reference's starts are moved against is kept, or with `voice`
+        its voice map: made once per video and track, whatever reads it, and made again by another way of making it.
+        The two are kept apart by their detector, so neither is ever read as the other."""
         starts = plan.reference.starts if plan.reference is not None else None
         audio = dict(starts.settings) if starts is not None else {}
-        made_of = (str(plan.video), audio.get(AUDIO), audio.get(CHANNELS), SPEECH_REVISION)
+        made_of: tuple[object, ...] = (str(plan.video), audio.get(AUDIO), audio.get(CHANNELS), SPEECH_REVISION)
+        if voice:
+            made_of += ("silero", VOICE_REVISION, SILERO_MODEL.sha256)
         return self.root / _digest(made_of) / "speech.map"
 
     def kept(self, output: Path, inputs: Sequence[Path]) -> bool:

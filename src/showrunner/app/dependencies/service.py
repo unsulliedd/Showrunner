@@ -12,12 +12,14 @@ from showrunner.app.storage.paths import tools_dir
 from showrunner.core.media import MediaFile
 from showrunner.tools.ai import AiError, Backend
 from showrunner.tools.dependencies import install as installer
-from showrunner.tools.dependencies.detect import DependencyStatus, State, detect, version_key
+from showrunner.tools.dependencies.detect import DependencyStatus, Location, State, detect, version_key
 from showrunner.tools.dependencies.http import Http, UrllibHttp
 from showrunner.tools.dependencies.install import DownloadPlan, Progress
-from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, DependencySpec
+from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, DependencySpec, PinnedFiles
 from showrunner.tools.probe import Programs, probe
 from showrunner.tools.process import open_with_shell
+from showrunner.tools.silero import SileroError, SileroVad
+from showrunner.tools.silero import load as load_silero
 
 
 def user_path(spec_id: str) -> Path | None:
@@ -38,9 +40,35 @@ def set_user_path(spec_id: str, path: Path | None) -> None:
 
 def check(spec: DependencySpec, cancel: threading.Event | None = None) -> DependencyStatus:
     """The program as found on this machine; an AI backend's as its server says. Call it off the window's thread."""
+    if isinstance(spec.source, PinnedFiles):
+        return bundle(spec)
     found = detect(spec, tools_dir(), user_path(spec.id), cancel)
     server = next((backend for backend in AI.backends if backend.name == spec.id), None)
     return served(spec, found, server) if server is not None else found
+
+
+def bundle(spec: DependencySpec) -> DependencyStatus:
+    """A bundle as installed into the tools folder, never anywhere else: found where its files are the ones its spec
+    pins for this system and it loads. Loading it once here keeps it loaded for the jobs. The only bundle is Silero
+    voice detection."""
+    folder = tools_dir() / spec.id
+    model = folder / spec.executables[0]
+    if not model.is_file():
+        return DependencyStatus(spec.id, State.MISSING)
+    found = DependencyStatus(
+        spec.id,
+        State.FOUND,
+        model,
+        Location.TOOLS,
+        spec.source.version if isinstance(spec.source, PinnedFiles) else None,
+    )
+    if problem := installer.bundle_problem(spec, folder):
+        return replace(found, state=State.BROKEN, detail=problem)
+    try:
+        load_silero(folder)
+    except SileroError as error:
+        return replace(found, state=State.BROKEN, detail=str(error))
+    return found
 
 
 def served(spec: DependencySpec, found: DependencyStatus, server: Backend) -> DependencyStatus:
@@ -126,6 +154,17 @@ def found_programs(statuses: dict[str, DependencyStatus]) -> dict[str, Path]:
         for spec_id, status in statuses.items()
         if status.state is State.FOUND and status.path is not None
     }
+
+
+def silero_from(statuses: dict[str, DependencyStatus]) -> SileroVad | None:
+    """The voice detector, loaded when its bundle was found; None where it is missing or does not run."""
+    status = statuses.get("silero")
+    if status is None or status.state is not State.FOUND or status.path is None:
+        return None
+    try:
+        return load_silero(status.path.parent)
+    except SileroError:
+        return None
 
 
 def tesseract_from(statuses: dict[str, DependencyStatus]) -> Path | None:

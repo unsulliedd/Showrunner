@@ -10,8 +10,11 @@ import contextlib
 import hashlib
 import json
 import os
+import platform
 import re
 import shutil
+import sys
+import sysconfig
 import tempfile
 import threading
 import zipfile
@@ -22,13 +25,24 @@ from pathlib import Path
 from typing import Any
 
 from showrunner.tools.dependencies.http import Http, InsecureUrlError, require_https
-from showrunner.tools.dependencies.specs import Archive, DependencySpec, GitHubRelease, IndexedRelease, Variant
+from showrunner.tools.dependencies.specs import (
+    Archive,
+    DependencySpec,
+    GitHubRelease,
+    IndexedRelease,
+    PinnedFiles,
+    Variant,
+)
 from showrunner.tools.process import ProcessError, run
 
 _CHUNK = 1 << 20
 _INDEX_LIMIT = 8 << 20
 _INSTALLERS = ".installers"
 _SAFE_NAME = re.compile(r"[\w.\-]+")
+# What a bundle was installed for and from, written last into its folder.
+BUNDLE_RECORD = "bundle.json"
+# The reason of a bundle made for another Python or system, followed by the tag it was made for.
+OTHER_SYSTEM = "other-system"
 
 # Bytes done so far and the total, when the source announces sizes.
 type Progress = Callable[[int, int | None], None]
@@ -48,6 +62,14 @@ class DigestMismatchError(InstallError):
 
 class UnsafeArchiveError(InstallError):
     """An archive entry would land outside the folder it is unpacked into."""
+
+
+class NoDownloadError(InstallError):
+    """A bundle has no files for this Python and system."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__(f"no download for this system ({tag})")
+        self.tag = tag
 
 
 @dataclass(frozen=True, slots=True)
@@ -81,8 +103,26 @@ def find_variant(spec: DependencySpec, variant_id: str | None = None) -> Variant
     raise InstallError(f"{spec.id} has no build {variant_id!r}")
 
 
+def system_tag() -> str:
+    """The Python and system a wheel must be built for, as `cp314-win_amd64` or `cp312-manylinux_2_28_x86_64`; a
+    free-threaded Python adds `t` to its version."""
+    threads = "t" if sysconfig.get_config_var("Py_GIL_DISABLED") else ""
+    python = f"cp{sys.version_info.major}{sys.version_info.minor}{threads}"
+    machine = platform.machine().lower()
+    if sys.platform == "win32" and machine in ("amd64", "x86_64"):
+        system = "win_amd64"
+    elif sys.platform == "linux" and machine == "x86_64":
+        system = "manylinux_2_28_x86_64"
+    else:
+        system = f"{sys.platform}_{machine}"
+    return f"{python}-{system}"
+
+
 def resolve(spec: DependencySpec, variant: Variant, http: Http) -> DownloadPlan:
-    """The newest files of `variant` with their sizes and checksums, as the source publishes them."""
+    """The newest files of `variant` with their sizes and checksums, as the source publishes them; for pinned files,
+    the ones of this system, read from the spec without asking the network."""
+    if isinstance(spec.source, PinnedFiles):
+        return _resolve_pinned(spec, spec.source, variant)
     try:
         if isinstance(spec.source, GitHubRelease):
             return _resolve_github(spec, spec.source, variant, http)
@@ -117,6 +157,32 @@ def _resolve_github(spec: DependencySpec, source: GitHubRelease, variant: Varian
         else:
             return DownloadPlan(spec.id, variant, str(release["tag_name"]), tuple(assets))
     raise InstallError(f"no release of {source.repo} has the files of build {variant.id!r}")
+
+
+def _resolve_pinned(spec: DependencySpec, source: PinnedFiles, variant: Variant) -> DownloadPlan:
+    tag = system_tag()
+    files = dict(source.files).get(tag)
+    if files is None:
+        raise NoDownloadError(tag)
+    assets = tuple(Asset(file.url, file.name, file.size, file.sha256) for file in files)
+    return DownloadPlan(spec.id, variant, source.version, assets)
+
+
+def bundle_problem(spec: DependencySpec, folder: Path) -> str | None:
+    """Why the bundle in `folder` is not the one `spec` pins for this system: none where its record names this
+    system's files; else the reason, for the row of a bundle that does not run."""
+    source = spec.source
+    if not isinstance(source, PinnedFiles):
+        return None
+    try:
+        record = json.loads((folder / BUNDLE_RECORD).read_text(encoding="utf-8"))
+        tag, files = str(record["tag"]), record["files"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return f"{BUNDLE_RECORD} is missing or unreadable"
+    if tag != system_tag():
+        return f"{OTHER_SYSTEM}: {tag}"
+    pinned = {file.name: file.sha256 for file in dict(source.files).get(tag, ())}
+    return None if files == pinned else "made from other files than this version pins"
 
 
 def _resolve_indexed(spec: DependencySpec, source: IndexedRelease, variant: Variant, client: Http) -> DownloadPlan:
@@ -154,9 +220,17 @@ def install(
         content = staging / "content"
         content.mkdir()
         for index, file in enumerate(files):
+            if plan.variant.archive is Archive.BUNDLE and file.suffix != ".whl":
+                os.replace(file, content / file.name)
+                continue
             unpacked = staging / f"unpacked{index}"
-            _extract(file, plan.variant.archive, unpacked, cancel)
-            _merge(_content_root(unpacked), content)
+            kind = Archive.ZIP if plan.variant.archive is Archive.BUNDLE else plan.variant.archive
+            _extract(file, kind, unpacked, cancel)
+            # A wheel's top level is its package and its metadata, both kept.
+            _merge(unpacked if plan.variant.archive is Archive.BUNDLE else _content_root(unpacked), content)
+        if plan.variant.archive is Archive.BUNDLE:
+            record = {"tag": system_tag(), "version": plan.version, "files": {a.name: a.sha256 for a in plan.assets}}
+            (content / BUNDLE_RECORD).write_text(json.dumps(record), encoding="utf-8")
         target = tools_dir / spec.id
         previous = staging / "previous"
         try:

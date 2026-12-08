@@ -20,8 +20,15 @@ from showrunner.core.track import AudioProperties, ObjectAudio
 from showrunner.stages.subtitles import NoStarts, ReferenceKind, Step, StepKind, SubtitlesOptions, SyncEngine
 from showrunner.stages.subtitles import starts as starts_module
 from showrunner.stages.subtitles.options import Reference
-from showrunner.stages.subtitles.plan import checks_speech, plan_subtitles, speech_track
-from showrunner.stages.subtitles.starts import StartsReport, move_starts, read_report, speech_map, starts_runner
+from showrunner.stages.subtitles.plan import checks_speech, plan_subtitles, reads_speech, speech_track
+from showrunner.stages.subtitles.starts import (
+    StartsReport,
+    move_starts,
+    read_report,
+    speech_map,
+    starts_runner,
+    voice_map,
+)
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.stages.tracks import KindTest, PairedFile, PlannedTrack, TrackMatch, TracksOptions
 
@@ -227,14 +234,38 @@ def test_the_audio_as_the_reference_reads_only_its_speech_map_whatever_the_place
     assert (no_ffmpeg.starts, no_ffmpeg.no_starts) == (None, None)
 
 
-def test_a_speech_map_from_a_track_with_no_centre_channel_checks_no_sync(b: SimpleNamespace) -> None:
+def test_a_speech_map_from_a_track_with_no_centre_channel_checks_no_sync_without_voice_detection(
+    b: SimpleNamespace,
+) -> None:
     stereo = replace(b.audio(1), audio=AudioProperties(2))
-    reference = plan_subtitles(_item(b, stereo), SYNC, ADD).reference
+    no_voice = set(StepKind) - {StepKind.VOICE}
+    reference = plan_subtitles(_item(b, stereo), SYNC, ADD, available=no_voice).reference
     assert reference is not None
     assert reference.starts is not None  # the starts still move against it
+    assert not reference.voice
     assert not checks_speech(reference)
-    assert checks_speech(plan_subtitles(_item(b, b.audio(1)), SYNC, ADD).reference)
+    assert checks_speech(plan_subtitles(_item(b, b.audio(1)), SYNC, ADD, available=no_voice).reference)
     assert not checks_speech(None)
+
+
+def test_voice_detection_checks_the_syncs_on_any_track(b: SimpleNamespace) -> None:
+    for channels in (1, 2, 6):
+        track = replace(b.audio(1), audio=AudioProperties(channels))
+        reference = plan_subtitles(_item(b, track), SYNC, ADD).reference
+        assert reference is not None
+        assert reference.voice
+        assert checks_speech(reference)
+    # The audio as the reference reads the maps on stereo too, since they now check its syncs.
+    audio = SubtitlesOptions(sync=SyncEngine.FFSUBSYNC, reference=Reference(ReferenceKind.AUDIO))
+    stereo = _item(b, replace(b.audio(1), audio=AudioProperties(2)))
+    assert reads_speech(plan_subtitles(stereo, audio, ADD).reference)
+    no_voice = set(StepKind) - {StepKind.VOICE}
+    assert not reads_speech(plan_subtitles(stereo, audio, ADD, available=no_voice).reference)
+    # Where the starts are kept as they are, no map is read, so no voice either.
+    kept = SubtitlesOptions(sync=SyncEngine.FFSUBSYNC, reference_settings={"starts": "as-they-are"})
+    reference = plan_subtitles(_item(b, b.audio(1)), kept, ADD).reference
+    assert reference is not None
+    assert (reference.starts, reference.voice) == (None, False)
 
 
 def test_a_paired_reference_moves_its_starts_after_its_sync(b: SimpleNamespace) -> None:
@@ -308,3 +339,75 @@ def test_a_chosen_audio_group_is_read_and_a_file_without_it_falls_back(b: Simple
     fallen = plan_subtitles(item, replace(SYNC, speech_audio=dts), ADD).reference
     assert fallen is not None
     assert fallen.audio_fallback
+
+
+def test_the_voice_map_follows_silero_from_0_5_down_to_0_35() -> None:
+    # Windows of 32 ms; a frame takes the window its middle lies in.
+    chances = [0.1, 0.6, 0.4, 0.4, 0.3, 0.45, 0.1]
+    found = voice_map(chances, 22)
+    voiced = [index for index, mark in enumerate(found) if mark]
+    # Speech from the window at 0.6 (frames 3-5) through the two at 0.4 (to frame 12), ending at 0.3; 0.45 alone
+    # never starts it.
+    assert voiced == list(range(3, 13))
+
+
+def test_the_voice_map_drops_runs_shorter_than_30_ms_and_reads_past_the_last_window_as_silence() -> None:
+    # One voiced window lays 3 frames; a lone frame at the edge of the frames counted is dropped.
+    assert voice_map([0.9], 3) == b"\x01\x01\x01"
+    assert voice_map([0.0, 0.0, 0.0, 0.9], 10) == bytes(10)  # the voiced window starts at frame 10, past the end
+    assert voice_map([0.9], 2) == bytes(2)  # 20 ms is a click
+    assert voice_map([], 4) == bytes(4)
+
+
+class _Silero:
+    def __init__(self, chance: float) -> None:
+        self.chance = chance
+        self.reads: list[int] = []
+
+    def probabilities(self, pcm: bytes, cancel=None) -> list[float]:
+        self.reads.append(len(pcm))
+        return [self.chance] * -(-len(pcm) // 1024)
+
+
+def test_one_audio_read_makes_both_maps_and_the_starts_move_on_the_energy_map(tmp_path: Path, monkeypatch) -> None:
+    calls = []
+
+    def read_audio(ffmpeg, video, index, channels, output, *, cancel=None) -> None:
+        calls.append(index)
+        output.write_bytes(_pcm((1.0, 20), (1.0, 8000), (3.0, 20)))
+
+    monkeypatch.setattr(starts_module, "read_audio", read_audio)
+    work = replace(_work(tmp_path), speech=tmp_path / "voice" / "speech.map")
+    silero = _Silero(0.0)  # Silero hears no voice at all
+    starts_runner(Path("ffmpeg"), silero)(work, None)  # type: ignore[arg-type]
+    assert calls == [1]
+    assert work.reference is not None
+    assert work.speech is not None
+    energy, voice = work.reference.read_bytes(), work.speech.read_bytes()
+    assert len(energy) == len(voice) == 500
+    assert energy[150] == 1
+    assert not any(voice)
+    # The move reads the energy map, whatever the voice map says.
+    assert [round(cue.start, 2) for cue in read_cues(work.output)] == [0.9, 3.0]
+    # Both there: nothing is read again. One gone: the audio is read once more for it alone.
+    starts_runner(Path("ffmpeg"), silero)(work, None)  # type: ignore[arg-type]
+    assert calls == [1]
+    work.speech.unlink()
+    starts_runner(Path("ffmpeg"), silero)(work, None)  # type: ignore[arg-type]
+    assert calls == [1, 1]
+    assert work.reference.read_bytes() == energy
+
+
+def test_without_silero_only_the_energy_map_is_made_and_a_voice_map_cannot_be_asked_for(
+    tmp_path: Path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        starts_module, "read_audio", lambda *a, **k: a[4].write_bytes(_pcm((1.0, 20), (1.0, 8000), (3.0, 20)))
+    )
+    work = _work(tmp_path)
+    starts_runner(Path("ffmpeg"))(work, None)
+    assert work.reference is not None
+    assert work.reference.is_file()
+    assert sorted(path.name for path in tmp_path.glob("**/*.map")) == ["speech.map"]
+    with pytest.raises(ValueError, match="Silero"):
+        starts_runner(Path("ffmpeg"))(replace(work, speech=tmp_path / "voice.map"), None)

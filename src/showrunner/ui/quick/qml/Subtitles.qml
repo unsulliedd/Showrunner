@@ -725,11 +725,12 @@ Item {
                                                 }
 
                                                 // Each takes no more than its text needs, so the sync note stays beside
-                                                // the steps; where the line is too long, both wrap.
+                                                // the steps; where the line is too long, both wrap, a file name with no
+                                                // spaces inside itself, so it never runs under the note.
                                                 UiText {
                                                     Layout.fillWidth: true
                                                     Layout.maximumWidth: implicitWidth
-                                                    wrapMode: Text.WordWrap
+                                                    wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                                                     elide: Text.ElideNone
                                                     text: modelData.cannot === "" ? modelData.steps : modelData.steps === "" ? modelData.cannot : modelData.steps + " " + Strings.t("status.separator") + " " + modelData.cannot
                                                     color: modelData.cannot !== "" ? Theme.change : modelData.muted ? Theme.muted : Theme.ink
@@ -744,9 +745,17 @@ Item {
                                                     wrapMode: Text.WordWrap
                                                     elide: Text.ElideNone
                                                     visible: (modelData.found ?? "") !== ""
-                                                    text: modelData.found ?? ""
+                                                    // With a "Get it" link where a program would check it.
+                                                    textFormat: (modelData.rich ?? "") !== "" ? Text.StyledText : Text.PlainText
+                                                    text: (modelData.rich ?? "") !== "" ? modelData.rich : modelData.found ?? ""
+                                                    linkColor: Theme.control
                                                     color: modelData.review ? Theme.change : Theme.faint
                                                     font.pixelSize: Theme.text_xs
+                                                    onLinkActivated: link => app.get_program(link)
+
+                                                    HoverHandler {
+                                                        cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                    }
                                                 }
 
                                                 Item {

@@ -6,6 +6,11 @@ a cue moves whole.
 The speech comes from one audio track, read once per video into a speech map: one mark per 10 ms frame, speech or not,
 by the frame's energy over the track's own noise floor. Measured against WebRTC's voice detector on three episodes, the
 two found the same onsets to a frame; the energy needs no library.
+
+Where Silero voice detection is installed, the same read also makes a voice map: the same marks, from a model that
+tells voices from music and effects. On live action the energy calls the score and the effects speech, so the holes of
+a sync and its check on the speech read the voice map, on any track; the starts stay on the energy map, which they were
+measured on.
 """
 
 from __future__ import annotations
@@ -27,10 +32,13 @@ from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
 from showrunner.stages.subtitles.sounds import sound_only
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.tools.ffmpeg.audio import SAMPLE_RATE, read_audio
+from showrunner.tools.silero import WINDOW, SileroVad
 from showrunner.tools.sync import Setting, SettingKind
 
 # Raised when the speech map is made another way, so maps kept from before are made again.
 REVISION = 1
+# Raised when the voice map is made another way; a new model makes new maps by its own digest.
+VOICE_REVISION = 1
 # Raised when the move is made another way, so references moved before are moved again; the maps stay.
 MOVE_REVISION = 3
 FRAME = 0.01  # seconds a mark of the speech map stands for
@@ -40,6 +48,8 @@ _SAMPLES = round(SAMPLE_RATE * FRAME)
 _OVER_FLOOR = 15.0
 _FLOOR_SHARE = 0.10
 _SHORTEST_RUN = 3
+# As Silero's own speech finder: speech from a window scored 0.5, lasting until one under 0.35.
+_VOICE_ON, _VOICE_OFF = 0.5, 0.35
 # A cue opens in silence where its speech is in none of the 0.25 s before it and the first 0.1 s of it.
 _BEFORE, _AFTER = 0.25, 0.1
 # A cue chained to the line before (which ends within 0.25 s of its start) may open on that line's last sound: where
@@ -86,7 +96,27 @@ def speech_map(pcm: bytes) -> bytes:
     if not sounding:
         return bytes(count)
     threshold = sounding[int(len(sounding) * _FLOOR_SHARE)] + _OVER_FLOOR
-    marks = bytearray(level > threshold for level in levels)
+    return _without_clicks(bytearray(level > threshold for level in levels))
+
+
+def voice_map(chances: Sequence[float], frames: int) -> bytes:
+    """The map of `frames` frames from Silero's chance of speech in each window of the same samples: one byte per
+    frame, 1 where it is speech. A frame takes the window its middle lies in."""
+    voiced = []
+    on = False
+    for chance in chances:
+        on = chance >= (_VOICE_OFF if on else _VOICE_ON)
+        voiced.append(on)
+    marks = bytearray(frames)
+    for index in range(frames):
+        window = (index * _SAMPLES + _SAMPLES // 2) // WINDOW
+        marks[index] = window < len(voiced) and voiced[window]
+    return _without_clicks(marks)
+
+
+def _without_clicks(marks: bytearray) -> bytes:
+    """`marks` without the runs of speech too short to be a voice."""
+    count = len(marks)
     start = None
     for index in range(count + 1):
         on = index < count and marks[index]
@@ -180,24 +210,33 @@ def _after_moved(cues: Sequence[Cue], placed: Sequence[Cue]) -> list[Cue]:
     return found
 
 
-def starts_runner(ffmpeg: Path) -> Runner:
+def starts_runner(ffmpeg: Path, silero: SileroVad | None = None) -> Runner:
     """The runner of the starts step: the reference (`source`) moved against the speech map (`reference`), which is
-    read from the video's audio first where it is not there yet. What the step did is kept beside its result. With no
-    reference to move, for the audio as the reference, only the map is read."""
+    read from the video's audio first where it is not there yet, with the voice map (`speech`) where the step asks
+    for one, from the same read. What the step did is kept beside its result. With no reference to move, for the
+    audio as the reference, only the maps are read."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
         if work.reference is None:
             raise ValueError("the starts step needs the place of its speech map")
+        if work.speech is not None and silero is None:
+            raise ValueError("a voice map needs Silero voice detection")
         settings = dict(work.step.settings)
-        if not work.reference.is_file():
-            work.reference.parent.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=work.reference.parent, ignore_cleanup_errors=True) as scratch:
+        energy, voice = work.reference, work.speech
+        if not energy.is_file() or (voice is not None and not voice.is_file()):
+            energy.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(dir=energy.parent, ignore_cleanup_errors=True) as scratch:
                 pcm = Path(scratch) / "audio.pcm"
                 read_audio(
                     ffmpeg, work.video, int(settings[AUDIO]), int(settings.get(CHANNELS) or 0), pcm, cancel=cancel
                 )
-                found = speech_map(pcm.read_bytes())
-            work.reference.write_bytes(found)
+                samples = pcm.read_bytes()
+            found = speech_map(samples)
+            if not energy.is_file():
+                energy.write_bytes(found)
+            if voice is not None and silero is not None and not voice.is_file():
+                voice.parent.mkdir(parents=True, exist_ok=True)
+                voice.write_bytes(voice_map(silero.probabilities(samples, cancel), len(found)))
         if work.source is None:
             return
         cues = read_cues(work.source, work.language)
