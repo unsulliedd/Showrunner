@@ -36,7 +36,7 @@ from showrunner.tools.sync import Setting, SettingKind
 # The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 6
+REVISION = 7
 # Seconds a word may land from where the sync puts it, beyond the cues its line overlaps: a sync measured right overall
 # was still a cue off locally, and further than this the text is more likely another line's.
 LONGEST_MOVE = 2.5
@@ -407,10 +407,15 @@ def _align(
     found = []
     for cue, start, size in reversed(units):
         ref = refs[cues[cue]]
+        # A cue of no words lends no time either way: a line's end or start is its worded cues', not a mumble's.
         if size:
-            joined = cue > 0 and _said_over(lines[start], refs[cues[cue - 1]], tuning.smallest_overlap)
+            joined = (
+                cue > 0
+                and cues[cue - 1] not in quiet
+                and _said_over(lines[start], refs[cues[cue - 1]], tuning.smallest_overlap)
+            )
         else:
-            joined = start > 0 and _said_over(lines[start - 1], ref, tuning.smallest_overlap)
+            joined = start > 0 and cues[cue] not in quiet and _said_over(lines[start - 1], ref, tuning.smallest_overlap)
         found.append(
             Unit(ref.start, ref.end, first + start, size, cues[cue], lines[min(start, count - 1)].style, joined=joined)
         )
@@ -425,13 +430,17 @@ def _cut_cost(plain: Sequence[str], at: int, opens: bool, breaks: bool, pull: fl
     after opens with one: its translator marked it as taken up again."""
     previous = plain[at - 1].rstrip(_CLOSING)
     shared = shared and not plain[at].startswith(_ELLIPSIS)
+    # A line break of the subtitle's own cue after a trailing ellipsis, before a capital: the translator put another
+    # speaker's line there, not the rest of the sentence.
+    spoken = breaks and previous.endswith(_ELLIPSIS) and _capital(plain[at])
     if (
         not shared
+        and not spoken
         and not plain[at].startswith(_DASHES)
         and (plain[at].startswith(_ELLIPSIS) or previous.endswith(_ELLIPSIS))
     ):
         return _INSIDE * (1 - (_BREAK if breaks or opens else 0.0))
-    if plain[at].startswith(_DASHES) or _ended(previous) or (shared and previous.endswith(_ELLIPSIS)):
+    if plain[at].startswith(_DASHES) or _ended(previous) or spoken or (shared and previous.endswith(_ELLIPSIS)):
         saved = _ENDED
     elif previous.endswith((",", ";", ":")):
         saved = _COMMA
@@ -449,6 +458,12 @@ def _ended(text: str) -> bool:
     """Whether the subtitle's text ends a sentence, which at an ellipsis it does not."""
     text = text.rstrip(_CLOSING)
     return text.endswith(_SENTENCE_ENDS) and not text.endswith(_ELLIPSIS)
+
+
+def _capital(word: str) -> bool:
+    """Whether the word's first letter is a capital: it starts a sentence rather than going on with one."""
+    letter = _LETTERS.search(word)
+    return letter is not None and letter.group()[0].isupper()
 
 
 def _sentences(text: str) -> int:

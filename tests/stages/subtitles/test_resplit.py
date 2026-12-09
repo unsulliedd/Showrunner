@@ -331,8 +331,50 @@ TAILED = [
 def test_a_tail_over_a_cue_of_no_words_joins_the_sentence_it_continues(ellipsis: str, pull: str) -> None:
     lines = [Cue(cue.start, cue.end, cue.text.replace("...", ellipsis)) for cue in TAILED]
     result = by_timing(lines, MUMBLED, Tuning(punctuation=pull)).cues()
-    assert [(cue.start, cue.end) for cue in result] == [(1.0, 3.0), (3.1, 9.1), (9.2, 11.1)]  # the empty cue's time
+    assert [(cue.start, cue.end) for cue in result] == [(1.0, 3.0), (3.1, 6.4), (9.2, 11.1)]  # not the empty cue's
     assert result[1].text == "Eski limanı kurtarmak için siz de\nbunun bir parçası olabilirsiniz."
+
+
+def test_a_line_ends_at_its_last_cue_with_words_not_at_the_mumble_it_is_said_over() -> None:
+    reference = [
+        Cue(64.898, 66.650, "We're gonna do a big tour\ndown in Central America"),
+        Cue(66.775, 70.028, "to help save the rainforest,\nand you can be a part of it."),
+        Cue(70.540, 72.739, "Mrph rmhmhm rm."),
+        Cue(72.864, 74.700, "Sam Porter, you speak\nwhen you're spoken to!"),
+    ]
+    lines = [
+        Cue(66.910, 69.916, "büyük bir Orta Amerika turnesine\nçıkacağız ve siz de bunun bir parçası..."),
+        Cue(70.116, 71.720, "...olabilirsiniz."),
+        Cue(72.900, 74.600, "Sam Porter, konuşmanı\nsöylediğim zaman konuş!"),
+    ]
+    result = by_timing(lines, reference).cues()
+    assert [(cue.start, cue.end) for cue in result] == [(66.775, 70.028), (72.864, 74.700)]
+    assert result[0].text.endswith("bir parçası olabilirsiniz.")
+
+
+def test_another_speakers_line_after_a_trailing_ellipsis_gets_its_own_cue() -> None:
+    reference = [
+        Cue(57.224, 58.767, 'Sam Porter,\nyou say "excuse me"!'),
+        Cue(59.140, 60.269, "Okay."),
+        Cue(60.394, 61.520, "Go ahead."),
+        Cue(61.645, 62.938, "Children, we are\na national choir called"),
+    ]
+    lines = [
+        Cue(56.223, 58.827, "Sam Porter, hemen özür dile...\nTamam."),
+        Cue(59.429, 62.301, "- Devam edin.\n- Bizler Neşeli Çocuklar adında ulusal..."),
+    ]
+    result = by_timing(lines, reference).cues()
+    assert [(cue.start, cue.end) for cue in result] == [
+        (57.224, 58.767),
+        (59.140, 60.269),
+        (60.394, 61.520),
+        (61.645, 62.938),
+    ]
+    assert [cue.text.replace("\n", " ") for cue in result][:3] == [
+        "Sam Porter, hemen özür dile...",
+        "Tamam.",
+        "- Devam edin.",
+    ]
 
 
 @pytest.mark.parametrize("ellipsis", ["...", "…", "...."])
