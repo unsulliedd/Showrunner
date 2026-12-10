@@ -27,9 +27,9 @@ from showrunner.tools.sync.base import (
 )
 
 NAME = "alass"
-_NO_SPLIT = "off"
+NO_SPLIT = "off"
 _SETTINGS = (
-    Setting("splits", SettingKind.CHOICE, "", (_NO_SPLIT,)),  # empty: blocks may move apart
+    Setting("splits", SettingKind.CHOICE, "", (NO_SPLIT,)),  # empty: blocks may move apart
     Setting("split_penalty", SettingKind.NUMBER, "7"),  # what every split costs; higher gives fewer
 )
 # One line for every group of lines moved by the same amount, the amount as [-]H:MM:SS.mmm.
@@ -98,7 +98,7 @@ def _reason(result: RunResult) -> str:
 
 
 def _options(settings: Mapping[str, str]) -> list[str]:
-    if settings.get("splits") == _NO_SPLIT:
+    if settings.get("splits") == NO_SPLIT:
         return ["--no-split"]
     return ["--split-penalty", settings["split_penalty"]] if settings.get("split_penalty") else []
 

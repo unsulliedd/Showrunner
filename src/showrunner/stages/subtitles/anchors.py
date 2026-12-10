@@ -38,8 +38,10 @@ _TRUSTED_SHARE, _TRUSTED_FEWEST = 0.35, 20
 # The usual frame-rate changes, as the rates the subtitle was timed for and the video's: its times are multiplied by
 # the first over the second.
 RATES = ((24.0, 23.976), (25.0, 24.0), (25.0, 23.976))
-# The cheapest stretch must cost this much less, as a share, than the next to be taken.
+# The cheapest stretch must cost this much less, as a share, than the next to be taken, unless the video's own frame
+# rate says which change to 25 frames it is: inside the pieces both fit, each with its own cuts.
 _STRETCH_MARGIN = 0.1
+_SAME_RATE = 0.01  # frames a second apart that are one rate
 _TAGS = re.compile(r"<[^>]*>|\{[^}]*\}")
 _DASH = re.compile(r"^\s*[-–—]\s*", re.MULTILINE)  # noqa: RUF001
 
@@ -69,6 +71,7 @@ class Anchors:
     cuts: tuple[float, ...]  # where each piece after the first starts in the video, in seconds
     trusted: bool  # enough lines found a partner for the sync to act on
     model: str  # the model's digest
+    scale: float = 1.0  # the stretch the pieces were cut under: `stretch` where there is one, else the best fit
 
     @property
     def stretch(self) -> float | None:
@@ -183,41 +186,94 @@ def _kept(offsets: np.ndarray) -> np.ndarray:
     return np.abs(offsets - medians) <= _STRAY
 
 
-def fit(
-    pairs: Sequence[tuple[int, int]], line_starts: Sequence[float], cue_starts: Sequence[float], lines: int
-) -> tuple[tuple[float, float] | None, float, tuple[Piece, ...], int]:
-    """The change to or from 25 frames a second the pairs fit clearly best, if one does; the stretch they fit best,
-    clearly or not, the pieces under it (a drift left in would read as cuts) and how many pairs lie at their level."""
+def steady_runs(
+    pairs: Sequence[tuple[int, int]], line_starts: Sequence[float], cue_starts: Sequence[float], scale: float
+) -> tuple[list[list[tuple[int, float]]], float]:
+    """The pairs at the level of their neighbours, as (line, offset), cut into runs of one level each, the offset being
+    the cue's start less the line's stretched by `scale`; with the cost of that cut."""
     import numpy as np
 
     if not pairs:
-        return None, 1.0, (), 0
-    at = np.array([line_starts[i] for i, _ in pairs])
-    to = np.array([cue_starts[j] for _, j in pairs])
-    tried: list[tuple[float, tuple[float, float]]] = []
-    for rates in ((1.0, 1.0), *RATES, *((b, a) for a, b in RATES)):
-        offsets = to - at * rates[0] / rates[1]
-        kept = offsets[_kept(offsets)]
-        tried.append((_pieces(kept)[1], rates))
-    tried.sort()
-    best = tried[0][0]
-    rates: tuple[float, float] | None = tried[0][1]
-    # Between no change and 24 to 23.976 (0.1 %) the anchors cannot choose (measured); the engines can.
-    if (rates is not None and 25.0 not in rates) or tried[1][0] - best < _STRETCH_MARGIN * max(abs(tried[1][0]), 1e-9):
-        rates = None
-    scale = tried[0][1][0] / tried[0][1][1]
-    offsets = to - at * scale
+        return [], 0.0
+    offsets = np.array([cue_starts[j] for _, j in pairs]) - np.array([line_starts[i] for i, _ in pairs]) * scale
     kept = _kept(offsets)
-    used = [pair for pair, keep in zip(pairs, kept, strict=True) if keep]
-    runs, _ = _pieces(offsets[kept])
-    pieces: list[Piece] = []
-    for number, (first, end) in enumerate(runs):
-        level = float(np.median(offsets[kept][first:end]))
-        # A line between two pieces goes with the nearer paired line.
-        begin = 0 if number == 0 else (used[first - 1][0] + used[first][0]) // 2 + 1
-        last = lines - 1 if number == len(runs) - 1 else (used[end - 1][0] + used[end][0]) // 2
-        pieces.append(Piece(begin, last, round(level, 3)))
-    return rates, scale, tuple(pieces), int(kept.sum())
+    used = [(pair[0], float(offset)) for pair, offset, keep in zip(pairs, offsets, kept, strict=True) if keep]
+    runs, cost = _pieces(offsets[kept])
+    return [used[first:end] for first, end in runs], cost
+
+
+def _rates_tried(
+    pairs: Sequence[tuple[int, int]], line_starts: Sequence[float], cue_starts: Sequence[float]
+) -> list[tuple[float, tuple[float, float]]]:
+    tried = [
+        (steady_runs(pairs, line_starts, cue_starts, rates[0] / rates[1])[1], rates)
+        for rates in ((1.0, 1.0), *RATES, *((b, a) for a, b in RATES))
+    ]
+    return sorted(tried)
+
+
+def fit(
+    pairs: Sequence[tuple[int, int]],
+    line_starts: Sequence[float],
+    cue_starts: Sequence[float],
+    lines: int,
+    frame_rate: float | None = None,
+) -> tuple[tuple[float, float] | None, float, tuple[Piece, ...], int]:
+    """The change to or from 25 frames a second the pairs fit clearly best, if one does; the stretch they fit best,
+    clearly or not, the pieces under it (a drift left in would read as cuts) and how many pairs lie at their level.
+    Where the cheapest is a change to or from 25 frames and the video's `frame_rate` matches the video side of one such
+    change in its direction, that one is taken."""
+    if not pairs:
+        return None, 1.0, (), 0
+    tried = _rates_tried(pairs, line_starts, cue_starts)
+    best_cost, best = tried[0]
+    rates: tuple[float, float] | None = best
+    by_video = [
+        candidate
+        for candidate in (*RATES, *((b, a) for a, b in RATES))
+        if 25.0 in candidate
+        and (candidate[0] == 25.0) == (best[0] == 25.0)
+        and frame_rate is not None
+        and abs(candidate[1] - frame_rate) < _SAME_RATE
+    ]
+    if 25.0 in best and len(by_video) == 1:
+        rates = by_video[0]
+    # Between no change and 24 to 23.976 (0.1 %) the anchors cannot choose (measured); the engines can.
+    elif 25.0 not in best or tried[1][0] - best_cost < _STRETCH_MARGIN * max(abs(tried[1][0]), 1e-9):
+        rates = None
+    scale = (rates or best)[0] / (rates or best)[1]
+    return (
+        rates,
+        scale,
+        pieces(pairs, line_starts, cue_starts, lines, scale),
+        steady_count(pairs, line_starts, cue_starts, scale),
+    )
+
+
+def steady_count(
+    pairs: Sequence[tuple[int, int]], line_starts: Sequence[float], cue_starts: Sequence[float], scale: float
+) -> int:
+    return sum(len(run) for run in steady_runs(pairs, line_starts, cue_starts, scale)[0])
+
+
+def pieces(
+    pairs: Sequence[tuple[int, int]],
+    line_starts: Sequence[float],
+    cue_starts: Sequence[float],
+    lines: int,
+    scale: float,
+) -> tuple[Piece, ...]:
+    """The pieces of the subtitle under `scale`, each with the median level of its pairs; a line between two pieces
+    goes with the nearer paired line."""
+    import numpy as np
+
+    runs, _ = steady_runs(pairs, line_starts, cue_starts, scale)
+    found: list[Piece] = []
+    for number, run in enumerate(runs):
+        begin = 0 if number == 0 else (runs[number - 1][-1][0] + run[0][0]) // 2 + 1
+        last = lines - 1 if number == len(runs) - 1 else (run[-1][0] + runs[number + 1][0][0]) // 2
+        found.append(Piece(begin, last, round(float(np.median([offset for _, offset in run])), 3)))
+    return tuple(found)
 
 
 def anchors(
@@ -226,17 +282,21 @@ def anchors(
     embed: Embed,
     model: str,
     cancel: Callable[[], None] | None = None,
+    frame_rate: float | None = None,
 ) -> Anchors:
-    """The meaning anchors of `lines` (the subtitle) against `cues` (the reference's spoken cues)."""
+    """The meaning anchors of `lines` (the subtitle) against `cues` (the reference's spoken cues), for a video of
+    `frame_rate` frames a second where it is known."""
     line_texts, cue_texts = [text_of(cue) for cue in lines], [text_of(cue) for cue in cues]
     score, kind, _ = scores(line_texts, cue_texts, embed)
     found = align(score, cancel=cancel)
     covered = {i for i, _ in found} | {i + 1 for i, j in found if kind[i, j] == 2}
     alone = tuple(i for i in range(len(lines)) if i not in covered and line_texts[i])
-    rates, scale, pieces, steady = fit(found, [cue.start for cue in lines], [cue.start for cue in cues], len(lines))
+    rates, scale, cut, steady = fit(
+        found, [cue.start for cue in lines], [cue.start for cue in cues], len(lines), frame_rate
+    )
     worded = sum(1 for text in line_texts if text)
     trusted = steady >= max(_TRUSTED_FEWEST, _TRUSTED_SHARE * worded)
-    cuts = tuple(round(lines[piece.first].start * scale + piece.level, 3) for piece in pieces[1:])
+    cuts = tuple(round(lines[piece.first].start * scale + piece.level, 3) for piece in cut[1:])
     return Anchors(
         len(lines),
         len(covered),
@@ -244,10 +304,11 @@ def anchors(
         tuple((i, j, round(float(score[i, j]), 4)) for i, j in found),
         alone,
         rates,
-        pieces,
+        cut,
         cuts,
         trusted,
         model,
+        scale,
     )
 
 
@@ -270,6 +331,7 @@ def read_anchors(path: Path) -> Anchors | None:
             tuple(float(at) for at in raw["cuts"]),
             bool(raw["trusted"]),
             str(raw["model"]),
+            float(raw["scale"]),
         )
     except (OSError, ValueError, KeyError, TypeError, IndexError):
         return None

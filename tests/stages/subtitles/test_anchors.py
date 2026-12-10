@@ -78,10 +78,24 @@ def test_a_file_timed_for_25_frames_against_23976_is_stretched_back() -> None:
     assert found.trusted
 
 
+def test_the_videos_frame_rate_says_which_change_to_25_frames_it_is() -> None:
+    at = episode()
+    lines, reference = cues(range(300), [t * 23.976 / 25 for t in at]), cues(range(300), at)
+    for rate, rates in ((23.976, (25.0, 23.976)), (24.0, (25.0, 24.0))):
+        found = anchors(lines, reference, embed, "digest", frame_rate=rate)
+        assert found.rates == rates
+        assert found.scale == pytest.approx(rates[0] / rates[1])
+    # A rate that matches no change in the subtitle's direction leaves it to the fit.
+    assert anchors(lines, reference, embed, "digest", frame_rate=29.97).rates == (25.0, 23.976)
+
+
 def test_no_change_and_24_to_23976_are_left_to_the_engine() -> None:
     at = episode()
     assert made(cues(range(300), at), cues(range(300), at)).rates is None
-    assert made(cues(range(300), [t / 1.001 for t in at]), cues(range(300), at)).rates is None
+    found = made(cues(range(300), [t / 1.001 for t in at]), cues(range(300), at))
+    assert found.rates is None
+    # The stretch the pieces were cut under is kept all the same.
+    assert min(abs(found.scale - scale) for scale in (1.0, 24 / 23.976, 23.976 / 24)) < 1e-9
 
 
 def test_a_step_in_the_levels_cuts_the_subtitle_where_it_is() -> None:

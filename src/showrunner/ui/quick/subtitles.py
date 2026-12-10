@@ -983,7 +983,7 @@ class SubtitleSettings(QObject):
                 joined = f"{joined} {tr('status.separator')} {note}" if note else joined
                 report = kept_sync(work, finished) if done else None
                 translated = kept_translation(work, finished) if done else None
-                found = [sync_found(report)] if report is not None else []
+                found = [sync_found(report, short=True)] if report is not None else []
                 found += [text] if translated is not None and (text := translation_found(translated)) else []
                 resplit = kept_resplit(work, finished) if done else None
                 if resplit is not None and resplit.finished and (step := resplit_step(finished)) is not None:

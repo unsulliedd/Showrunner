@@ -21,8 +21,9 @@ from typing import TYPE_CHECKING
 
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
-from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, write_anchors
+from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, steady_runs, write_anchors
 from showrunner.stages.subtitles.options import KEEP, SOUNDS
+from showrunner.stages.subtitles.parts import Laid, joined, lay
 from showrunner.stages.subtitles.plan import Step, StepKind
 from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.stages.subtitles.starts import FRAME
@@ -38,13 +39,14 @@ from showrunner.tools.sync import (
     SyncError,
     SyncOutcome,
     SyncRequest,
+    one_shift,
 )
 
 if TYPE_CHECKING:
     import numpy as np
 
 # Raised when the same files and settings give another result or report, so a sync kept from before runs again.
-REVISION = 7
+REVISION = 8
 # The setting every engine has besides its two thresholds: how far a stretch may lie off the speech, in seconds.
 OFF_SPEECH_BEYOND = "off_speech_beyond"
 OFF_SPEECH = 1.0
@@ -55,6 +57,9 @@ JUDGED = frozenset({IN_SYNC_BELOW, UNSURE_BELOW, OFF_SPEECH_BEYOND})
 STRETCH, SEARCH, _STEP = 120.0, 4.0, 0.05
 _OFF_STRETCHES = 2
 _FEWEST = 3.0  # seconds of subtitle a stretch needs to be read at all
+# A part of the subtitle at least this long, read off the speech as a whole, marks the result alone: a shorter one is
+# read but may lie off on a cartoon's continuous talk.
+_WHOLE_PART = 60.0
 # A hole: speech the reference says nothing over, such as a foreign language a disc does not subtitle. A translation
 # may still have lines there, which no engine can match; they are left out of the engine's work and placed after it.
 HOLE_SPEECH = 3.5  # seconds of speech between two spoken reference cues that make a hole
@@ -70,8 +75,10 @@ _ANCHORS = ".anchors.json"
 MEANING_MADE, MEANING_UNCOVERED, MEANING_FAILED = "made", "uncovered", "failed"
 _MOVED = ".moved"
 
-type Stretches = tuple[tuple[float, float], ...]
+type Stretches = tuple[tuple[float, float, float], ...]  # start, end and shift, in seconds
+type Spans = tuple[tuple[float, float], ...]
 type Holes = tuple[tuple[float, float], ...]
+type Parts = tuple[tuple[float, float, float], ...]  # first and last second in the video, and level
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,20 +92,28 @@ class SyncFound:
     unsure: bool  # the engine's own doubt
     length: float  # seconds from the start of the file to the end of the subtitle's last line
     defaults: Mapping[str, str]  # the engine's own thresholds
-    # Every stretch read on the speech map, by its start and the shift that would lay it on the speech, in seconds: of
-    # the engine's result and of the subtitle as it was. Empty where no map was read.
+    # Every stretch read on the speech map, with the shift that would lay it on the speech, in seconds: of the step's
+    # result and of the subtitle as it was. Empty where no map was read.
     moved: Stretches = ()
     kept: Stretches = ()
     # The user took the result as it is; the engine running again writes another result, which drops it.
     accepted: bool = False
     placed: int = 0  # the lines said in a hole, which the engine did not see, placed by the speech
-    unchecked: tuple[float, ...] = ()  # the starts of the stretches that hold a hole, not read on the speech
+    unchecked: Spans = ()  # the stretches that hold a hole, not read on the speech
     # The meaning anchors: empty where they were not looked for; see `MEANING_MADE`.
     meaning: str = ""
     stretch: float = 1.0  # the part of `scale` the anchors applied before the engine
+    # The parts the subtitle was moved in by the meaning anchors, in place of the engine's result; empty where the
+    # engine's result is the step's. `offset` and `scale` stay the engine's.
+    parts: Parts = ()
+    unplaced: int = 0  # the lines with no room in the video, spread between their neighbours
+    largest: float = 0.0  # the largest move of a line, where moved in parts
+    one_shift: bool = False  # the anchors showed parts, but the engine was set to one shift
 
     @property
     def shift(self) -> float:
+        if self.parts:
+            return self.largest
         return SyncOutcome(self.offset, self.scale, length=self.length).shift
 
 
@@ -113,14 +128,17 @@ class SyncReport:
     shift: float  # the largest distance any line was moved by
     in_sync: bool  # the subtitle was already in time, so it is kept as it is
     needs_review: bool  # the engine or the score doubts the result, or it lies off the speech
-    # Where the result lies off the speech: each stretch by its start and the shift that would lay it on the speech, in
-    # seconds. Empty where it lies on it or was not checked.
+    # Where the result lies off the speech: each stretch and the shift that would lay it on the speech, in seconds.
+    # Empty where it lies on it or was not checked.
     off_speech: Stretches = ()
     accepted: bool = False
     placed: int = 0  # the lines placed by the speech in the step's result; none where the subtitle is kept as it was
-    unchecked: tuple[float, ...] = ()  # the starts of the stretches not checked on the speech, for holding a hole
+    unchecked: Spans = ()  # the stretches not checked on the speech, for holding a hole
     meaning: str = ""  # as `SyncFound.meaning`
     stretch: float = 1.0
+    parts: Parts = ()  # as `SyncFound.parts`; none where the subtitle is kept as it was
+    unplaced: int = 0
+    one_shift: bool = False
 
     @property
     def needs_look(self) -> bool:
@@ -158,8 +176,14 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
     in_sync_below, unsure_below = thresholds(found.defaults, settings)
     beyond = _number(settings.get(OFF_SPEECH_BEYOND), OFF_SPEECH)
     in_sync = found.shift < in_sync_below
-    off = tuple(stretch for stretch in (found.kept if in_sync else found.moved) if abs(stretch[1]) > beyond)
-    off = off if len(off) >= _OFF_STRETCHES else ()
+    parts = () if in_sync else found.parts
+    off = tuple(stretch for stretch in (found.kept if in_sync else found.moved) if abs(stretch[2]) > beyond)
+    # One stretch off is common in a right result, unless it is a whole part by itself.
+    whole = {(start, end) for start, end, _ in parts if end - start >= _WHOLE_PART}
+    off = off if len(off) >= _OFF_STRETCHES or any((start, end) in whole for start, end, _ in off) else ()
+    unplaced = 0 if in_sync else found.unplaced
+    # The engine's own doubt judges the engine's result, which a result in parts is not.
+    doubted = not parts and (found.unsure or found.score < unsure_below)
     return SyncReport(
         found.engine,
         found.offset,
@@ -167,59 +191,89 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         found.score,
         found.shift,
         in_sync=in_sync,
-        needs_review=found.unsure or found.score < unsure_below or bool(off),
+        needs_review=doubted or bool(off) or bool(unplaced),
         off_speech=off,
         accepted=found.accepted,
         placed=0 if in_sync else found.placed,
         unchecked=found.unchecked,
         meaning=found.meaning,
         stretch=found.stretch,
+        parts=parts,
+        unplaced=unplaced,
+        one_shift=found.one_shift,
     )
 
 
 def stretches(
-    cues: Sequence[Cue], speech: bytes, holes: Holes = (), *, length: float = STRETCH, search: float = SEARCH
+    cues: Sequence[Cue],
+    speech: bytes,
+    holes: Holes = (),
+    *,
+    length: float = STRETCH,
+    search: float = SEARCH,
+    spans: Spans | None = None,
 ) -> Stretches:
-    """The stretches of `length` seconds of the cues, each with its start and the shift within `search` that best lays
-    its cues on the speech map: the shift at which most frames agree, shown and speech or neither. A stretch with too
-    little subtitle to tell is passed over, and so is one that holds a hole, whose speech no reference cue says."""
+    """The stretches of the cues, each with the shift within `search` that best lays its cues on the speech map: the
+    shift at which most frames agree, shown and speech or neither. The stretches are `spans` where given, else the
+    file in stretches of `length` seconds. A stretch with too little subtitle to tell is passed over, and so is one
+    that holds a hole, whose speech no reference cue says."""
     total, size = len(speech), round(length / FRAME)
     heard = [0, *accumulate(speech)]
     reach, step = round(search / FRAME), round(_STEP / FRAME)
     frames = [(round(cue.start / FRAME), round(cue.end / FRAME)) for cue in cues]
-    passed = set(held(holes, length))
+    if spans is None:
+        passed = set(held(holes, length))
+        spans = tuple(
+            span
+            for begin in range(0, total, size)
+            if (span := (round(begin * FRAME, 2), round((begin + size) * FRAME, 2))) not in passed
+        )
+    else:
+        spans = tuple(span for span in spans if not _holds(holes, span))
 
     def spoken(first: int, last: int) -> int:
         first, last = min(max(first, 0), total), min(max(last, 0), total)
         return heard[last] - heard[first] if first < last else 0
 
     found = []
-    for begin in range(0, total, size):
-        end = begin + size
-        if round(begin * FRAME, 2) in passed:
-            continue
-        spans = [(max(first, begin), min(last, end)) for first, last in frames if first < end and last > begin]
-        if sum(last - first for first, last in spans) < _FEWEST / FRAME:
+    for start, finish in spans:
+        begin, end = round(start / FRAME), round(finish / FRAME)
+        within = [(max(first, begin), min(last, end)) for first, last in frames if first < end and last > begin]
+        if sum(last - first for first, last in within) < _FEWEST / FRAME:
             continue
         # The frames that agree, less what is the same at every shift: twice the speech under the cues, less the
         # speech in the stretch.
         best = max(
             range(-reach, reach + 1, step),
             key=lambda at: (
-                2 * sum(spoken(first + at, last + at) for first, last in spans) - spoken(begin + at, end + at)
+                2 * sum(spoken(first + at, last + at) for first, last in within) - spoken(begin + at, end + at)
             ),
         )
-        found.append((round(begin * FRAME, 2), round(best * FRAME, 2)))
+        found.append((start, finish, round(best * FRAME, 2)))
     return tuple(found)
 
 
-def held(holes: Holes, length: float = STRETCH) -> tuple[float, ...]:
-    """The starts of the stretches of `length` seconds that hold a hole."""
+def held(holes: Holes, length: float = STRETCH) -> Spans:
+    """The stretches of `length` seconds that hold a hole."""
     return tuple(
-        sorted(
-            {round(at * length, 2) for start, end in holes for at in range(int(start // length), ceil(end / length))}
-        )
+        (round(at * length, 2), round((at + 1) * length, 2))
+        for at in sorted({at for start, end in holes for at in range(int(start // length), ceil(end / length))})
     )
+
+
+def windows(parts: Parts) -> Spans:
+    """The stretches a result moved in `parts` is read in: each part in stretches of equal length, at most `STRETCH`,
+    so none reads across a cut."""
+    found: list[tuple[float, float]] = []
+    for start, end, _ in parts:
+        count = max(1, ceil((end - start) / STRETCH))
+        size = (end - start) / count
+        found += [(round(start + k * size, 2), round(start + (k + 1) * size, 2)) for k in range(count)]
+    return tuple(found)
+
+
+def _holds(holes: Holes, span: tuple[float, float]) -> bool:
+    return any(start < span[1] and end > span[0] for start, end in holes)
 
 
 def holes(reference: Sequence[Cue], speech: bytes) -> Holes:
@@ -253,9 +307,9 @@ def hole_lines(cues: Sequence[Cue], speech: bytes, holes: Holes) -> frozenset[in
     if not holes:
         return frozenset()
     whole = stretches(cues, speech, length=len(speech) * FRAME, search=_WHOLE_SEARCH)
-    first = whole[0][1] if whole else 0.0
+    first = whole[0][2] if whole else 0.0
     laid = [replace(cue, start=cue.start + first, end=cue.end + first) for cue in cues]
-    local = dict(stretches(laid, speech, search=_PICK_SEARCH))
+    local = {start: shift for start, _, shift in stretches(laid, speech, search=_PICK_SEARCH)}
     found = set()
     for number, cue in enumerate(laid):
         shift = local.get(cue.start // STRETCH * STRETCH, 0.0)
@@ -264,6 +318,20 @@ def hole_lines(cues: Sequence[Cue], speech: bytes, holes: Holes) -> frozenset[in
         ):
             found.add(number)
     return frozenset(found)
+
+
+def hole_lines_at(cues: Sequence[Cue], found: Anchors, holes: Holes) -> frozenset[int]:
+    """The lines, by number, said in a hole, each laid at the level of its piece of the meaning anchors `found`."""
+    return frozenset(
+        number
+        for piece in found.pieces
+        for number in range(piece.first, piece.last + 1)
+        if any(
+            start - _PICK_MARGIN <= cues[number].start * found.scale + piece.level
+            and cues[number].end * found.scale + piece.level <= end + _PICK_MARGIN
+            for start, end in holes
+        )
+    )
 
 
 def place(cues: Sequence[Cue], others: Sequence[Cue], lines: Collection[int], speech: bytes, holes: Holes) -> list[Cue]:
@@ -320,7 +388,9 @@ def sync_runner(
     work and placed by their neighbours and the speech. With `meaning` (which opens the model whose digest is `model`)
     and a text reference, the subtitle's lines are first paired with the reference's by meaning; where the pairs are
     trusted and show a frame-rate change, the subtitle is stretched by it before the engine, which then looks for no
-    ratio of its own."""
+    ratio of its own; where they show the subtitle made of two parts or more at different levels (another cut of the
+    video), each part is moved by its own level in place of the engine's one result, unless the engine is set to one
+    shift."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
         if work.source is None:
@@ -338,12 +408,15 @@ def sync_runner(
         found_holes: Holes = ()
         lines: frozenset[int] = frozenset()
         meant, stretch = "", 1.0
+        trusted: Anchors | None = None
+        spoken: list[Cue] = []
         progress = work.progress
         with tempfile.TemporaryDirectory(dir=work.output.parent, ignore_cleanup_errors=True) as scratch:
             reference = work.reference
             source = work.source
             if reference is not None:
                 cues = read_cues(reference, work.reference_language)
+                spoken = without_sounds(cues)
                 if speech is not None:
                     found_holes = holes(cues, speech)
                 if meaning is not None:
@@ -353,9 +426,10 @@ def sync_runner(
                         )
                         meant = f"{MEANING_UNCOVERED}:{unknown.alpha3}"
                     else:
-                        found, meant = _paired(work, cues, meaning, model, cancel)
+                        found, meant = _paired(work, spoken, meaning, model, cancel)
                         if found is not None:
                             write_anchors(anchors_path(work.output), found)
+                            trusted = found if found.trusted else None
                             if found.trusted and found.stretch is not None:
                                 stretch = found.stretch
                                 source = Path(scratch) / f"stretched{work.source.suffix}"
@@ -368,7 +442,7 @@ def sync_runner(
                             if progress is not None:
                                 whole = progress
                                 progress = lambda fraction: whole(0.5 + fraction / 2)  # noqa: E731
-                if not keep_sounds and len(spoken := without_sounds(cues)) < len(cues):
+                if not keep_sounds and len(spoken) < len(cues):
                     reference = Path(scratch) / reference.name
                     write_cues(reference, spoken, language=work.reference_language)
             request = SyncRequest(
@@ -382,8 +456,15 @@ def sync_runner(
                 cancel=cancel,
                 stretched=stretch != 1.0,
             )
-            given = read_cues(source, work.language) if speech is not None else []
-            if speech is not None and (lines := hole_lines(given, speech, found_holes)):
+            original = read_cues(work.source, work.language)
+            given = read_cues(source, work.language)
+            if speech is not None:
+                lines = (
+                    hole_lines_at(original, trusted, found_holes)
+                    if trusted is not None
+                    else hole_lines(given, speech, found_holes)
+                )
+            if lines and speech is not None:
                 source = Path(scratch) / work.source.name
                 others = [cue for number, cue in enumerate(given) if number not in lines]
                 write_cues(source, others, like=work.source, language=work.language)
@@ -399,14 +480,38 @@ def sync_runner(
                     outcome = adapter.sync(request)
             else:
                 outcome = adapter.sync(request)
+        laid: Laid | None = None
+        single = False
+        if trusted is not None:
+            # The stretch the pieces fit best, not the engine's: on a file of another cut alass takes 0.999 for none.
+            pairs = [(line, cue) for line, cue, _ in trusted.pairs]
+            starts = [cue.start for cue in original], [cue.start for cue in spoken]
+            groups = joined(steady_runs(pairs, *starts, trusted.scale)[0])
+            single = len(groups) > 1 and one_shift(adapter.name, settings)
+            if len(groups) > 1 and not single:
+                laid = lay(original, groups, trusted.scale, spoken, lines)
+                done = list(laid.cues)
+                if lines and speech is not None:
+                    done = place(original, done, lines, speech, found_holes)
+                if speech is None or _off(done, speech, found_holes) <= _off(
+                    read_cues(moved, work.language), speech, found_holes
+                ):
+                    write_cues(moved, done, like=work.source, language=work.language)
+                else:
+                    laid = None
+        result = read_cues(moved, work.language)
         read: tuple[Stretches, Stretches] = ((), ())
         if speech is not None:
             # The subtitle as it was, not as stretched: kept as it was where it is in sync.
-            original = given if stretch == 1.0 else read_cues(work.source, work.language)
             read = (
-                stretches(read_cues(moved, work.language), speech, found_holes),
+                stretches(result, speech, found_holes, spans=windows(laid.parts) if laid is not None else None),
                 stretches(original, speech, found_holes),
             )
+        unchecked = (
+            held(found_holes)
+            if laid is None
+            else tuple(span for span in windows(laid.parts) if _holds(found_holes, span))
+        )
         found = SyncFound(
             adapter.name,
             outcome.offset,
@@ -417,14 +522,28 @@ def sync_runner(
             {key: value for key, value in adapter.defaults.items() if key in JUDGED},
             *read,
             placed=len(lines),
-            unchecked=held(found_holes),
+            unchecked=unchecked,
             meaning=meant,
             stretch=stretch,
+            parts=laid.parts if laid is not None else (),
+            unplaced=laid.spread if laid is not None else 0,
+            largest=(
+                round(max(abs(after.start - before.start) for after, before in zip(result, original, strict=True)), 3)
+                if laid is not None
+                else 0.0
+            ),
+            one_shift=single,
         )
         _write(work.output, found)
         settle(work.output, work.source, dict(work.step.settings))
 
     return run
+
+
+def _off(cues: Sequence[Cue], speech: bytes, found_holes: Holes) -> float:
+    """How far, in all, the stretches of `cues` lie off the speech. A result in parts that lies further off than the
+    engine's has a part wrong; on files whose truth is known the parts never lay further off."""
+    return sum(abs(shift) for *_, shift in stretches(cues, speech, found_holes))
 
 
 def _paired(
@@ -450,7 +569,7 @@ def _paired(
         return opened.vectors(texts, cancel, (lambda done: progress(done / 2)) if progress is not None else None)
 
     lines = read_cues(work.source, work.language) if work.source is not None else []
-    return anchors(lines, without_sounds(cues), embed, model, check), MEANING_MADE
+    return anchors(lines, cues, embed, model, check, work.frame_rate), MEANING_MADE
 
 
 def _stretched(cues: Sequence[Cue], stretch: float) -> list[Cue]:
@@ -493,9 +612,9 @@ def accept(output: Path) -> bool:
 def _read(output: Path) -> SyncFound | None:
     try:
         found = json.loads(_report_path(output).read_text(encoding="utf-8"))
-        for name in ("moved", "kept"):
-            found[name] = tuple((float(start), float(shift)) for start, shift in found.get(name, ()))
-        found["unchecked"] = tuple(float(start) for start in found.get("unchecked", ()))
+        for name in ("moved", "kept", "parts"):
+            found[name] = tuple((float(start), float(end), float(value)) for start, end, value in found.get(name, ()))
+        found["unchecked"] = tuple((float(start), float(end)) for start, end in found.get("unchecked", ()))
         return SyncFound(**found)
     except (OSError, ValueError, TypeError, AttributeError):
         return None

@@ -166,3 +166,15 @@ def test_a_subtitle_stretched_already_is_not_given_a_ratio_of_alass_own(fake: Pa
     assert "--disable-fps-guessing" in fake.read_text(encoding="utf-8").splitlines()
     AlassAdapter(PROGRAM, FFMPEG).sync(request(tmp_path))
     assert "--disable-fps-guessing" not in fake.read_text(encoding="utf-8").splitlines()
+
+
+def test_one_shift_is_what_alass_and_lapse_are_set_to_and_nothing_else() -> None:
+    from showrunner.tools.sync import one_shift
+
+    assert one_shift("alass", {"splits": "off"})
+    assert not one_shift("alass", {"splits": ""})
+    assert one_shift("lapse", {"mode": "nosplit"})
+    assert one_shift("lapse", {"mode": "ols"})
+    assert not one_shift("lapse", {"mode": "split"})
+    assert not one_shift("lapse", {})
+    assert not one_shift("ffsubsync", {"splits": "off"})

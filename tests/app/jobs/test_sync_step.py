@@ -192,3 +192,20 @@ def test_the_pipeline_pairs_by_meaning_where_the_bundle_was_found(tmp_path: Path
     runners, _ = sync_runners(None, None, tmp_path)
     assert runners[StepKind.MEANING] is runners[StepKind.SYNC]
     assert StepKind.MEANING not in sync_runners(None)[0]
+
+
+def test_the_sync_is_told_the_videos_frame_rate(setup) -> None:
+    item, profile, _, stage = setup
+    video = replace(TRACKS[0], video=VideoProperties(1920, 1080, 24000 / 1001))
+    item = replace(item, file=replace(item.file, tracks=(video, TRACKS[1])))
+    seen: list[StepWork] = []
+
+    def sync(work: StepWork, cancel: threading.Event | None) -> None:
+        seen.append(work)
+        assert work.source is not None
+        write_cues(work.output, read_cues(work.source))
+
+    stage = replace(stage, runners={**stage.runners, StepKind.SYNC: sync})
+    plan = apply(stage, item, profile)
+    assert plan.frame_rate == pytest.approx(23.976, abs=0.001)
+    assert [work.frame_rate for work in seen] == [plan.frame_rate]

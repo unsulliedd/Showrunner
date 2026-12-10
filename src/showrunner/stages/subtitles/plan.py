@@ -266,6 +266,7 @@ class SubtitlePlan:
     # The place's timing values, whether its Timing row fixes or not: the quality report's limits and the gap the line
     # actions keep come from them.
     timing: Timing = field(default_factory=Timing)
+    frame_rate: float | None = None  # the video's, frames a second, where the scan read it
 
     @property
     def waits(self) -> bool:
@@ -583,8 +584,9 @@ def plan_subtitles(
         if beside
         else tuple(s for s in item.subtitles if s.path not in added and s.path.suffix.casefold() in FORMATS)
     )
+    rate = next((track.video.frame_rate for track in item.file.video_tracks if track.video is not None), None)
     return SubtitlePlan(
-        video, tuple(ready), reference, tuple(cannot), tuple(left_out), not_added, tuple(earlier), timing
+        video, tuple(ready), reference, tuple(cannot), tuple(left_out), not_added, tuple(earlier), timing, rate
     )
 
 

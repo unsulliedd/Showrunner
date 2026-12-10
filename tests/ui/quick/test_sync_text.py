@@ -48,17 +48,41 @@ def test_what_a_sync_found_is_told_in_words() -> None:
     assert sync_found(report(offset=0.5, scale=1.001, shift=1.8)) == "moved +0.50 s and stretched by 1.0010"
     assert sync_found(report(offset=0.1, shift=0.1, in_sync=True)) == "already in sync (0.10 s), kept as it is"
     assert sync_found(report(needs_review=True, score=0.05)) == "moved -2.40 s · needs review: score 0.05"
-    off = report(needs_review=True, off_speech=((720.0, 2.5), (840.0, -1.5)))
+    off = report(needs_review=True, off_speech=((720.0, 840.0, 2.5), (840.0, 960.0, -1.5)))
     assert (
         sync_found(off)
         == "moved -2.40 s · needs review: off the speech at 12:00-14:00 by +2.5 s, 14:00-16:00 by -1.5 s"
     )
-    holes = report(placed=20, unchecked=(600.0, 840.0), needs_review=True, accepted=True)
+    holes = report(placed=20, unchecked=((600.0, 720.0), (840.0, 960.0)), needs_review=True, accepted=True)
     assert sync_found(holes) == (
         "moved -2.40 s · 20 lines placed by the speech · not checked on the speech at 10:00-12:00, 14:00-16:00"
         " · needs review: score 0.40 · accepted"
     )
     assert sync_found(report(placed=1)) == "moved -2.40 s · 1 line placed by the speech"
+
+
+def test_a_sync_moved_in_parts_says_each_part_and_the_file_list_their_count() -> None:
+    three = ((35.0, 683.0, -0.9), (683.4, 875.0, 1.81), (875.5, 1300.0, 4.76))
+    parts = report(parts=three, placed=18, scale=1.0)
+    assert sync_found(parts) == (
+        "moved in 3 parts: -0.90 s, +1.81 s from 11:23, +4.76 s from 14:35 · 18 lines placed by the speech"
+    )
+    assert sync_found(parts, short=True) == "moved in 3 parts"
+    stretched = report(parts=three, scale=25 / 23.976)
+    assert sync_found(stretched).startswith("moved in 3 parts and stretched by 1.0427: -0.90 s, +1.81 s from 11:23")
+    assert sync_found(stretched, short=True) == "moved in 3 parts and stretched by 1.0427"
+    many = report(parts=tuple((k * 100.0, k * 100.0 + 90, k - 9.49) for k in range(15)), scale=25 / 23.976)
+    assert sync_found(many) == "moved in 15 parts and stretched by 1.0427, -9.49 to +4.51 s"
+    # The words of a result in parts that needs review, long and short; the engine's score does not judge it.
+    off = replace(
+        parts, needs_review=True, placed=0, unplaced=3, off_speech=((805.0, 910.0, 1.2), (1200.0, 1300.0, -1.5))
+    )
+    assert sync_found(off) == (
+        "moved in 3 parts: -0.90 s, +1.81 s from 11:23, +4.76 s from 14:35 · needs review: off the speech at "
+        "13:25-15:10 by +1.2 s, 20:00-21:40 by -1.5 s · 3 lines have no place in the video"
+    )
+    assert sync_found(replace(off, off_speech=())).endswith("needs review: 3 lines have no place in the video")
+    assert sync_found(off, short=True) == "moved in 3 parts · needs review"
 
 
 def test_a_sync_against_the_audio_without_its_program_lacks_the_audio_and_another_engine_lacks_itself() -> None:
@@ -178,14 +202,24 @@ def test_what_pairing_by_meaning_gave_the_sync_is_told_in_words() -> None:
     pieces = (Piece(0, 199, -0.6), Piece(200, 349, 1.7), Piece(350, 492, 3.7))
     found = Anchors(493, 485, 426, (), tuple(range(28)), (25.0, 23.976), pieces, (751.4, 1082.0), True, "digest")
     made = report(meaning="made", stretch=25 / 23.976)
-    assert meaning_found(made, found) == (
-        "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 2 cuts found at 12:31 and "
-        "18:02, not fixed yet · 28 lines matched nothing, left where the sync put them",
+    # The cuts are said where the sync acted on them, from its parts.
+    acted = replace(made, parts=((0.0, 751.0, -0.6), (751.4, 1080.0, 1.7), (1082.0, 2800.0, 3.7)))
+    assert meaning_found(acted, found) == (
+        "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 2 cuts at 12:31 and "
+        "18:02 · 28 lines matched nothing, moved with the lines around them",
+        "ink",
+    )
+    many = replace(made, parts=tuple((k * 100.0, k * 100.0 + 90, 0.0) for k in range(15)))
+    assert "· 14 cuts ·" in meaning_found(many, found)[0]
+    # Not acted on: where the engine is set to one shift, said why; where the steps were too small to be cuts, not said.
+    assert meaning_found(replace(made, one_shift=True), found) == (
+        "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 2 cuts at 12:31 and "
+        "18:02, not acted on: the sync is set to one shift · 28 lines matched nothing, left where the sync put them",
         "ink",
     )
     # The rate is said only where it was applied.
     assert meaning_found(report(meaning="made"), replace(found, alone=(), cuts=(751.4,))) == (
-        "Matched by meaning: 485 of 493 lines · 1 cut found at 12:31, not fixed yet",
+        "Matched by meaning: 485 of 493 lines",
         "ink",
     )
     few = replace(found, steady=112, trusted=False)
@@ -200,10 +234,11 @@ def test_what_pairing_by_meaning_gave_the_sync_is_told_in_words() -> None:
     )
     assert meaning_found(report(), None) == ("", "")
     # The file list's narrow column says the counts alone.
-    assert meaning_found(made, found, short=True) == (
+    assert meaning_found(acted, found, short=True) == (
         "Matched by meaning: 485 of 493 · frame rate corrected · 2 cuts",
         "ink",
     )
+    assert meaning_found(made, found, short=True) == ("Matched by meaning: 485 of 493 · frame rate corrected", "ink")
     assert meaning_found(made, few, short=True) == ("Matched by meaning: too few", "faint")
     assert meaning_found(report(meaning="uncovered:haw"), None, short=True)[0] == (
         "Not matched by meaning: language not supported"

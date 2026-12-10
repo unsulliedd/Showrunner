@@ -225,22 +225,30 @@ def moved(cues: list[Cue], by: float, after: float = 0.0) -> list[Cue]:
 
 
 def test_every_stretch_is_read_with_the_shift_back() -> None:
-    assert stretches(LINES, SPEECH) == ((0.0, 0.0), (120.0, 0.0), (240.0, 0.0), (360.0, 0.0))
+    assert stretches(LINES, SPEECH) == (
+        (0.0, 120.0, 0.0),
+        (120.0, 240.0, 0.0),
+        (240.0, 360.0, 0.0),
+        (360.0, 480.0, 0.0),
+    )
     # The second half 2 s late: its two stretches read 2 s back.
-    assert stretches(moved(LINES, 2.0, after=STRETCH * 2), SPEECH)[2:] == ((240.0, -2.0), (360.0, -2.0))
-    assert {shift for _, shift in stretches(moved(LINES, 0.8), SPEECH)} == {-0.8}
+    late = moved(LINES, 2.0, after=STRETCH * 2)
+    assert stretches(late, SPEECH)[2:] == ((240.0, 360.0, -2.0), (360.0, 480.0, -2.0))
+    assert {shift for _, _, shift in stretches(moved(LINES, 0.8), SPEECH)} == {-0.8}
+    # Stretches given as spans are read as given, so one need not cross a cut.
+    assert stretches(late, SPEECH, spans=((0.0, 239.0), (241.0, 480.0))) == ((0.0, 239.0, 0.0), (241.0, 480.0, -2.0))
     # Too little subtitle in a stretch to tell: it is passed over.
     assert stretches([Cue(10.0, 12.0, "one")], SPEECH) == ()
 
 
 def test_a_result_off_the_speech_in_two_stretches_beyond_the_threshold_needs_review() -> None:
-    assert not judge(found(outcome(), moved=((0.0, 2.0), (120.0, 0.5))), {}).needs_review
-    off = ((0.0, 2.0), (120.0, 1.5))
+    assert not judge(found(outcome(), moved=((0.0, 120.0, 2.0), (120.0, 240.0, 0.5))), {}).needs_review
+    off = ((0.0, 120.0, 2.0), (120.0, 240.0, 1.5))
     report = judge(found(outcome(), moved=off), {})
     assert (report.needs_review, report.off_speech) == (True, off)
     assert not judge(found(outcome(), moved=off), {"off_speech_beyond": "1.6"}).needs_review
     # A subtitle in sync is kept as it was, so it is checked as it was.
-    report = judge(found(outcome(0.1), moved=off, kept=((0.0, 0.0), (120.0, 0.0))), {})
+    report = judge(found(outcome(0.1), moved=off, kept=((0.0, 120.0, 0.0), (120.0, 240.0, 0.0))), {})
     assert (report.in_sync, report.needs_review) == (True, False)
 
 
@@ -255,7 +263,7 @@ def test_the_step_checks_its_result_on_the_speech_map(tmp_path: Path) -> None:
     report = read_report(given.output)
     assert report is not None
     assert report.needs_review
-    assert [shift for _, shift in report.off_speech] == [-2.0] * 4
+    assert [shift for _, _, shift in report.off_speech] == [-2.0] * 4
     # Without a map, nothing is checked.
     run(Engine(outcome(0.0)), given)
     report = read_report(given.output)
@@ -379,7 +387,7 @@ def test_the_engine_does_not_see_the_lines_in_a_hole_and_the_step_places_them(tm
     report = read_report(given.output)
     assert report is not None
     # The stretch that holds the hole is not read on the speech.
-    assert (report.placed, report.unchecked, report.needs_review) == (len(IN_HOLE), (STRETCH,), False)
+    assert (report.placed, report.unchecked, report.needs_review) == (len(IN_HOLE), ((STRETCH, 2 * STRETCH),), False)
     # Kept as it was, nothing is placed.
     assert read_report(given.output, {IN_SYNC_BELOW: "5"}).placed == 0  # type: ignore[union-attr]
     # Without a map, the engine gets the subtitle whole.
@@ -500,3 +508,113 @@ def test_no_meaning_model_or_the_audio_as_reference_is_no_pairing(tmp_path: Path
     audio = work(tmp_path / "audio")
     write_cues(audio.source, [Cue(10.0, 12.0, "w1")])
     run_with(Engine(outcome(0.5)), audio, lambda: pytest.fail("opened"))
+
+
+class Alass(Engine):
+    name: ClassVar[str] = "alass"
+
+
+def cut(tmp_path: Path, step: Step | None = None) -> StepWork:
+    """A subtitle made for another cut of the video: its first half 2 s early against the reference, its second half
+    3 s late, the same words in both, at uneven gaps so no shift of a whole gap fits the speech."""
+    starts = [30.0 + 4.0 * k + 0.6 * ((k * 7) % 5) for k in range(200)]
+    reference = tmp_path / "reference.srt"
+    write_cues(reference, [Cue(t, t + 1.5, f"w{k}") for k, t in enumerate(starts)])
+    given = work(tmp_path, reference)
+    levels = [2.0 if k < 100 else -3.0 for k in range(200)]
+    write_cues(
+        given.source, [Cue(t - d, t - d + 1.5, f"w{k}") for k, (t, d) in enumerate(zip(starts, levels, strict=True))]
+    )
+    return replace(given, reference_language=Language("eng"), step=step or given.step)
+
+
+def test_a_subtitle_of_another_cut_is_moved_part_by_part(tmp_path: Path) -> None:
+    given = cut(tmp_path)
+    engine = Engine(outcome(0.5, scale=1.0))
+    run_with(engine, given, lambda: Meaning())
+    assert len(engine.requests) == 1  # the engine still runs
+    result = read_cues(given.output)
+    assert [cue.start for cue in result] == pytest.approx([30.0 + 4.0 * k + 0.6 * ((k * 7) % 5) for k in range(200)])
+    report = read_report(given.output)
+    assert report is not None
+    assert [round(level, 2) for _, _, level in report.parts] == [2.0, -3.0]
+    assert report.parts[1][0] == pytest.approx(430.0)
+    assert (report.offset, report.shift, report.in_sync, report.needs_review) == (0.5, 3.0, False, False)
+
+
+def test_an_engine_set_to_one_shift_keeps_its_result_and_says_so(tmp_path: Path) -> None:
+    step = Step(StepKind.SYNC, engine=SyncEngine.ALASS, settings=(("splits", "off"),))
+    given = cut(tmp_path, step)
+    engine = Alass(outcome(0.5, scale=1.0))
+    given.output.parent.mkdir(parents=True, exist_ok=True)
+    sync_runner({"alass": engine}, lambda: Meaning(), "digest")(given, None)  # type: ignore[arg-type,dict-item]
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.parts, report.one_shift, report.offset) == ((), True, 0.5)
+    assert read_cues(given.output)[0].start == pytest.approx(28.5)
+
+
+def test_a_subtitle_of_one_level_keeps_the_engines_result(tmp_path: Path) -> None:
+    given = drifted(tmp_path, 1.0)
+    run_with(Engine(outcome(0.5, scale=1.0)), given, lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.parts, report.one_shift) == ((), False)
+
+
+def test_a_line_in_a_hole_is_found_at_its_pieces_level() -> None:
+    from showrunner.stages.subtitles.anchors import Anchors, Piece
+    from showrunner.stages.subtitles.sync import hole_lines_at
+
+    given = [Cue(10.0, 11.0, "a"), Cue(20.0, 21.0, "b"), Cue(30.0, 31.0, "c")]
+    found = Anchors(3, 3, 3, (), (), None, (Piece(0, 0, 0.0), Piece(1, 2, 25.0)), (), True, "digest", 1.0)
+    # Line 1 lies at 45 s once moved by its piece, inside the hole; line 2 at 55 s, past it.
+    assert hole_lines_at(given, found, ((40.0, 50.0),)) == frozenset({1})
+
+
+def test_a_result_in_parts_is_judged_by_its_parts_and_not_the_engines_score() -> None:
+    from showrunner.stages.subtitles.sync import windows
+
+    parts = ((0.0, 90.0, 1.0), (90.0, 400.0, -2.0))
+    assert windows(parts) == ((0.0, 90.0), (90.0, 193.33), (193.33, 296.67), (296.67, 400.0))
+    base = found(outcome(score=0.0), parts=parts, largest=2.0)
+    # The engine's doubt judges the engine's result, which this is not.
+    assert not judge(base, {}).needs_review
+    # One window off in a long part is common in a right result; a whole part of a minute or more is not.
+    assert not judge(replace(base, moved=((90.0, 193.33, 2.0),)), {}).needs_review
+    assert judge(replace(base, moved=((0.0, 90.0, 2.0),)), {}).needs_review
+    short = replace(base, parts=((0.0, 40.0, 1.0), (40.0, 400.0, -2.0)), moved=((0.0, 40.0, 2.0),))
+    assert not judge(short, {}).needs_review
+    assert judge(replace(base, unplaced=3), {}).needs_review
+    # The largest move of a line decides whether it was in sync already.
+    assert judge(replace(base, largest=0.1), {}).in_sync
+
+
+def test_a_report_of_the_shape_before_parts_reads_as_none(tmp_path: Path) -> None:
+    output = tmp_path / "out.srt"
+    (tmp_path / "out.srt.sync.json").write_text(
+        '{"engine": "alass", "offset": 1.0, "scale": 1.0, "score": 1.0, "unsure": false, "length": 10.0, '
+        '"defaults": {}, "moved": [[0.0, 0.5]], "kept": [], "unchecked": [120.0]}',
+        encoding="utf-8",
+    )
+    assert read_report(output) is None
+
+
+def test_parts_that_lie_further_off_the_speech_than_the_engines_result_are_not_taken(tmp_path: Path) -> None:
+    given = cut(tmp_path)
+    source = read_cues(given.source)
+    # Speech where the engine puts the lines (the subtitle moved 0.5 s), so its result lies on it and the parts do not.
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(speech_map(*((cue.start + 0.5, cue.end + 0.5) for cue in source), length=900.0))
+    run_with(Engine(outcome(0.5, scale=1.0)), replace(given, speech=speech), lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert report.parts == ()
+    assert read_cues(given.output)[0].start == pytest.approx(source[0].start + 0.5)
+    # Speech where the reference says the lines: the parts lie on it and are taken.
+    reference = read_cues(given.reference)  # type: ignore[arg-type]
+    speech.write_bytes(speech_map(*((cue.start, cue.end) for cue in reference), length=900.0))
+    run_with(Engine(outcome(0.5, scale=1.0)), replace(given, speech=speech), lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert len(report.parts) == 2

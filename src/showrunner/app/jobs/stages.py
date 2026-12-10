@@ -676,6 +676,7 @@ class SubtitlesStage:
                     output,
                     language,
                     speech=heard if step.kind is StepKind.SYNC else None,
+                    frame_rate=work.frame_rate if step.kind is StepKind.SYNC else None,
                 )
                 if failed := run(given, inputs, step.kind.value):
                     return StepResult(False, failed)

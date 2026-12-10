@@ -48,7 +48,7 @@ from showrunner.stages.subtitles.plan import PGS
 from showrunner.stages.subtitles.quality import QualityReport
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.starts import StartsReport
-from showrunner.stages.subtitles.sync import MEANING_FAILED, MEANING_UNCOVERED, STRETCH, SyncReport
+from showrunner.stages.subtitles.sync import MEANING_FAILED, MEANING_UNCOVERED, SyncReport
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.tracks import NO_LANGUAGE, TrackPlan, TracksOptions, is_paired
 from showrunner.tools.mkvtoolnix.propedit import Property
@@ -250,12 +250,21 @@ def clock(seconds: float) -> str:
 
 # A stretch under this is the rounding of a frame rate, not a change worth saying.
 _STRETCH_SHOWN = 0.0004
+# Parts beyond this many are said by their range, and cuts by their count.
+_PARTS_LISTED = 4
 
 
-def sync_found(report: SyncReport) -> str:
-    """What a sync step found, in words: how far it moved the subtitle or that it was already in time, and any doubt."""
+def sync_found(report: SyncReport, short: bool = False) -> str:
+    """What a sync step found, in words: how far it moved the subtitle or that it was already in time, and any doubt.
+    `short` is the form for a narrow column, which says a result in parts by their count only."""
+    separator = f" {tr('status.separator')} "
+    if report.parts and short:
+        found = _parts(report, short=True)
+        return found + separator + tr("subtitles.sync.found.short.review") if report.needs_review else found
     if report.in_sync:
         found = tr("subtitles.sync.found.in_sync", shift=f"{report.shift:.2f}")
+    elif report.parts:
+        found = _parts(report)
     elif abs(report.scale - 1.0) > _STRETCH_SHOWN:
         found = tr("subtitles.sync.found.stretched", offset=f"{report.offset:+.2f}", scale=f"{report.scale:.4f}")
     else:
@@ -264,21 +273,55 @@ def sync_found(report: SyncReport) -> str:
         found += f" {tr('status.separator')} " + tr_plural("subtitles.sync.found.placed", report.placed)
     if report.unchecked:
         spans = ", ".join(
-            tr("subtitles.sync.found.span", start=clock(start), end=clock(start + STRETCH))
-            for start in report.unchecked
+            tr("subtitles.sync.found.span", start=clock(start), end=clock(end)) for start, end in report.unchecked
         )
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.unchecked", stretches=spans)
+    unplaced = tr_plural("subtitles.sync.found.unplaced", report.unplaced) if report.unplaced else ""
     if report.off_speech:
         stretches = ", ".join(
-            tr("subtitles.sync.found.stretch", start=clock(start), end=clock(start + STRETCH), shift=f"{shift:+.1f}")
-            for start, shift in report.off_speech
+            tr("subtitles.sync.found.stretch", start=clock(start), end=clock(end), shift=f"{shift:+.1f}")
+            for start, end, shift in report.off_speech
         )
-        found += f" {tr('status.separator')} " + tr("subtitles.sync.found.off_speech", stretches=stretches)
+        found += separator + tr("subtitles.sync.found.off_speech", stretches=stretches)
+        found += separator + unplaced if unplaced else ""
+    elif unplaced:
+        found += separator + tr("subtitles.sync.found.review_because", reason=unplaced)
     elif report.needs_review:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
     if report.needs_review and report.accepted:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.accepted")
     return found
+
+
+def _parts(report: SyncReport, short: bool = False) -> str:
+    """ "moved in 3 parts: -0.90 s, +1.81 s from 11:23, +4.76 s from 14:35", with the stretch where there is one."""
+    count = len(report.parts)
+    stretched = abs(report.scale - 1.0) > _STRETCH_SHOWN
+    scale = f"{report.scale:.4f}"
+    if short:
+        if stretched:
+            return tr("subtitles.sync.found.short.parts_stretched", count=count, scale=scale)
+        return tr("subtitles.sync.found.short.parts", count=count)
+    if count > _PARTS_LISTED:
+        levels = [level for _, _, level in report.parts]
+        low, high = f"{min(levels):+.2f}", f"{max(levels):+.2f}"
+        key = "subtitles.sync.found.parts_range_stretched" if stretched else "subtitles.sync.found.parts_range"
+        return tr(key, count=count, scale=scale, low=low, high=high)
+    said = ", ".join(
+        tr("subtitles.sync.found.part_from", offset=f"{level:+.2f}", at=clock(start))
+        if number
+        else tr("subtitles.sync.found.part_first", offset=f"{level:+.2f}")
+        for number, (start, _, level) in enumerate(report.parts)
+    )
+    key = "subtitles.sync.found.parts_stretched" if stretched else "subtitles.sync.found.parts"
+    return tr(key, count=count, scale=scale, parts=said)
+
+
+def _cuts(at: Sequence[float]) -> str:
+    """ "2 cuts at 11:23 and 14:35", or the count alone where there are many."""
+    if len(at) > _PARTS_LISTED:
+        return tr("subtitles.sync.meaning.cuts_many", count=len(at))
+    return tr_plural("subtitles.sync.meaning.cuts", len(at), at=_listed([clock(when) for when in at]))
 
 
 def _listed(items: list[str]) -> str:
@@ -313,12 +356,13 @@ def meaning_found(report: SyncReport | None, anchors: Anchors | None, short: boo
     parts = [tr("subtitles.sync.meaning.matched", matched=anchors.matched, lines=anchors.lines)]
     if anchors.rates is not None and report.stretch != 1.0:
         parts.append(tr("subtitles.sync.meaning.rate", timed=_rate(anchors.rates[0]), video=_rate(anchors.rates[1])))
-    if anchors.cuts:
-        parts.append(
-            tr_plural("subtitles.sync.meaning.cuts", len(anchors.cuts), at=_listed([clock(at) for at in anchors.cuts]))
-        )
+    if report.parts:
+        parts.append(_cuts([start for start, _, _ in report.parts[1:]]))
+    elif report.one_shift and anchors.cuts:
+        parts.append(tr("subtitles.sync.meaning.not_acted", cuts=_cuts(anchors.cuts)))
     if anchors.alone:
-        parts.append(tr_plural("subtitles.sync.meaning.alone", len(anchors.alone)))
+        key = "subtitles.sync.meaning.alone_moved" if report.parts else "subtitles.sync.meaning.alone"
+        parts.append(tr_plural(key, len(anchors.alone)))
     return f" {tr('status.separator')} ".join(parts), "ink"
 
 
@@ -334,8 +378,8 @@ def _meaning_short(kind: str, report: SyncReport, anchors: Anchors | None) -> tu
     parts = [tr("subtitles.sync.meaning.short.matched", matched=anchors.matched, lines=anchors.lines)]
     if anchors.rates is not None and report.stretch != 1.0:
         parts.append(tr("subtitles.sync.meaning.short.rate"))
-    if anchors.cuts:
-        parts.append(tr_plural("subtitles.sync.meaning.short.cuts", len(anchors.cuts)))
+    if report.parts:
+        parts.append(tr_plural("subtitles.sync.meaning.short.cuts", len(report.parts) - 1))
     return f" {tr('status.separator')} ".join(parts), "ink"
 
 

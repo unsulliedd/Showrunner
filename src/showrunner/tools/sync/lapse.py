@@ -31,6 +31,8 @@ from showrunner.tools.sync.base import (
 NAME = "lapse"
 _SOLID = "solid"
 _ONE_OFFSET = "nosplit"
+# The modes of one offset for the whole file.
+ONE_SHIFT = frozenset({_ONE_OFFSET, "ols"})
 # The exit code of a verdict short of solid, whose result is still written.
 _NOT_SOLID = 3
 _SETTINGS = (
