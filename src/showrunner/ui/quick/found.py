@@ -24,7 +24,7 @@ from showrunner.app.languages import read_languages, use_languages
 from showrunner.app.library.loader import BackgroundJob
 from showrunner.app.rules import RULES
 from showrunner.tools.dependencies.detect import State
-from showrunner.tools.dependencies.specs import SPEC_BY_ID
+from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS
 from showrunner.ui.i18n.catalog import tr
 from showrunner.ui.quick.jobs import Jobs
 from showrunner.ui.quick.workspace import Statuses, Workspace
@@ -33,11 +33,12 @@ _log = logging.getLogger(__name__)
 
 # The programs the first-run screen shows: the ones that read and write the files.
 SHOWN_PROGRAMS: tuple[str, ...] = ("mkvtoolnix", "ffmpeg")
-# Every program the plans depend on, checked at the start and listed in the status bar with the AI server.
+# The programs listed in the status bar with the AI server: the ones every plan depends on.
 _PLANNED_PROGRAMS: tuple[str, ...] = (*SHOWN_PROGRAMS, "tesseract")
-# Sync engines that run a program: checked with the others, but not listed in the status bar, since each is one choice
-# of several and a missing one is said where it is chosen.
-_SYNC_PROGRAMS: tuple[str, ...] = ("alass", "lapse")
+# The dependencies no job reads, left out of the window's check: the AI servers are asked by `AI` (`check_ai`), and
+# the player is the drawer's. Every other dependency is checked, so one added later reaches the jobs without a list to
+# update here.
+NOT_PLANNED: frozenset[str] = frozenset({"ollama", "llama_cpp", "libmpv"})
 # How often the AI server is asked again while it does not answer.
 AI_RETRY_MS = 30_000
 
@@ -48,7 +49,7 @@ def _planned_with(status: AiStatus | None) -> tuple[str, tuple[str, ...]] | None
 
 
 def check_shown() -> Statuses:
-    return {spec_id: check(SPEC_BY_ID[spec_id]) for spec_id in (*_PLANNED_PROGRAMS, *_SYNC_PROGRAMS)}
+    return {spec.id: check(spec) for spec in SPECS if spec.id not in NOT_PLANNED}
 
 
 class FoundPrograms(QObject):

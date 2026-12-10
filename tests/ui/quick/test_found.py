@@ -17,6 +17,7 @@ from showrunner.app.ai import AiWatch
 from showrunner.app.rules import RuleStore
 from showrunner.tools.ai.base import AiError, ErrorKind
 from showrunner.tools.cleanit import RuleBook
+from showrunner.tools.dependencies.specs import SPECS
 from showrunner.ui.quick import found
 from showrunner.ui.quick import workspace as workspace_module
 from showrunner.ui.quick.engine import build_engine
@@ -32,6 +33,15 @@ def test_the_window_checks_tesseract_too_since_plans_need_it(monkeypatch: pytest
     assert "tesseract" in checked
     # The first-run screen still shows only the programs that read and write the files.
     assert found.SHOWN_PROGRAMS == ("mkvtoolnix", "ffmpeg")
+
+
+def test_the_window_checks_every_dependency_a_job_can_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(found, "check", lambda spec, *args, **kwargs: spec.id)
+    checked: dict[str, Any] = found.check_shown()
+    # A dependency added to the registry is checked unless it is named as one no job reads.
+    assert checked.keys() == {spec.id for spec in SPECS} - found.NOT_PLANNED
+    assert {"tesseract", "alass", "lapse", "silero", "meaning"} <= checked.keys()
+    assert {spec.id for spec in SPECS} >= found.NOT_PLANNED
 
 
 class Server:
