@@ -21,6 +21,7 @@ from showrunner.app.dependencies import service
 from showrunner.tools.dependencies.detect import DependencyStatus, State, file_name
 from showrunner.tools.dependencies.install import OTHER_SYSTEM, DownloadPlan, InstallCancelledError, system_tag
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive, DependencySpec, PinnedFiles
+from showrunner.tools.meaning.model import TOKENIZERS_VERSION
 from showrunner.tools.process import ProcessError
 from showrunner.ui.i18n.catalog import tr
 
@@ -61,7 +62,12 @@ def _bundle_row(spec: DependencySpec, source: PinnedFiles, status: DependencySta
     details: list[str] = []
     problem = ""
     if status is not None and status.state is State.FOUND and status.path is not None:
-        version = tr("dependencies.bundle_version", version=source.version, runtime=source.runtime)
+        version = tr(
+            f"dependencies.bundle_version.{spec.id}",
+            version=source.version,
+            runtime=source.runtime,
+            tokenizers=TOKENIZERS_VERSION,
+        )
         location = tr(f"dependencies.location.{status.location.value}") if status.location else ""
         details = [tr("dependencies.version_location", version=version, location=location), str(status.path.parent)]
     elif status is not None and status.state is State.BROKEN:
@@ -412,6 +418,8 @@ class Programs(QObject):
             text = tr("dependencies.confirm_installer", size=_megabytes(size or 0), **values)
         elif size is None:
             text = tr("dependencies.confirm_download_unknown", **values)
+        elif not plan.version:
+            text = tr("dependencies.confirm_download_plain", size=_megabytes(size), **values)
         else:
             text = tr("dependencies.confirm_download", size=_megabytes(size), **values)
         self._message = ""
@@ -449,7 +457,8 @@ class Programs(QObject):
 
     def _on_installed(self, spec: DependencySpec, status: DependencyStatus) -> None:
         self._show({spec.id: status})
-        self._say(tr("dependencies.installed", name=tr(spec.name_key), version=status.version or ""), "add")
+        key = "dependencies.installed" if status.version else "dependencies.installed_plain"
+        self._say(tr(key, name=tr(spec.name_key), version=status.version or ""), "add")
 
     def _offer_installer(self, spec: DependencySpec, path: Path) -> None:
         name = tr(spec.name_key)

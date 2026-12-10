@@ -169,3 +169,46 @@ def test_a_sync_whose_speech_has_no_centre_channel_says_it_is_not_checked_where_
 def test_get_it_ends_the_line_as_a_link_and_the_line_stays_plain_text() -> None:
     rich = preview.with_get("1 < 2 & off", "silero")
     assert rich == '1 &lt; 2 &amp; off <a href="silero">Get it</a>'
+
+
+def test_what_pairing_by_meaning_gave_the_sync_is_told_in_words() -> None:
+    from showrunner.stages.subtitles.anchors import Anchors, Piece
+    from showrunner.ui.quick.preview import meaning_found
+
+    pieces = (Piece(0, 199, -0.6), Piece(200, 349, 1.7), Piece(350, 492, 3.7))
+    found = Anchors(493, 485, 426, (), tuple(range(28)), (25.0, 23.976), pieces, (751.4, 1082.0), True, "digest")
+    made = report(meaning="made", stretch=25 / 23.976)
+    assert meaning_found(made, found) == (
+        "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 2 cuts found at 12:31 and "
+        "18:02, not fixed yet · 28 lines matched nothing, left where the sync put them",
+        "ink",
+    )
+    # The rate is said only where it was applied.
+    assert meaning_found(report(meaning="made"), replace(found, alone=(), cuts=(751.4,))) == (
+        "Matched by meaning: 485 of 493 lines · 1 cut found at 12:31, not fixed yet",
+        "ink",
+    )
+    few = replace(found, steady=112, trusted=False)
+    assert meaning_found(made, few) == ("Matched by meaning: only 112 of 493 lines, too few to use", "faint")
+    assert meaning_found(report(meaning="uncovered:haw"), None) == (
+        "Not matched by meaning: the model does not support Hawaiian",
+        "faint",
+    )
+    assert meaning_found(report(meaning="failed:out of memory"), None) == (
+        "Not matched by meaning: the model could not be opened (out of memory). It tries again on the next run.",
+        "danger",
+    )
+    assert meaning_found(report(), None) == ("", "")
+    # The file list's narrow column says the counts alone.
+    assert meaning_found(made, found, short=True) == (
+        "Matched by meaning: 485 of 493 · frame rate corrected · 2 cuts",
+        "ink",
+    )
+    assert meaning_found(made, few, short=True) == ("Matched by meaning: too few", "faint")
+    assert meaning_found(report(meaning="uncovered:haw"), None, short=True)[0] == (
+        "Not matched by meaning: language not supported"
+    )
+    assert meaning_found(report(meaning="failed:out of memory"), None, short=True) == (
+        "Not matched by meaning: model not opened",
+        "danger",
+    )

@@ -5,6 +5,7 @@ from __future__ import annotations
 import sys
 import threading
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -158,3 +159,10 @@ def test_irregular_subrip_cues_reach_alass_in_their_regular_form(fake: Path, tmp
         "",
         "",
     ]
+
+
+def test_a_subtitle_stretched_already_is_not_given_a_ratio_of_alass_own(fake: Path, tmp_path: Path) -> None:
+    AlassAdapter(PROGRAM, FFMPEG).sync(replace(request(tmp_path), stretched=True))
+    assert "--disable-fps-guessing" in fake.read_text(encoding="utf-8").splitlines()
+    AlassAdapter(PROGRAM, FFMPEG).sync(request(tmp_path))
+    assert "--disable-fps-guessing" not in fake.read_text(encoding="utf-8").splitlines()

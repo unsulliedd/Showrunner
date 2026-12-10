@@ -737,24 +737,49 @@ Item {
                                                     font.pixelSize: Theme.text_sm
                                                 }
 
-                                                // What the last sync of this subtitle found, kept by the run.
-                                                UiText {
-                                                    objectName: "syncFound"
+                                                // The sync's note, and what pairing by meaning gave it on the line under.
+                                                ColumnLayout {
                                                     Layout.fillWidth: true
-                                                    Layout.maximumWidth: implicitWidth
-                                                    wrapMode: Text.WordWrap
-                                                    elide: Text.ElideNone
-                                                    visible: (modelData.found ?? "") !== ""
-                                                    // With a "Get it" link where a program would check it.
-                                                    textFormat: (modelData.rich ?? "") !== "" ? Text.StyledText : Text.PlainText
-                                                    text: (modelData.rich ?? "") !== "" ? modelData.rich : modelData.found ?? ""
-                                                    linkColor: Theme.control
-                                                    color: modelData.review ? Theme.change : Theme.faint
-                                                    font.pixelSize: Theme.text_xs
-                                                    onLinkActivated: link => app.get_program(link)
+                                                    Layout.maximumWidth: Math.max(syncFoundText.implicitWidth, syncMeaningText.implicitWidth)
+                                                    Layout.alignment: Qt.AlignTop
+                                                    spacing: 0
 
-                                                    HoverHandler {
-                                                        cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                    // What the last sync of this subtitle found, kept by the run.
+                                                    UiText {
+                                                        id: syncFoundText
+
+                                                        objectName: "syncFound"
+                                                        Layout.fillWidth: true
+                                                        Layout.maximumWidth: implicitWidth
+                                                        wrapMode: Text.WordWrap
+                                                        elide: Text.ElideNone
+                                                        visible: (modelData.found ?? "") !== ""
+                                                        // With a "Get it" link where a program would check it.
+                                                        textFormat: (modelData.rich ?? "") !== "" ? Text.StyledText : Text.PlainText
+                                                        text: (modelData.rich ?? "") !== "" ? modelData.rich : modelData.found ?? ""
+                                                        linkColor: Theme.control
+                                                        color: modelData.review ? Theme.change : Theme.faint
+                                                        font.pixelSize: Theme.text_xs
+                                                        onLinkActivated: link => app.get_program(link)
+
+                                                        HoverHandler {
+                                                            cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                                                        }
+                                                    }
+
+                                                    // What pairing the lines by meaning gave the sync, under its line.
+                                                    UiText {
+                                                        id: syncMeaningText
+
+                                                        objectName: "syncMeaning"
+                                                        Layout.fillWidth: true
+                                                        Layout.maximumWidth: implicitWidth
+                                                        wrapMode: Text.WordWrap
+                                                        elide: Text.ElideNone
+                                                        visible: (modelData.meaning ?? "") !== ""
+                                                        text: modelData.meaning ?? ""
+                                                        color: modelData.meaningTone === "danger" ? Theme.drop : modelData.meaningTone === "faint" ? Theme.faint : Theme.ink
+                                                        font.pixelSize: Theme.text_xs
                                                     }
                                                 }
 

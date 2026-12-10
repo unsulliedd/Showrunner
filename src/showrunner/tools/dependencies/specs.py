@@ -22,6 +22,7 @@ class Feature(StrEnum):
     TRANSLATE_LLAMA_CPP = "translate_llama_cpp"
     PLAYER = "player"
     VOICE_DETECTION = "voice_detection"
+    MEANING_ANCHORS = "meaning_anchors"
 
 
 class Archive(StrEnum):
@@ -167,6 +168,47 @@ SILERO_FILES = PinnedFiles(
     "6.2", "1.32.0", tuple((tag, (_wheel(tag, *wheel), SILERO_MODEL)) for tag, wheel in _ONNXRUNTIME.items())
 )
 
+# multilingual-e5-small (MIT) as the int8 ONNX export measured on real files, at a fixed commit, with its tokenizer;
+# tokenizers 0.23.3 (Apache-2.0) to read it, one wheel per system for every Python from 3.10; and its own copy of
+# onnxruntime, so the bundle never depends on Silero's.
+_E5 = "https://huggingface.co/Xenova/multilingual-e5-small/resolve/761b726dd34fb83930e26aab4e9ac3899aa1fa78/"
+MEANING_MODEL = PinnedFile(
+    f"{_E5}onnx/model_quantized.onnx",
+    "model_quantized.onnx",
+    118_308_185,
+    "f80102d3f2a1229f387d3c81909990d8945513e347b0eab049f7de3c6f98c193",
+)
+_MEANING_TOKENIZER = PinnedFile(
+    f"{_E5}tokenizer.json",
+    "tokenizer.json",
+    17_082_730,
+    "0b44a9d7b51c3c62626640cda0e2c2f70fdacdc25bbbd68038369d14ebdf4c39",
+)
+_TOKENIZERS = {
+    "win_amd64": PinnedFile(
+        f"{_WHEELS}d1/6c/24f074c9a0efb98e61b20aafe6b2641922d5db24e447d5d6daffd9e17555/"
+        "tokenizers-0.23.3-cp310-abi3-win_amd64.whl",
+        "tokenizers-0.23.3-cp310-abi3-win_amd64.whl",
+        2_872_101,
+        "1f0823bb00c5fdc98e487354d54dd55a03848d61a1a0bf29a68c77f24f3b26c3",
+    ),
+    "manylinux_2_28_x86_64": PinnedFile(
+        f"{_WHEELS}3a/40/6706b82693715581457c6d5423eaa7faae576bb0526c5738a57085eb4449/"
+        "tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        "tokenizers-0.23.3-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl",
+        3_396_193,
+        "376851d22bcf9d650a5c3090bb83e6cf9e895fbf0595369fa4cd43c1f69b5f87",
+    ),
+}
+MEANING_FILES = PinnedFiles(
+    "",
+    "1.32.0",
+    tuple(
+        (tag, (_wheel(tag, *wheel), _TOKENIZERS[tag.split("-", 1)[1]], MEANING_MODEL, _MEANING_TOKENIZER))
+        for tag, wheel in _ONNXRUNTIME.items()
+    ),
+)
+
 SPECS: tuple[DependencySpec, ...] = (
     DependencySpec(
         id="mkvtoolnix",
@@ -294,6 +336,16 @@ SPECS: tuple[DependencySpec, ...] = (
         official_url="https://github.com/snakers4/silero-vad",
         source=SILERO_FILES,
         features=(Feature.VOICE_DETECTION,),
+    ),
+    DependencySpec(
+        id="meaning",
+        executables=(MEANING_MODEL.name,),
+        version_args=None,
+        version_pattern=None,
+        min_version=None,
+        official_url="https://huggingface.co/intfloat/multilingual-e5-small",
+        source=MEANING_FILES,
+        features=(Feature.MEANING_ANCHORS,),
     ),
 )
 

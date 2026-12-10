@@ -42,12 +42,13 @@ from showrunner.stages.subtitles import (
     SubtitlePlan,
     checks_speech,
 )
+from showrunner.stages.subtitles.anchors import Anchors
 from showrunner.stages.subtitles.beside import numbered_of, reads_as_original, written_before
 from showrunner.stages.subtitles.plan import PGS
 from showrunner.stages.subtitles.quality import QualityReport
 from showrunner.stages.subtitles.resplit_ai import ResplitReport
 from showrunner.stages.subtitles.starts import StartsReport
-from showrunner.stages.subtitles.sync import STRETCH, SyncReport
+from showrunner.stages.subtitles.sync import MEANING_FAILED, MEANING_UNCOVERED, STRETCH, SyncReport
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.tracks import NO_LANGUAGE, TrackPlan, TracksOptions, is_paired
 from showrunner.tools.mkvtoolnix.propedit import Property
@@ -280,6 +281,64 @@ def sync_found(report: SyncReport) -> str:
     return found
 
 
+def _listed(items: list[str]) -> str:
+    """ "a", "a and b", "a, b and c"."""
+    if len(items) < 2:
+        return "".join(items)
+    return tr("common.list_and", list=tr("common.list_separator").join(items[:-1]), last=items[-1])
+
+
+def _rate(value: float) -> str:
+    return f"{value:g}"
+
+
+def meaning_found(report: SyncReport | None, anchors: Anchors | None, short: bool = False) -> tuple[str, str]:
+    """What pairing lines by meaning gave a sync, in words, with its tone (`ink`, `faint` or `danger`); empty where
+    it was not looked for. `short` is the form for a narrow column: the counts and whether the rate was corrected."""
+    if report is None or not report.meaning:
+        return "", ""
+    kind, _, detail = report.meaning.partition(":")
+    if short:
+        return _meaning_short(kind, report, anchors)
+    if kind == MEANING_UNCOVERED:
+        language = Language.parse(detail)
+        return tr("subtitles.sync.meaning.uncovered", language=language.name if language else detail), "faint"
+    if kind == MEANING_FAILED:
+        return tr("subtitles.sync.meaning.failed", reason=detail.splitlines()[0] if detail else ""), "danger"
+    if anchors is None:
+        return "", ""
+    if not anchors.trusted:
+        # Only the pairs that agree with their neighbours count towards trust, so they are the number said.
+        return tr("subtitles.sync.meaning.untrusted", matched=anchors.steady, lines=anchors.lines), "faint"
+    parts = [tr("subtitles.sync.meaning.matched", matched=anchors.matched, lines=anchors.lines)]
+    if anchors.rates is not None and report.stretch != 1.0:
+        parts.append(tr("subtitles.sync.meaning.rate", timed=_rate(anchors.rates[0]), video=_rate(anchors.rates[1])))
+    if anchors.cuts:
+        parts.append(
+            tr_plural("subtitles.sync.meaning.cuts", len(anchors.cuts), at=_listed([clock(at) for at in anchors.cuts]))
+        )
+    if anchors.alone:
+        parts.append(tr_plural("subtitles.sync.meaning.alone", len(anchors.alone)))
+    return f" {tr('status.separator')} ".join(parts), "ink"
+
+
+def _meaning_short(kind: str, report: SyncReport, anchors: Anchors | None) -> tuple[str, str]:
+    if kind == MEANING_UNCOVERED:
+        return tr("subtitles.sync.meaning.short.uncovered"), "faint"
+    if kind == MEANING_FAILED:
+        return tr("subtitles.sync.meaning.short.failed"), "danger"
+    if anchors is None:
+        return "", ""
+    if not anchors.trusted:
+        return tr("subtitles.sync.meaning.short.untrusted"), "faint"
+    parts = [tr("subtitles.sync.meaning.short.matched", matched=anchors.matched, lines=anchors.lines)]
+    if anchors.rates is not None and report.stretch != 1.0:
+        parts.append(tr("subtitles.sync.meaning.short.rate"))
+    if anchors.cuts:
+        parts.append(tr_plural("subtitles.sync.meaning.short.cuts", len(anchors.cuts)))
+    return f" {tr('status.separator')} ".join(parts), "ink"
+
+
 def speech_unchecked(plan: SubtitlePlan) -> str:
     """Why the plan's syncs are not checked against the speech where its map is read from a track with no centre
     channel; empty otherwise."""
@@ -303,6 +362,15 @@ def kept_sync(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore
     """What the sync of the finished subtitle found when it last ran, from the results the data folder keeps; None
     before it has run. A file changed since shows the old report until the step runs again."""
     return (store or ResultStore(results_dir())).sync_report(plan, finished)
+
+
+def kept_meaning(
+    plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None, short: bool = False
+) -> tuple[str, str]:
+    """What pairing by meaning gave the finished subtitle's last sync, in words (`short` for a narrow column), with
+    its tone; empty where nothing."""
+    store = store or ResultStore(results_dir())
+    return meaning_found(store.sync_report(plan, finished), store.sync_anchors(plan, finished), short)
 
 
 def sync_looks(plan: SubtitlePlan, store: ResultStore | None = None) -> list[int]:
@@ -906,6 +974,7 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
                 sentence += f" {tr('status.separator')} {unchecked}"
             look = report is not None and report.needs_look
             line = {**_line("file", "", "", out), "label": tr("preview.detail.sync"), "text": sentence}
+            line["meaning"], line["meaningTone"] = kept_meaning(work, finished)
             if unchecked:
                 line["rich"] = with_get(sentence, VOICE_PROGRAM)
             rows.append({**line, "accept": number if look else -1})

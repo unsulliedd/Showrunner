@@ -1,18 +1,19 @@
 """Silero voice detection: a small neural model that tells voices from music and effects, run on onnxruntime.
 
 Both come as one bundle the app installs into its tools folder. onnxruntime is a compiled library that imports itself
-by its own name, so the bundle's folder is put on the module search path; the app never depends on it otherwise.
+by its own name, so the bundle's folder is put on the module search path (`tools.bundled`); the app never depends on it
+otherwise.
 """
 
 from __future__ import annotations
 
 import importlib
-import sys
 import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, Protocol
 
+from showrunner.tools.bundled import ONNXRUNTIME, ONNXRUNTIME_VERSION, BundledError, import_from
 from showrunner.tools.process import ProcessCancelledError
 
 MODEL = "silero_vad.onnx"
@@ -72,15 +73,10 @@ def load(folder: Path, importer: Callable[[str], Any] = importlib.import_module)
             return _loaded[folder]
         if not (folder / MODEL).is_file():
             raise SileroError(f"{MODEL} is missing")
-        if str(folder) not in sys.path:
-            sys.path.insert(0, str(folder))
         try:
-            runtime = importer("onnxruntime")
-        except Exception as error:  # a broken native library raises more than ImportError
-            raise SileroError(f"onnxruntime does not load: {error}") from error
-        where = Path(getattr(runtime, "__file__", "") or "")
-        if not where.is_relative_to(folder):
-            raise SileroError(f"another onnxruntime is loaded, from {where.parent}")
+            runtime = import_from(ONNXRUNTIME, folder, ONNXRUNTIME_VERSION, importer)
+        except BundledError as error:
+            raise SileroError(str(error)) from error
         try:
             options = runtime.SessionOptions()
             options.intra_op_num_threads = 1

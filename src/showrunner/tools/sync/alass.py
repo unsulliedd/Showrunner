@@ -74,6 +74,7 @@ class AlassAdapter:
                 "--encoding-inc",
                 "utf-8",
                 *_options(request.settings),
+                *(["--disable-fps-guessing"] if request.stretched else []),
             ]
             try:
                 result = run(arguments, cancel=request.cancel, env=env)

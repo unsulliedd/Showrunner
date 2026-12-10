@@ -35,7 +35,7 @@ from showrunner.tools.recycle import recycle as shell_recycle
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.library.model import episode_name, movie_name
 from showrunner.ui.quick.lines import rule_label
-from showrunner.ui.quick.preview import subtitle_work, sync_found
+from showrunner.ui.quick.preview import kept_meaning, subtitle_work, sync_found
 from showrunner.ui.quick.tracks import code
 from showrunner.ui.quick.workspace import Workspace
 
@@ -649,6 +649,7 @@ class ReviewScreen(LineSlots):
                 )
             ],
             "sync": self._sync(subtitle),
+            **dict(zip(("meaning", "meaningTone"), self._meaning(subtitle), strict=True)),
             "filters": [{"key": k, "label": tr(f"review.filter.{k}", count=counts[k])} for k in filters],
             "filter": self._filter,
             "rows": shown[:_SHOWN],
@@ -679,6 +680,10 @@ class ReviewScreen(LineSlots):
         """What the sync found where it needs review, with where; empty otherwise."""
         report = self._results().sync_report(subtitle.plan, subtitle.finished)
         return sync_found(report) if report is not None and report.needs_look else ""
+
+    def _meaning(self, subtitle: _Subtitle) -> tuple[str, str]:
+        """What pairing by meaning gave the sync, with its tone; empty where it was not looked for."""
+        return kept_meaning(subtitle.plan, subtitle.finished, self._results())
 
     def _head(self, subtitle: _Subtitle, base: list[Cue] | None) -> dict[str, Any]:
         """The file, its language and steps; for a file that waits, its approval: how many lines are marked, what

@@ -30,6 +30,7 @@ from showrunner.tools.sync.base import (
 
 NAME = "lapse"
 _SOLID = "solid"
+_ONE_OFFSET = "nosplit"
 # The exit code of a verdict short of solid, whose result is still written.
 _NOT_SOLID = 3
 _SETTINGS = (
@@ -94,7 +95,9 @@ class LapseAdapter:
 
 def _options(request: SyncRequest) -> list[str]:
     settings = request.settings
-    options = [settings["mode"]] if settings.get("mode") else []
+    # Stretched already: one offset, unless a mode was chosen.
+    mode = settings.get("mode") or (_ONE_OFFSET if request.stretched else "")
+    options = [mode] if mode else []
     if settings.get("confidence"):
         options += ["--confidence", settings["confidence"]]
     if request.reference is None:

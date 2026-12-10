@@ -122,7 +122,7 @@ class FfsubsyncAdapter:
             options += ["--ffmpeg-path", str(self._ffmpeg)]
         if settings.get("max_offset"):
             options += ["--max-offset-seconds", settings["max_offset"]]
-        if settings.get("framerate") == _FRAME_RATE_OFF:
+        if settings.get("framerate") == _FRAME_RATE_OFF or request.stretched:
             options.append("--no-fix-framerate")
         if request.reference is None:
             options += ["--vad", settings.get("vad") or _VAD]

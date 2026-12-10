@@ -89,6 +89,9 @@ class StepKind(StrEnum):
     # Not a step either: voices told from music and effects by Silero, which the starts step does where it is
     # installed, for the holes of a sync and its check on the speech.
     VOICE = "voice"
+    # Not a step either: subtitle lines paired with the reference's by meaning, which the sync step does where the
+    # model is installed, for the frame-rate stretch.
+    MEANING = "meaning"
     # Not steps either: an AI server that answers, and the model a translation or re-split asks for installed on it.
     AI = "ai"
     MODEL = "model"

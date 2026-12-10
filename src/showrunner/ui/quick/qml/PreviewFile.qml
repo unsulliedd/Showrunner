@@ -200,21 +200,37 @@ Item {
                     }
                 }
 
-                UiText {
+                // The line's sentence; under a sync's, what pairing by meaning gave it.
+                ColumnLayout {
                     Layout.fillWidth: true
                     Layout.preferredWidth: 1
-                    visible: modelData.text !== ""
-                    // With a "Get it" link where a program would check it.
-                    textFormat: (modelData.rich ?? "") !== "" ? Text.StyledText : Text.PlainText
-                    text: (modelData.rich ?? "") !== "" ? modelData.rich : modelData.text
-                    linkColor: Theme.control
-                    color: modelData.out ? Theme.faint : modelData.muted ? Theme.muted : Theme.change
-                    font.pixelSize: Theme.text_sm
-                    wrapMode: Text.WordWrap
-                    onLinkActivated: link => app.get_program(link)
+                    spacing: 0
 
-                    HoverHandler {
-                        cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                    UiText {
+                        Layout.fillWidth: true
+                        visible: modelData.text !== ""
+                        // With a "Get it" link where a program would check it.
+                        textFormat: (modelData.rich ?? "") !== "" ? Text.StyledText : Text.PlainText
+                        text: (modelData.rich ?? "") !== "" ? modelData.rich : modelData.text
+                        linkColor: Theme.control
+                        color: modelData.out ? Theme.faint : modelData.muted ? Theme.muted : Theme.change
+                        font.pixelSize: Theme.text_sm
+                        wrapMode: Text.WordWrap
+                        onLinkActivated: link => app.get_program(link)
+
+                        HoverHandler {
+                            cursorShape: parent.hoveredLink !== "" ? Qt.PointingHandCursor : Qt.ArrowCursor
+                        }
+                    }
+
+                    UiText {
+                        objectName: "previewMeaning"
+                        Layout.fillWidth: true
+                        visible: (modelData.meaning ?? "") !== ""
+                        text: modelData.meaning ?? ""
+                        color: modelData.meaningTone === "danger" ? Theme.drop : modelData.meaningTone === "faint" ? Theme.faint : Theme.ink
+                        font.pixelSize: Theme.text_sm
+                        wrapMode: Text.WordWrap
                     }
                 }
 

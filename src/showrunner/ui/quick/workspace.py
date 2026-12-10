@@ -22,6 +22,7 @@ from showrunner.app.batches.workspace import load_batches, save_batches
 from showrunner.app.dependencies.service import (
     ffmpeg_from,
     found_programs,
+    meaning_from,
     mkvpropedit_from,
     programs_from,
     silero_from,
@@ -99,6 +100,7 @@ def default_pipeline(statuses: Statuses) -> tuple[Stage, ...]:
         ai=_ai_models(),
         sync_programs=found_programs(statuses),
         silero=silero_from(statuses),
+        meaning=meaning_from(statuses),
         # Never waits for the rule book, which is read on a pool thread once the window starts: until then the plans
         # know no rule set, as they know no program before the programs are checked, and Apply waits for both.
         cleanup=CleanupSets(book.sets if (book := RULES.ready()) is not None else {}),

@@ -6,6 +6,7 @@ import json
 import sys
 import threading
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,10 @@ def test_the_engine_runs_only_where_its_program_was_found_and_needs_no_ffmpeg() 
     assert found is not None
     assert found.audio
     assert {setting.key for setting in LapseAdapter.settings} == {"mode", "confidence"}
+
+
+def test_a_stretched_subtitle_is_moved_by_one_offset_unless_a_mode_was_chosen(fake: Path, tmp_path: Path) -> None:
+    LapseAdapter(PROGRAM).sync(replace(request(tmp_path), stretched=True))
+    assert fake.read_text(encoding="utf-8").splitlines()[2] == "nosplit"
+    LapseAdapter(PROGRAM).sync(replace(request(tmp_path, settings={"mode": "split"}), stretched=True))
+    assert fake.read_text(encoding="utf-8").splitlines()[2] == "split"

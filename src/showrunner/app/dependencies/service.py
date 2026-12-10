@@ -16,6 +16,8 @@ from showrunner.tools.dependencies.detect import DependencyStatus, Location, Sta
 from showrunner.tools.dependencies.http import Http, UrllibHttp
 from showrunner.tools.dependencies.install import DownloadPlan, Progress
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, DependencySpec, PinnedFiles
+from showrunner.tools.meaning import MeaningError
+from showrunner.tools.meaning import libraries as meaning_libraries
 from showrunner.tools.probe import Programs, probe
 from showrunner.tools.process import open_with_shell
 from showrunner.tools.silero import SileroError, SileroVad
@@ -49,8 +51,7 @@ def check(spec: DependencySpec, cancel: threading.Event | None = None) -> Depend
 
 def bundle(spec: DependencySpec) -> DependencyStatus:
     """A bundle as installed into the tools folder, never anywhere else: found where its files are the ones its spec
-    pins for this system and it loads. Loading it once here keeps it loaded for the jobs. The only bundle is Silero
-    voice detection."""
+    pins for this system and its check passes (`_check_bundle`)."""
     folder = tools_dir() / spec.id
     model = folder / spec.executables[0]
     if not model.is_file():
@@ -65,10 +66,19 @@ def bundle(spec: DependencySpec) -> DependencyStatus:
     if problem := installer.bundle_problem(spec, folder):
         return replace(found, state=State.BROKEN, detail=problem)
     try:
-        load_silero(folder)
-    except SileroError as error:
+        _check_bundle(spec.id, folder)
+    except (SileroError, MeaningError) as error:
         return replace(found, state=State.BROKEN, detail=str(error))
     return found
+
+
+def _check_bundle(spec_id: str, folder: Path) -> None:
+    """Raises where the bundle does not run. Silero is loaded whole: small, and kept for the jobs. The meaning model
+    costs about 400 MB opened, so only its libraries are imported here; a job opens it when it needs it."""
+    if spec_id == "meaning":
+        meaning_libraries(folder)
+    else:
+        load_silero(folder)
 
 
 def served(spec: DependencySpec, found: DependencyStatus, server: Backend) -> DependencyStatus:
@@ -165,6 +175,14 @@ def silero_from(statuses: dict[str, DependencyStatus]) -> SileroVad | None:
         return load_silero(status.path.parent)
     except SileroError:
         return None
+
+
+def meaning_from(statuses: dict[str, DependencyStatus]) -> Path | None:
+    """The folder of the meaning model's bundle where it was found; None where it is missing or does not run."""
+    status = statuses.get("meaning")
+    if status is None or status.state is not State.FOUND or status.path is None:
+        return None
+    return status.path.parent
 
 
 def tesseract_from(statuses: dict[str, DependencyStatus]) -> Path | None:

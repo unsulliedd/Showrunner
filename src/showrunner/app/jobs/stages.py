@@ -53,12 +53,16 @@ from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runne
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
-from showrunner.stages.subtitles.sync import settle, sync_runner
+from showrunner.stages.subtitles.sync import MEANING_FAILED, settle, sync_runner, uses_meaning
+from showrunner.stages.subtitles.sync import read_report as read_sync
 from showrunner.stages.subtitles.timing import timing_runner
 from showrunner.stages.subtitles.translate import again_runner, read_report, translate_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.stages.tracks import PlanRefused, plan_tracks
 from showrunner.tools.cleanit import OCR_EXTRA, OCR_SET, RuleBook, RuleSet
+from showrunner.tools.dependencies.specs import MEANING_MODEL
+from showrunner.tools.meaning import MeaningModel
+from showrunner.tools.meaning import load as load_meaning
 from showrunner.tools.ocr import READING, installed_languages, model_stamp
 from showrunner.tools.probe import Programs
 from showrunner.tools.recycle import recycle
@@ -259,20 +263,39 @@ def reading_runners(
     return found
 
 
+def meaning_opener(folder: Path) -> Callable[[], MeaningModel]:
+    """The meaning model of the bundle in `folder`, opened on first call and held by the runner that asks, so it is
+    let go with the job's stages; a failure to open is raised again at every call."""
+    opened: list[MeaningModel] = []
+    lock = threading.Lock()
+
+    def model() -> MeaningModel:
+        with lock:
+            if not opened:
+                opened.append(load_meaning(folder))
+            return opened[0]
+
+    return model
+
+
 def sync_runners(
-    ffmpeg: Path | None, programs: Mapping[str, Path] | None = None
+    ffmpeg: Path | None, programs: Mapping[str, Path] | None = None, meaning: Path | None = None
 ) -> tuple[dict[StepKind, Runner], SyncSupport]:
     """The sync engines that can run and the support they give the plans: one runner for the step, which picks the
     engine the step names. `programs` are the executables found, by dependency id. An engine whose library or program
     is missing is left out, and one that reads the audio through ffmpeg cannot listen without it, so only a subtitle
-    reference can be synced with it."""
+    reference can be synced with it. `meaning` is the folder of the meaning model's bundle where it was found: the
+    runner then pairs lines by meaning first."""
     adapters: dict[str, SyncAdapter] = {
         name: found for name, engine in ENGINES.items() if (found := engine.found(ffmpeg, programs or {})) is not None
     }
     if not adapters:
         return {}, ()
     support = tuple(sorted(((SyncEngine(name), found.audio) for name, found in adapters.items()), key=repr))
-    return {StepKind.SYNC: sync_runner(adapters)}, support
+    if meaning is None:
+        return {StepKind.SYNC: sync_runner(adapters)}, support
+    runner = sync_runner(adapters, meaning_opener(meaning), MEANING_MODEL.sha256)
+    return {StepKind.SYNC: runner, StepKind.MEANING: runner}, support
 
 
 def starts_runners(ffmpeg: Path | None, silero: SileroVad | None = None) -> dict[StepKind, Runner]:
@@ -484,6 +507,9 @@ class SubtitlesStage:
     tesseract: Path | None = field(default=None, repr=False, compare=False)
     # The user's work on the finished subtitles; read at each plan, so not part of the stamp.
     edits: EditsOf | None = field(default=None, repr=False, compare=False)
+    # The meaning model's file where its bundle was found: a sync it pairs lines for is made again when it comes or
+    # goes. Its presence is in `available`.
+    meaning: Path | None = field(default=None, repr=False, compare=False)
     # Part of the stamp of a preview, unlike the runners themselves: what can run decides the plan.
     available: tuple[StepKind, ...] = field(init=False)
 
@@ -629,9 +655,17 @@ class SubtitlesStage:
             for index, step in enumerate(finished.steps):
                 output = store.output(work, finished, index)
                 inputs = [work.video, *([source] if source else []), *([reference] if reference else [])]
-                # A sync is made again against another map, as when voice detection is installed or removed.
+                # A sync is made again against another map, as when voice detection is installed or removed, and
+                # where the meaning model comes or goes.
                 if step.kind is StepKind.SYNC and heard is not None:
                     inputs.append(heard)
+                if (
+                    step.kind is StepKind.SYNC
+                    and self.meaning is not None
+                    and reference is not None
+                    and uses_meaning(finished.language, language)
+                ):
+                    inputs.append(self.meaning)
                 given = StepWork(
                     step,
                     work.video,
@@ -710,6 +744,9 @@ def keep_quality(
 
 
 def _fell_back(work: StepWork) -> bool:
+    if work.step.kind is StepKind.SYNC:
+        # The meaning model did not open: made again once it does.
+        return (found := read_sync(work.output)) is not None and found.meaning.startswith(MEANING_FAILED)
     if work.step.kind is StepKind.RESPLIT:
         return work.step.uses_ai and (split := read_resplit(work.output)) is not None and bool(split.by_timing)
     return (
@@ -746,6 +783,7 @@ def pipeline(
     sync_programs: Mapping[str, Path] | None = None,
     edits: EditsOf | None = None,
     silero: SileroVad | None = None,
+    meaning: Path | None = None,
 ) -> tuple[Stage, ...]:
     """The stages in the order they run. A stage whose program is missing is left out, so its features are off
     and nothing else; a new stage is one more entry here. On a file Mux remuxes it writes the header as well and
@@ -757,14 +795,18 @@ def pipeline(
     starts to its speech need. `ai` are the AI models while a server answers; without them AI work is left out.
     `sync_programs` are the executables found, by dependency id, of the sync engines that run a program. `edits` gives
     the plans the user's work on each finished subtitle. `silero` is the loaded voice detector, whose map the syncs'
-    holes and checks read on any track; without it they read the energy map of a centre channel."""
+    holes and checks read on any track; without it they read the energy map of a centre channel. `meaning` is the folder
+    of the meaning model's bundle, with which the syncs pair lines by meaning first."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
-    sync, syncs = sync_runners(ffmpeg, sync_programs) if runners is None else ({}, None)
+    sync, syncs = sync_runners(ffmpeg, sync_programs, meaning) if runners is None else ({}, None)
     reading = reading_runners(programs.mkvextract, tesseract)
     engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg, silero)} if runners is None else runners
-    subtitles = SubtitlesStage(results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits)
+    model = meaning / MEANING_MODEL.name if meaning is not None and runners is None else None
+    subtitles = SubtitlesStage(
+        results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits, meaning=model
+    )
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:
         mux = MuxStage(

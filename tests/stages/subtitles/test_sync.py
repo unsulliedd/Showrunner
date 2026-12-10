@@ -12,14 +12,17 @@ from pathlib import Path
 from typing import ClassVar
 
 import pytest
+from tests.stages.subtitles.test_anchors import embed
 
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles import Step, StepKind, SyncEngine
+from showrunner.stages.subtitles.anchors import read_anchors
 from showrunner.stages.subtitles.sync import (
     STRETCH,
     SyncFound,
     accept,
+    anchors_path,
     hole_lines,
     holes,
     judge,
@@ -31,6 +34,8 @@ from showrunner.stages.subtitles.sync import (
     thresholds,
 )
 from showrunner.stages.subtitles.work import StepWork
+from showrunner.tools.meaning import MeaningError
+from showrunner.tools.process import ProcessCancelledError
 from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, Setting, SyncError, SyncOutcome, SyncRequest
 
 
@@ -405,3 +410,93 @@ def test_an_engine_that_joins_lines_syncs_the_subtitle_whole(tmp_path: Path) -> 
     report = read_report(given.output)
     assert report is not None
     assert report.placed == 0
+
+
+class Meaning:
+    """Stands in for the meaning model: a text means the words `wN` it holds."""
+
+    def vectors(self, texts, cancel=None, progress=None):  # type: ignore[no-untyped-def]
+        if cancel is not None and cancel.is_set():
+            raise ProcessCancelledError("cancelled", ["meaning"])
+        return embed(texts)
+
+
+def drifted(tmp_path: Path, rate: float = 23.976 / 25) -> StepWork:
+    """A subtitle timed for 25 frames a second against a reference of 23.976, the same words in both."""
+    starts = [30.0 + 4.0 * k for k in range(200)]
+    reference = tmp_path / "reference.srt"
+    write_cues(reference, [Cue(t, t + 1.5, f"w{k}") for k, t in enumerate(starts)])
+    given = work(tmp_path, reference)
+    write_cues(given.source, [Cue(t * rate, t * rate + 1.5, f"w{k}") for k, t in enumerate(starts)])
+    return replace(given, reference_language=Language("eng"))
+
+
+def run_with(engine: Engine, given: StepWork, meaning: object, cancel: threading.Event | None = None) -> None:
+    given.output.parent.mkdir(parents=True, exist_ok=True)
+    sync_runner({"ffsubsync": engine}, meaning, "digest")(given, cancel)  # type: ignore[arg-type]
+
+
+def test_a_frame_rate_change_the_meaning_pairs_show_is_made_before_the_engine(tmp_path: Path) -> None:
+    given = drifted(tmp_path)
+    engine = Engine(outcome(0.5))
+    run_with(engine, given, lambda: Meaning())
+    (request,) = engine.requests
+    assert request.stretched
+    assert engine.subtitles[0][100].start == pytest.approx(30.0 + 400.0, abs=0.01)
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.meaning, report.stretch, report.scale) == ("made", pytest.approx(25 / 23.976), report.stretch)
+    found = read_anchors(anchors_path(given.output))
+    assert found is not None
+    assert found.trusted
+    assert found.model == "digest"
+
+
+def test_without_a_change_the_engine_gets_the_subtitle_as_it_is(tmp_path: Path) -> None:
+    given = drifted(tmp_path, 1.0)
+    engine = Engine(outcome(0.5))
+    run_with(engine, given, lambda: Meaning())
+    (request,) = engine.requests
+    assert (request.subtitle, request.stretched) == (given.source, False)
+
+
+def test_a_language_the_model_does_not_cover_is_said_and_not_paired(tmp_path: Path) -> None:
+    given = replace(drifted(tmp_path), language=Language("haw"))
+    engine = Engine(outcome(0.5))
+    run_with(engine, given, lambda: pytest.fail("opened"))
+    report = read_report(given.output)
+    assert report is not None
+    assert report.meaning == "uncovered:haw"
+    assert not anchors_path(given.output).exists()
+
+
+def test_a_model_that_does_not_open_leaves_the_sync_as_it_was_and_says_why(tmp_path: Path) -> None:
+    def broken() -> object:
+        raise MeaningError("out of memory")
+
+    given = drifted(tmp_path)
+    engine = Engine(outcome(0.5))
+    run_with(engine, given, broken)
+    assert not engine.requests[0].stretched
+    report = read_report(given.output)
+    assert report is not None
+    assert report.meaning == "failed:out of memory"
+
+
+def test_cancel_stops_the_pairing(tmp_path: Path) -> None:
+    cancel = threading.Event()
+    cancel.set()
+    with pytest.raises(ProcessCancelledError):
+        run_with(Engine(outcome(0.5)), drifted(tmp_path), lambda: Meaning(), cancel)
+
+
+def test_no_meaning_model_or_the_audio_as_reference_is_no_pairing(tmp_path: Path) -> None:
+    given = drifted(tmp_path)
+    run(Engine(outcome(0.5)), given)
+    report = read_report(given.output)
+    assert report is not None
+    assert report.meaning == ""
+    (tmp_path / "audio").mkdir()
+    audio = work(tmp_path / "audio")
+    write_cues(audio.source, [Cue(10.0, 12.0, "w1")])
+    run_with(Engine(outcome(0.5)), audio, lambda: pytest.fail("opened"))

@@ -6,6 +6,7 @@ from __future__ import annotations
 import os
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -124,3 +125,8 @@ def test_the_real_library_finds_the_shift_between_two_subtitles(tmp_path: Path) 
     assert outcome.offset == pytest.approx(-2.0, abs=0.05)
     assert outcome.score > 0.9
     assert read_cues(tmp_path / "out.srt")[0].start == pytest.approx(5.0, abs=0.05)
+
+
+def test_a_subtitle_stretched_already_is_not_given_a_frame_rate_change(fake: Path, tmp_path: Path) -> None:
+    FfsubsyncAdapter(FFMPEG).sync(replace(request(tmp_path), stretched=True))
+    assert "--no-fix-framerate" in fake.read_text(encoding="utf-8").splitlines()

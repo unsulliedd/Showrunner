@@ -70,6 +70,7 @@ from showrunner.ui.quick.preview import (
     flagged,
     group_text,
     held_before,
+    kept_meaning,
     kept_quality,
     kept_resplit,
     kept_sync,
@@ -994,6 +995,7 @@ class SubtitleSettings(QObject):
                 unchecked = speech_unchecked(work) if work is not None and syncs else ""
                 found += [unchecked] if unchecked else []
                 found_text = f" {tr('status.separator')} ".join(found)
+                meaning, tone = kept_meaning(work, finished, short=True) if done else ("", "")
                 plan.append(
                     {
                         "code": code(finished.language),
@@ -1001,6 +1003,8 @@ class SubtitleSettings(QObject):
                         "cannot": tr("common.list_separator").join(reasons),
                         "found": found_text,
                         "rich": with_get(found_text, VOICE_PROGRAM) if unchecked else "",
+                        "meaning": meaning,
+                        "meaningTone": tone,
                         "review": (report is not None and report.needs_look)
                         or ai_flagged(translated, resplit, settings)
                         or flagged(quality, settings),

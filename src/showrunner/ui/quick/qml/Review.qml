@@ -521,6 +521,19 @@ Item {
                     wrapMode: Text.WordWrap
                 }
 
+                // What pairing the lines by meaning gave the sync.
+                UiText {
+                    objectName: "reviewMeaning"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    visible: (screen.view.meaning ?? "") !== ""
+                    text: screen.view.meaning ?? ""
+                    color: screen.view.meaningTone === "danger" ? Theme.drop : screen.view.meaningTone === "faint" ? Theme.faint : Theme.ink
+                    font.pixelSize: Theme.text_sm
+                    wrapMode: Text.WordWrap
+                }
+
                 Segmented {
                     objectName: "reviewFilters"
                     Layout.leftMargin: Theme.space_xl

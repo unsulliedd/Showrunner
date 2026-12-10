@@ -22,6 +22,7 @@ from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.core.cue import read_cues, write_cues
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles.anchors import Anchors, read_anchors
 from showrunner.stages.subtitles.beside import reads_as_cues, reads_as_original
 from showrunner.stages.subtitles.edits import Edit, Layered, lay
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
@@ -34,7 +35,7 @@ from showrunner.stages.subtitles.starts import MOVE_REVISION, VOICE_REVISION, St
 from showrunner.stages.subtitles.starts import REVISION as SPEECH_REVISION
 from showrunner.stages.subtitles.starts import read_report as read_starts
 from showrunner.stages.subtitles.sync import REVISION as SYNC_REVISION
-from showrunner.stages.subtitles.sync import SyncReport, accept, engine_step, read_report
+from showrunner.stages.subtitles.sync import SyncReport, accept, anchors_path, engine_step, read_report
 from showrunner.stages.subtitles.timing import REVISION as TIMING_REVISION
 from showrunner.stages.subtitles.timing import Fix, read_fixes
 from showrunner.stages.subtitles.translate import TranslateReport
@@ -120,6 +121,13 @@ class ResultStore:
         for index, step in enumerate(finished.steps):
             if step.kind is StepKind.SYNC:
                 return read_report(self.output(plan, finished, index), dict(step.settings))
+        return None
+
+    def sync_anchors(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Anchors | None:
+        """The meaning anchors the finished subtitle's sync step made, once it has; None where it made none."""
+        for index, step in enumerate(finished.steps):
+            if step.kind is StepKind.SYNC:
+                return read_anchors(anchors_path(self.output(plan, finished, index)))
         return None
 
     def synced(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path | None:

@@ -243,3 +243,42 @@ def test_a_check_that_ends_after_its_window_is_gone_reaches_nothing(qapp: QAppli
     assert QThreadPool.globalInstance().waitForDone(10_000)
     # The result would call into the deleted window; pytest-qt fails the test on an exception in a slot.
     qtbot.wait(50)
+
+
+def test_the_meaning_row_names_its_libraries_and_asks_with_no_version(
+    qapp: QApplication, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = SPEC_BY_ID["meaning"]
+    monkeypatch.setattr(programs_module, "system_tag", lambda: "cp314-win_amd64")
+    model = Path("tools") / "meaning" / "model_quantized.onnx"
+    missing = row(spec, DependencyStatus(spec.id, State.MISSING), False)
+    assert (missing["name"], missing["downloadable"], missing["locatable"]) == ("Line pairing by meaning", True, False)
+    assert missing["unlocks"] == (
+        "Turns on: matching each subtitle line to the reference line that says the same thing, so the sync can "
+        "correct the frame rate and find cuts"
+    )
+    found = row(spec, DependencyStatus(spec.id, State.FOUND, model, Location.TOOLS, ""), False)
+    assert found["details"] == [
+        "multilingual-e5-small with onnxruntime 1.32.0 and tokenizers 0.23.3 · Installed by Showrunner",
+        str(model.parent),
+    ]
+    assert not found["downloadable"]
+    assets = tuple(
+        Asset(f"https://{host}/{name}", name, size, "a" * 64)
+        for host, name, size in (
+            ("files.pythonhosted.org", "o.whl", 17_123_630),
+            ("files.pythonhosted.org", "t.whl", 2_872_101),
+            ("huggingface.co", "model_quantized.onnx", 118_308_185),
+            ("huggingface.co", "tokenizer.json", 17_082_730),
+        )
+    )
+    plan = DownloadPlan("meaning", spec.source.variants[0], "", assets)
+    monkeypatch.setattr(service, "plan_download", lambda spec_id, variant=None: plan)
+    programs = Programs()
+    programs.download("meaning", "")
+    qtbot.waitUntil(lambda: bool(programs.question))
+    assert programs.question["text"] == (
+        "Download Line pairing by meaning (155.4 MB) from files.pythonhosted.org and huggingface.co "
+        "and install it into Showrunner's tools folder?"
+    )
+    programs.answer(False)

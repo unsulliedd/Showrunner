@@ -12,18 +12,23 @@ import shutil
 import tempfile
 import threading
 from bisect import bisect_left
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from itertools import accumulate
 from math import ceil
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from showrunner.core.cue import Cue, read_cues, write_cues
+from showrunner.core.language import Language
+from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, write_anchors
 from showrunner.stages.subtitles.options import KEEP, SOUNDS
 from showrunner.stages.subtitles.plan import Step, StepKind
 from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.stages.subtitles.starts import FRAME
 from showrunner.stages.subtitles.work import Runner, StepWork
+from showrunner.tools.meaning import MeaningError, MeaningModel
+from showrunner.tools.process import ProcessCancelledError
 from showrunner.tools.sync import (
     IN_SYNC_BELOW,
     UNSURE_BELOW,
@@ -35,8 +40,11 @@ from showrunner.tools.sync import (
     SyncRequest,
 )
 
+if TYPE_CHECKING:
+    import numpy as np
+
 # Raised when the same files and settings give another result or report, so a sync kept from before runs again.
-REVISION = 6
+REVISION = 7
 # The setting every engine has besides its two thresholds: how far a stretch may lie off the speech, in seconds.
 OFF_SPEECH_BEYOND = "off_speech_beyond"
 OFF_SPEECH = 1.0
@@ -56,6 +64,10 @@ _COVER = 0.3  # speech this close to a spoken cue is its own
 # later steps), and a line is in a hole where its whole span then lies in it but for 1.5 s.
 _WHOLE_SEARCH, _PICK_SEARCH, _PICK_MARGIN = 60.0, 8.0, 1.5
 _REPORT = ".sync.json"
+_ANCHORS = ".anchors.json"
+# What became of the meaning anchors, in `SyncFound.meaning`: made (kept beside the result), the language of the
+# subtitle or its reference not covered by the model (followed by its code), or the model not opened (followed by why).
+MEANING_MADE, MEANING_UNCOVERED, MEANING_FAILED = "made", "uncovered", "failed"
 _MOVED = ".moved"
 
 type Stretches = tuple[tuple[float, float], ...]
@@ -81,6 +93,9 @@ class SyncFound:
     accepted: bool = False
     placed: int = 0  # the lines said in a hole, which the engine did not see, placed by the speech
     unchecked: tuple[float, ...] = ()  # the starts of the stretches that hold a hole, not read on the speech
+    # The meaning anchors: empty where they were not looked for; see `MEANING_MADE`.
+    meaning: str = ""
+    stretch: float = 1.0  # the part of `scale` the anchors applied before the engine
 
     @property
     def shift(self) -> float:
@@ -104,6 +119,8 @@ class SyncReport:
     accepted: bool = False
     placed: int = 0  # the lines placed by the speech in the step's result; none where the subtitle is kept as it was
     unchecked: tuple[float, ...] = ()  # the starts of the stretches not checked on the speech, for holding a hole
+    meaning: str = ""  # as `SyncFound.meaning`
+    stretch: float = 1.0
 
     @property
     def needs_look(self) -> bool:
@@ -155,6 +172,8 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         accepted=found.accepted,
         placed=0 if in_sync else found.placed,
         unchecked=found.unchecked,
+        meaning=found.meaning,
+        stretch=found.stretch,
     )
 
 
@@ -285,12 +304,23 @@ def _between(sides: Sequence[tuple[float, float]], at: float) -> float:
     return early if after <= before else early + (late - early) * (at - before) / (after - before)
 
 
-def sync_runner(adapters: Mapping[str, SyncAdapter]) -> Runner:
+def uses_meaning(language: Language | None, reference: Language | None) -> bool:
+    """Whether the meaning model can pair a subtitle in `language` with a reference in `reference`: both covered, or
+    not known (the anchors' own trust then decides)."""
+    return all(given is None or covers(given) for given in (language, reference))
+
+
+def sync_runner(
+    adapters: Mapping[str, SyncAdapter], meaning: Callable[[], MeaningModel] | None = None, model: str = ""
+) -> Runner:
     """The runner of the sync step, taking the engine the step names from `adapters`, by name. The engine's result is
     kept beside the step's, and the step's result is that, or a byte copy of the subtitle it was given where it is in
     sync, so it always exists. Unless the step keeps them, the engine works against the reference without its sound
     descriptions. With a speech map, the subtitle's lines said in a hole of the reference are left out of the engine's
-    work and placed by their neighbours and the speech."""
+    work and placed by their neighbours and the speech. With `meaning` (which opens the model whose digest is `model`)
+    and a text reference, the subtitle's lines are first paired with the reference's by meaning; where the pairs are
+    trusted and show a frame-rate change, the subtitle is stretched by it before the engine, which then looks for no
+    ratio of its own."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
         if work.source is None:
@@ -303,29 +333,56 @@ def sync_runner(adapters: Mapping[str, SyncAdapter]) -> Runner:
         settings = {key: value for key, value in work.step.settings if key not in JUDGED}
         keep_sounds = settings.pop(SOUNDS, "") == KEEP
         moved = _moved_path(work.output)
+        anchors_path(work.output).unlink(missing_ok=True)
         speech = work.speech.read_bytes() if work.speech is not None and work.speech.is_file() else None
         found_holes: Holes = ()
         lines: frozenset[int] = frozenset()
+        meant, stretch = "", 1.0
+        progress = work.progress
         with tempfile.TemporaryDirectory(dir=work.output.parent, ignore_cleanup_errors=True) as scratch:
             reference = work.reference
+            source = work.source
             if reference is not None:
                 cues = read_cues(reference, work.reference_language)
                 if speech is not None:
                     found_holes = holes(cues, speech)
+                if meaning is not None:
+                    if not uses_meaning(work.language, work.reference_language):
+                        unknown = next(
+                            given for given in (work.language, work.reference_language) if given and not covers(given)
+                        )
+                        meant = f"{MEANING_UNCOVERED}:{unknown.alpha3}"
+                    else:
+                        found, meant = _paired(work, cues, meaning, model, cancel)
+                        if found is not None:
+                            write_anchors(anchors_path(work.output), found)
+                            if found.trusted and found.stretch is not None:
+                                stretch = found.stretch
+                                source = Path(scratch) / f"stretched{work.source.suffix}"
+                                write_cues(
+                                    source,
+                                    _stretched(read_cues(work.source, work.language), stretch),
+                                    like=work.source,
+                                    language=work.language,
+                                )
+                            if progress is not None:
+                                whole = progress
+                                progress = lambda fraction: whole(0.5 + fraction / 2)  # noqa: E731
                 if not keep_sounds and len(spoken := without_sounds(cues)) < len(cues):
                     reference = Path(scratch) / reference.name
                     write_cues(reference, spoken, language=work.reference_language)
             request = SyncRequest(
-                work.source,
+                source,
                 work.video,
                 reference,
                 moved,
                 settings,
                 work.language,
-                progress=work.progress,
+                progress=progress,
                 cancel=cancel,
+                stretched=stretch != 1.0,
             )
-            given = read_cues(work.source, work.language) if speech is not None else []
+            given = read_cues(source, work.language) if speech is not None else []
             if speech is not None and (lines := hole_lines(given, speech, found_holes)):
                 source = Path(scratch) / work.source.name
                 others = [cue for number, cue in enumerate(given) if number not in lines]
@@ -344,14 +401,16 @@ def sync_runner(adapters: Mapping[str, SyncAdapter]) -> Runner:
                 outcome = adapter.sync(request)
         read: tuple[Stretches, Stretches] = ((), ())
         if speech is not None:
+            # The subtitle as it was, not as stretched: kept as it was where it is in sync.
+            original = given if stretch == 1.0 else read_cues(work.source, work.language)
             read = (
                 stretches(read_cues(moved, work.language), speech, found_holes),
-                stretches(given, speech, found_holes),
+                stretches(original, speech, found_holes),
             )
         found = SyncFound(
             adapter.name,
             outcome.offset,
-            outcome.scale,
+            outcome.scale * stretch,
             outcome.score,
             outcome.unsure,
             outcome.length,
@@ -359,11 +418,48 @@ def sync_runner(adapters: Mapping[str, SyncAdapter]) -> Runner:
             *read,
             placed=len(lines),
             unchecked=held(found_holes),
+            meaning=meant,
+            stretch=stretch,
         )
         _write(work.output, found)
         settle(work.output, work.source, dict(work.step.settings))
 
     return run
+
+
+def _paired(
+    work: StepWork,
+    cues: Sequence[Cue],
+    meaning: Callable[[], MeaningModel],
+    model: str,
+    cancel: threading.Event | None,
+) -> tuple[Anchors | None, str]:
+    """The meaning anchors of the step's subtitle against the reference's spoken `cues`, with what became of them; no
+    anchors where the model does not open."""
+    try:
+        opened = meaning()
+    except MeaningError as error:
+        return None, f"{MEANING_FAILED}:{error}"
+    progress = work.progress
+
+    def check() -> None:
+        if cancel is not None and cancel.is_set():
+            raise ProcessCancelledError("cancelled", ["meaning"])
+
+    def embed(texts: Sequence[str]) -> np.ndarray:
+        return opened.vectors(texts, cancel, (lambda done: progress(done / 2)) if progress is not None else None)
+
+    lines = read_cues(work.source, work.language) if work.source is not None else []
+    return anchors(lines, without_sounds(cues), embed, model, check), MEANING_MADE
+
+
+def _stretched(cues: Sequence[Cue], stretch: float) -> list[Cue]:
+    return [replace(cue, start=cue.start * stretch, end=cue.end * stretch) for cue in cues]
+
+
+def anchors_path(output: Path) -> Path:
+    """Where the meaning anchors of the sync step that wrote `output` are kept."""
+    return output.with_name(output.name + _ANCHORS)
 
 
 def settle(output: Path, source: Path, settings: Mapping[str, str]) -> None:

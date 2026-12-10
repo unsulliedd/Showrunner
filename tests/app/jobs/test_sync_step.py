@@ -170,3 +170,25 @@ def test_a_subtitle_that_came_out_as_it_went_in_writes_nothing_beside_the_video(
     apply(stage, item, profile.with_options("subtitles", replace(options, output=Output.REPLACE)))
     assert original.read_bytes() == kept
     assert recycled == []
+
+
+def test_a_sync_is_made_again_when_the_meaning_model_comes_or_changes(setup, tmp_path: Path) -> None:
+    item, profile, engine, stage = setup
+    apply(stage, item, profile)
+    model = tmp_path / "meaning" / "model_quantized.onnx"
+    model.parent.mkdir()
+    model.write_bytes(b"model")
+    with_model = replace(stage, meaning=model)
+    apply(with_model, item, profile)
+    assert engine.calls == 2
+    apply(with_model, item, profile)
+    assert engine.calls == 2
+    model.write_bytes(b"another model")
+    apply(with_model, item, profile)
+    assert engine.calls == 3
+
+
+def test_the_pipeline_pairs_by_meaning_where_the_bundle_was_found(tmp_path: Path) -> None:
+    runners, _ = sync_runners(None, None, tmp_path)
+    assert runners[StepKind.MEANING] is runners[StepKind.SYNC]
+    assert StepKind.MEANING not in sync_runners(None)[0]

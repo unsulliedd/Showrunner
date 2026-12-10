@@ -51,6 +51,8 @@ class SyncRequest:
     # Takes the fraction done, from 0 to 1, for an engine that can tell.
     progress: Callable[[float], None] | None = None
     cancel: threading.Event | None = None
+    # The subtitle comes already stretched to the video's frame rate, so the engine looks for no ratio of its own.
+    stretched: bool = False
 
 
 @dataclass(frozen=True, slots=True)
