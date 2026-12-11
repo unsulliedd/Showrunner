@@ -4,6 +4,7 @@ step in their levels cuts the subtitle in pieces, a wrong pair is dropped, and t
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Sequence
 from pathlib import Path
@@ -103,7 +104,6 @@ def test_a_step_in_the_levels_cuts_the_subtitle_where_it_is() -> None:
     lines = cues(range(300), [t - (0.0 if k < 150 else 3.0) for k, t in enumerate(at)])
     found = made(lines, cues(range(300), at))
     assert [(piece.first, piece.last, piece.level) for piece in found.pieces] == [(0, 149, 0.0), (150, 299, 3.0)]
-    assert found.cuts == (pytest.approx(at[150]),)
 
 
 def test_a_pair_far_off_its_neighbours_is_dropped_as_wrong() -> None:
@@ -140,3 +140,7 @@ def test_anchors_are_kept_and_read_back(tmp_path: Path) -> None:
     write_anchors(tmp_path / "a.json", found)
     assert read_anchors(tmp_path / "a.json") == found
     assert read_anchors(tmp_path / "missing.json") is None
+    # A file kept before the cuts were left out still opens.
+    raw = json.loads((tmp_path / "a.json").read_text(encoding="utf-8"))
+    (tmp_path / "old.json").write_text(json.dumps({**raw, "cuts": [751.4]}), encoding="utf-8")
+    assert read_anchors(tmp_path / "old.json") == found

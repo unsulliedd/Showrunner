@@ -567,7 +567,7 @@ def test_a_line_in_a_hole_is_found_at_its_pieces_level() -> None:
     from showrunner.stages.subtitles.sync import hole_lines_at
 
     given = [Cue(10.0, 11.0, "a"), Cue(20.0, 21.0, "b"), Cue(30.0, 31.0, "c")]
-    found = Anchors(3, 3, 3, (), (), None, (Piece(0, 0, 0.0), Piece(1, 2, 25.0)), (), True, "digest", 1.0)
+    found = Anchors(3, 3, 3, (), (), None, (Piece(0, 0, 0.0), Piece(1, 2, 25.0)), True, "digest", 1.0)
     # Line 1 lies at 45 s once moved by its piece, inside the hole; line 2 at 55 s, past it.
     assert hole_lines_at(given, found, ((40.0, 50.0),)) == frozenset({1})
 
@@ -618,3 +618,54 @@ def test_parts_that_lie_further_off_the_speech_than_the_engines_result_are_not_t
     report = read_report(given.output)
     assert report is not None
     assert len(report.parts) == 2
+
+
+def test_the_engines_result_is_judged_by_the_meaning_pairs_piece_by_piece(tmp_path: Path) -> None:
+    # One shift kept: its parts are kept apart, and the pieces it leaves off their pairs mark it.
+    step = Step(StepKind.SYNC, engine=SyncEngine.ALASS, settings=(("splits", "off"),))
+    given = cut(tmp_path, step)
+    given.output.parent.mkdir(parents=True, exist_ok=True)
+    sync_runner({"alass": Alass(outcome(0.5, scale=1.0))}, lambda: Meaning(), "digest")(given, None)  # type: ignore[arg-type,dict-item]
+    report = read_report(given.output)
+    assert report is not None
+    assert [round(shift, 2) for *_, shift in report.off_pairs] == [1.5, -3.5]
+    assert [round(level, 2) for *_, level in report.unused] == [2.0, -3.0]
+    assert report.needs_review
+
+
+def test_where_the_pairs_agree_the_engines_doubt_is_set_aside(tmp_path: Path) -> None:
+    given = drifted(tmp_path, 1.0)
+    run_with(Engine(outcome(0.5, score=0.0, scale=1.0)), given, lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.needs_review, report.doubt_set_aside, report.off_pairs) == (False, True, ())
+    # Without the pairs the engine's doubt judges.
+    run(Engine(outcome(0.5, score=0.0, scale=1.0)), given)
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.needs_review, report.doubt_set_aside) == (True, False)
+
+
+def test_a_result_in_parts_is_not_compared_and_parts_worse_on_the_speech_are_kept_apart(tmp_path: Path) -> None:
+    given = cut(tmp_path)
+    run_with(Engine(outcome(0.5, scale=1.0)), given, lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert (len(report.parts), report.off_pairs, report.unused) == (2, (), ())
+    source = read_cues(given.source)
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(speech_map(*((cue.start + 0.5, cue.end + 0.5) for cue in source), length=900.0))
+    run_with(Engine(outcome(0.5, scale=1.0)), replace(given, speech=speech), lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.parts, len(report.unused), report.one_shift) == ((), 2, False)
+    assert report.off_pairs
+
+
+def test_a_subtitle_kept_as_it_was_is_judged_by_its_own_distance_from_the_pairs() -> None:
+    base = found(outcome(offset=0.1, score=0.0), pairs_off=((0.0, 90.0, 0.1),), pairs_off_kept=((0.0, 90.0, 1.4),))
+    report = judge(base, {})
+    assert report.in_sync
+    assert report.off_pairs == ((0.0, 90.0, 1.4),)
+    assert report.needs_review
+    assert not judge(replace(base, pairs_off_kept=((0.0, 90.0, 0.2),)), {}).needs_review

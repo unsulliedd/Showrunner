@@ -20,10 +20,10 @@ from showrunner.app.library.library import Library
 from showrunner.app.profiles.profile import Profile
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.stages.subtitles import StepKind, SubtitlePlan
-from showrunner.stages.subtitles.sync import sync_runner
+from showrunner.stages.subtitles.sync import SyncReport, sync_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.sync import IN_SYNC_BELOW, UNSURE_BELOW, Setting, SyncOutcome, SyncRequest
-from showrunner.ui.quick import preview
+from showrunner.ui.quick import preview, subtitles
 from showrunner.ui.quick.jobs import JobProgress
 from showrunner.ui.quick.preview import subtitle_work
 from showrunner.ui.quick.window import WindowController
@@ -253,3 +253,21 @@ def test_accept_in_the_jobs_drawer_and_on_a_review_card_clears_the_mark(
     assert controller.model.dot(path) != "needs_look"
     assert _visible(root, "acceptSync") == []
     assert qt_warnings() == []
+
+
+def test_a_doubt_the_meaning_pairs_set_aside_is_a_note_on_previews_card_and_not_in_the_file_list(
+    engines: WindowController, library: Library, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    controller = engines
+    report = SyncReport("ffsubsync", 2.0, 1.0, 0.05, 2.0, in_sync=False, needs_review=False, doubt_set_aside=True)
+    for module in (preview, subtitles):
+        monkeypatch.setattr(module, "kept_sync", lambda work, finished, store=None: report)
+    open_season(controller, library, qtbot)
+    controller.set_subtitle_choice("output", "new-file")
+    controller.set_subtitle_choice("sync", "ffsubsync")
+    settle(controller, qtbot)
+    file, _ = first_file(controller)
+    line = sync_line(review_card(controller, file.item.file.path))
+    assert line["doubt"] == "ffsubsync doubted it (score 0.05); the meaning pairs agree"
+    assert line["accept"] == -1
+    assert plan_line(controller)["found"] == "moved +2.00 s"

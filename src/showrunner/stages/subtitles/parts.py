@@ -25,6 +25,11 @@ JOIN_BELOW = 0.5
 # A paired line this far from its part's level keeps its own offset.
 OWN_BEYOND = 1.0
 _SHORTEST = 0.1  # seconds a spread line keeps at least
+# Measured on files whose truth is known: a sync's piece lies within 0.92 s of its meaning pairs where right and 1.04 s
+# or more where wrong; a few lines a cut sends elsewhere hide in a piece's median, but five pairs in a row more than
+# 2 s off find them, where 1 s scatters on a cartoon's pairs.
+OFF_PAIRS = 1.0
+RUN_PAIRS, RUN_OFF = 5, 2.0
 
 type Run = Sequence[tuple[int, float]]  # (line, offset) of the steady pairs of one piece
 
@@ -124,6 +129,55 @@ def lay(
         (round(spans[part][0], 2), round(spans[part][1], 2), round(levels[part], 3)) for part in sorted(spans)
     )
     return Laid(cues, tuple(order), parts, spread)
+
+
+def off_pairs(
+    result: Sequence[Cue], lines: Sequence[Cue], groups: Sequence[Run], scale: float, left_out: Collection[int]
+) -> tuple[tuple[float, float, float], ...]:
+    """How far `result` (the subtitle's `lines` as a sync placed them, one for one) lies from where the meaning pairs
+    put its lines: each piece of `groups` with the median over its pairs, and inside it every run of `RUN_PAIRS`
+    pairs whose median lies more than `RUN_OFF` away, as (first second, last second, shift); the shift is what would
+    lay it on the pairs. The lines in `left_out` were not placed by the sync and are not compared."""
+    found: list[tuple[float, float, float]] = []
+
+    def stretch(numbers: Sequence[int], apart: Sequence[float]) -> tuple[float, float, float]:
+        start = min(result[number].start for number in numbers)
+        end = max(result[number].end for number in numbers)
+        return round(start, 2), round(end, 2), round(-statistics.median(apart), 3)
+
+    for group in groups:
+        kept = [(line, result[line].start - (lines[line].start * scale + offset)) for line, offset in group]
+        kept = [(line, apart) for line, apart in kept if line not in left_out]
+        if not kept:
+            continue
+        numbers, apart = [line for line, _ in kept], [value for _, value in kept]
+        found.append(stretch(numbers, apart))
+        if abs(found[-1][2]) > OFF_PAIRS:
+            continue  # the piece says it already
+        flagged = [
+            first
+            for first in range(len(kept) - RUN_PAIRS + 1)
+            if abs(statistics.median(apart[first : first + RUN_PAIRS])) > RUN_OFF
+        ]
+        # Overlapping runs make one stretch, at the median of its pairs, without the pairs at its ends that lie near.
+        for first, last in _spans(flagged, RUN_PAIRS):
+            while abs(apart[first]) <= RUN_OFF:
+                first += 1
+            while abs(apart[last - 1]) <= RUN_OFF:
+                last -= 1
+            found.append(stretch(numbers[first:last], apart[first:last]))
+    return tuple(found)
+
+
+def _spans(firsts: Sequence[int], size: int) -> list[tuple[int, int]]:
+    """The windows of `size` starting at `firsts`, overlapping ones joined, as (first, end) with the end excluded."""
+    spans: list[tuple[int, int]] = []
+    for first in firsts:
+        if spans and first <= spans[-1][1]:
+            spans[-1] = (spans[-1][0], first + size)
+        else:
+            spans.append((first, first + size))
+    return spans
 
 
 def _judged(cue: Cue, first: Cue, last: Cue, shown: Callable[[Cue], int]) -> tuple[int, int]:

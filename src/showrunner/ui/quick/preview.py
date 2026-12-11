@@ -277,20 +277,45 @@ def sync_found(report: SyncReport, short: bool = False) -> str:
         )
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.unchecked", stretches=spans)
     unplaced = tr_plural("subtitles.sync.found.unplaced", report.unplaced) if report.unplaced else ""
+    pairs = _off_pairs(report)
     if report.off_speech:
-        stretches = ", ".join(
-            tr("subtitles.sync.found.stretch", start=clock(start), end=clock(end), shift=f"{shift:+.1f}")
-            for start, end, shift in report.off_speech
-        )
-        found += separator + tr("subtitles.sync.found.off_speech", stretches=stretches)
-        found += separator + unplaced if unplaced else ""
-    elif unplaced:
-        found += separator + tr("subtitles.sync.found.review_because", reason=unplaced)
+        found += separator + tr("subtitles.sync.found.off_speech", stretches=_stretches(report.off_speech))
+        found += "".join(separator + reason for reason in (pairs, unplaced) if reason)
+    elif pairs or unplaced:
+        reason = separator.join(reason for reason in (pairs, unplaced) if reason)
+        found += separator + tr("subtitles.sync.found.review_because", reason=reason)
     elif report.needs_review:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
     if report.needs_review and report.accepted:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.accepted")
     return found
+
+
+def _stretches(stretches: Sequence[tuple[float, float, float]]) -> str:
+    """ "13:25-15:10 by +1.2 s, 20:17-21:23 by -2.3 s"."""
+    return ", ".join(
+        tr("subtitles.sync.found.stretch", start=clock(start), end=clock(end), shift=f"{shift:+.1f}")
+        for start, end, shift in stretches
+    )
+
+
+def _off_pairs(report: SyncReport) -> str:
+    """Where the result lies off the meaning pairs, each place where there are few, else their count and the largest
+    move; empty where it does not."""
+    if not report.off_pairs:
+        return ""
+    if len(report.off_pairs) > _PARTS_LISTED:
+        largest = max((shift for *_, shift in report.off_pairs), key=abs)
+        return tr("subtitles.sync.found.pairs_many", count=len(report.off_pairs), shift=f"{largest:+.1f}")
+    return tr("subtitles.sync.found.pairs", stretches=_stretches(report.off_pairs))
+
+
+def doubt_note(report: SyncReport | None) -> str:
+    """That the engine doubted its result and the meaning pairs agree with it, so it is not marked; empty otherwise."""
+    if report is None or not report.doubt_set_aside:
+        return ""
+    engine = tr(f"subtitles.sync.{report.engine}")
+    return tr("subtitles.sync.found.doubt_set_aside", engine=engine, score=f"{report.score:.2f}")
 
 
 def _parts(report: SyncReport, short: bool = False) -> str:
@@ -358,8 +383,9 @@ def meaning_found(report: SyncReport | None, anchors: Anchors | None, short: boo
         parts.append(tr("subtitles.sync.meaning.rate", timed=_rate(anchors.rates[0]), video=_rate(anchors.rates[1])))
     if report.parts:
         parts.append(_cuts([start for start, _, _ in report.parts[1:]]))
-    elif report.one_shift and anchors.cuts:
-        parts.append(tr("subtitles.sync.meaning.not_acted", cuts=_cuts(anchors.cuts)))
+    elif report.unused:
+        key = "subtitles.sync.meaning.not_acted" if report.one_shift else "subtitles.sync.meaning.not_acted_speech"
+        parts.append(tr(key, cuts=_cuts([start for start, _, _ in report.unused[1:]])))
     if anchors.alone:
         key = "subtitles.sync.meaning.alone_moved" if report.parts else "subtitles.sync.meaning.alone"
         parts.append(tr_plural(key, len(anchors.alone)))
@@ -380,6 +406,8 @@ def _meaning_short(kind: str, report: SyncReport, anchors: Anchors | None) -> tu
         parts.append(tr("subtitles.sync.meaning.short.rate"))
     if report.parts:
         parts.append(tr_plural("subtitles.sync.meaning.short.cuts", len(report.parts) - 1))
+    elif report.unused:
+        parts.append(tr_plural("subtitles.sync.meaning.short.not_acted", len(report.unused) - 1))
     return f" {tr('status.separator')} ".join(parts), "ink"
 
 
@@ -1019,6 +1047,7 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
             look = report is not None and report.needs_look
             line = {**_line("file", "", "", out), "label": tr("preview.detail.sync"), "text": sentence}
             line["meaning"], line["meaningTone"] = kept_meaning(work, finished)
+            line["doubt"] = doubt_note(report)
             if unchecked:
                 line["rich"] = with_get(sentence, VOICE_PROGRAM)
             rows.append({**line, "accept": number if look else -1})

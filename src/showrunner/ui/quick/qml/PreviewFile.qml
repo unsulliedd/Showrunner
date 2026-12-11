@@ -223,6 +223,17 @@ Item {
                         }
                     }
 
+                    // The engine doubted its result and the meaning pairs agree, so it is not marked.
+                    UiText {
+                        objectName: "previewDoubt"
+                        Layout.fillWidth: true
+                        visible: (modelData.doubt ?? "") !== ""
+                        text: modelData.doubt ?? ""
+                        color: Theme.faint
+                        font.pixelSize: Theme.text_sm
+                        wrapMode: Text.WordWrap
+                    }
+
                     UiText {
                         objectName: "previewMeaning"
                         Layout.fillWidth: true

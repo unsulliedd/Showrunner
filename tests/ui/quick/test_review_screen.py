@@ -18,6 +18,7 @@ from showrunner.app.library.library import Library
 from showrunner.app.storage.paths import results_dir
 from showrunner.core.cue import Cue, write_cues
 from showrunner.stages.subtitles.edits import Decline
+from showrunner.stages.subtitles.sync import SyncReport
 from showrunner.stages.subtitles.timing import Fix, write_fixes
 from showrunner.ui.i18n.catalog import tr
 from showrunner.ui.quick.window import WindowController
@@ -25,6 +26,7 @@ from showrunner.ui.quick.window import WindowController
 from .conftest import program_statuses, with_engines
 from .test_choices import open_season, settle
 from .test_discard import _evaluate, _named
+from .test_name_rows import _visible
 from .test_sync_review import first_file
 
 CUES = [Cue(1.0, 2.0, "One."), Cue(2.1, 2.4, "Two words here"), Cue(4.0, 6.0, "Three.")]
@@ -120,6 +122,29 @@ def test_the_screen_draws_from_its_tab_without_warnings(
     assert load() == []
     load.window.setProperty("reviewShown", False)
     assert load() == []
+    assert qt_warnings() == []
+
+
+def test_a_doubt_the_meaning_pairs_set_aside_is_a_faint_note_on_the_screen(
+    load: Any,
+    controller: WindowController,
+    library: Library,
+    qtbot: QtBot,
+    tmp_path: Path,
+    qt_warnings: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    load()
+    path = made(controller, library, qtbot, tmp_path)
+    report = SyncReport("lapse", 3.2, 1.0, 0.54, 3.2, in_sync=False, needs_review=False, doubt_set_aside=True)
+    monkeypatch.setattr(ResultStore, "sync_report", lambda self, plan, finished: report)
+    controller.review_screen.open(str(path), 1)
+    qtbot.waitUntil(lambda: load.window.property("reviewShown") is True)
+    assert load() == []
+    note = "lapse doubted it (score 0.54); the meaning pairs agree"
+    assert (controller.review_screen.view["sync"], controller.review_screen.view["doubt"]) == ("", note)
+    (shown,) = _visible(load.window.contentItem(), "reviewDoubt")
+    assert shown.property("text") == note
     assert qt_warnings() == []
 
 

@@ -61,6 +61,27 @@ def test_what_a_sync_found_is_told_in_words() -> None:
     assert sync_found(report(placed=1)) == "moved -2.40 s · 1 line placed by the speech"
 
 
+def test_a_sync_off_its_meaning_pairs_says_where_and_a_doubt_the_pairs_set_aside_is_noted() -> None:
+    from showrunner.ui.quick.preview import doubt_note
+
+    pairs = report(needs_review=True, off_pairs=((549.0, 596.0, 1.36), (814.0, 853.0, -2.07)))
+    assert sync_found(pairs) == (
+        "moved -2.40 s · needs review: off the meaning pairs at 9:09-9:56 by +1.4 s, 13:34-14:13 by -2.1 s"
+    )
+    both = replace(pairs, off_speech=((900.0, 1020.0, 1.3),))
+    assert sync_found(both) == (
+        "moved -2.40 s · needs review: off the speech at 15:00-17:00 by +1.3 s · off the meaning pairs at "
+        "9:09-9:56 by +1.4 s, 13:34-14:13 by -2.1 s"
+    )
+    many = report(needs_review=True, off_pairs=tuple((k * 60.0, k * 60.0 + 50, -1.5 * k) for k in range(1, 13)))
+    assert sync_found(many) == "moved -2.40 s · needs review: off the meaning pairs in 12 places, by up to -18.0 s"
+    # The pairs agree where the engine doubted: not marked, and the score said apart, as a note, in the long form only.
+    set_aside = report(engine="lapse", score=0.54, doubt_set_aside=True)
+    assert sync_found(set_aside) == "moved -2.40 s"
+    assert doubt_note(set_aside) == "lapse doubted it (score 0.54); the meaning pairs agree"
+    assert doubt_note(report()) == doubt_note(None) == ""
+
+
 def test_a_sync_moved_in_parts_says_each_part_and_the_file_list_their_count() -> None:
     three = ((35.0, 683.0, -0.9), (683.4, 875.0, 1.81), (875.5, 1300.0, 4.76))
     parts = report(parts=three, placed=18, scale=1.0)
@@ -200,7 +221,7 @@ def test_what_pairing_by_meaning_gave_the_sync_is_told_in_words() -> None:
     from showrunner.ui.quick.preview import meaning_found
 
     pieces = (Piece(0, 199, -0.6), Piece(200, 349, 1.7), Piece(350, 492, 3.7))
-    found = Anchors(493, 485, 426, (), tuple(range(28)), (25.0, 23.976), pieces, (751.4, 1082.0), True, "digest")
+    found = Anchors(493, 485, 426, (), tuple(range(28)), (25.0, 23.976), pieces, True, "digest")
     made = report(meaning="made", stretch=25 / 23.976)
     # The cuts are said where the sync acted on them, from its parts.
     acted = replace(made, parts=((0.0, 751.0, -0.6), (751.4, 1080.0, 1.7), (1082.0, 2800.0, 3.7)))
@@ -211,14 +232,28 @@ def test_what_pairing_by_meaning_gave_the_sync_is_told_in_words() -> None:
     )
     many = replace(made, parts=tuple((k * 100.0, k * 100.0 + 90, 0.0) for k in range(15)))
     assert "· 14 cuts ·" in meaning_found(many, found)[0]
-    # Not acted on: where the engine is set to one shift, said why; where the steps were too small to be cuts, not said.
-    assert meaning_found(replace(made, one_shift=True), found) == (
+    # Not acted on: the cuts of the parts the sync kept apart, with why; where the steps were too small to be cuts,
+    # there are no such parts and nothing is said.
+    unused = ((0.0, 751.0, -0.6), (751.4, 1080.0, 1.7), (1082.0, 2800.0, 3.7))
+    assert meaning_found(replace(made, one_shift=True, unused=unused), found) == (
         "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 2 cuts at 12:31 and "
         "18:02, not acted on: the sync is set to one shift · 28 lines matched nothing, left where the sync put them",
         "ink",
     )
+    assert meaning_found(replace(made, unused=unused), found)[0] == (
+        "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 2 cuts at 12:31 and "
+        "18:02, not acted on: the engine's result lies better on the speech · 28 lines matched nothing, left where "
+        "the sync put them"
+    )
+    assert meaning_found(replace(made, one_shift=True), found)[0] == (
+        "Matched by meaning: 485 of 493 lines · frame rate corrected (25 to 23.976 fps) · 28 lines matched nothing, "
+        "left where the sync put them"
+    )
+    assert meaning_found(replace(made, unused=unused), found, short=True)[0] == (
+        "Matched by meaning: 485 of 493 · frame rate corrected · 2 cuts, not acted on"
+    )
     # The rate is said only where it was applied.
-    assert meaning_found(report(meaning="made"), replace(found, alone=(), cuts=(751.4,))) == (
+    assert meaning_found(report(meaning="made"), replace(found, alone=())) == (
         "Matched by meaning: 485 of 493 lines",
         "ink",
     )

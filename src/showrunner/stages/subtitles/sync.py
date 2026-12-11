@@ -23,7 +23,7 @@ from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, steady_runs, write_anchors
 from showrunner.stages.subtitles.options import KEEP, SOUNDS
-from showrunner.stages.subtitles.parts import Laid, joined, lay
+from showrunner.stages.subtitles.parts import OFF_PAIRS, Laid, joined, lay, off_pairs
 from showrunner.stages.subtitles.plan import Step, StepKind
 from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.stages.subtitles.starts import FRAME
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 # Raised when the same files and settings give another result or report, so a sync kept from before runs again.
-REVISION = 8
+REVISION = 9
 # The setting every engine has besides its two thresholds: how far a stretch may lie off the speech, in seconds.
 OFF_SPEECH_BEYOND = "off_speech_beyond"
 OFF_SPEECH = 1.0
@@ -109,6 +109,12 @@ class SyncFound:
     unplaced: int = 0  # the lines with no room in the video, spread between their neighbours
     largest: float = 0.0  # the largest move of a line, where moved in parts
     one_shift: bool = False  # the anchors showed parts, but the engine was set to one shift
+    # Where the meaning anchors are trusted and the engine's result is the step's: each piece of the anchors, and each
+    # run of pairs far off inside one, with the shift that would lay it on the pairs; of the step's result and of the
+    # subtitle as it was. Empty where not compared, a result in parts among them (it agrees by construction).
+    pairs_off: Stretches = ()
+    pairs_off_kept: Stretches = ()
+    unused: Parts = ()  # the parts the anchors showed and the step did not act on: one shift, or worse on the speech
 
     @property
     def shift(self) -> float:
@@ -139,6 +145,10 @@ class SyncReport:
     parts: Parts = ()  # as `SyncFound.parts`; none where the subtitle is kept as it was
     unplaced: int = 0
     one_shift: bool = False
+    off_pairs: Stretches = ()  # the pieces lying off the meaning pairs; none where not compared
+    unused: Parts = ()
+    # The engine doubted its result, but the meaning pairs agree with it, so it is not marked.
+    doubt_set_aside: bool = False
 
     @property
     def needs_look(self) -> bool:
@@ -182,8 +192,11 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
     whole = {(start, end) for start, end, _ in parts if end - start >= _WHOLE_PART}
     off = off if len(off) >= _OFF_STRETCHES or any((start, end) in whole for start, end, _ in off) else ()
     unplaced = 0 if in_sync else found.unplaced
-    # The engine's own doubt judges the engine's result, which a result in parts is not.
-    doubted = not parts and (found.unsure or found.score < unsure_below)
+    # The meaning pairs judge the engine's result where they were compared with it, in place of the engine's own doubt;
+    # a result in parts is neither's.
+    compared = () if parts else found.pairs_off_kept if in_sync else found.pairs_off
+    pairs = tuple(stretch for stretch in compared if abs(stretch[2]) > OFF_PAIRS)
+    doubt = not parts and (found.unsure or found.score < unsure_below)
     return SyncReport(
         found.engine,
         found.offset,
@@ -191,7 +204,7 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         found.score,
         found.shift,
         in_sync=in_sync,
-        needs_review=doubted or bool(off) or bool(unplaced),
+        needs_review=(doubt and not compared) or bool(off) or bool(pairs) or bool(unplaced),
         off_speech=off,
         accepted=found.accepted,
         placed=0 if in_sync else found.placed,
@@ -201,6 +214,9 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         parts=parts,
         unplaced=unplaced,
         one_shift=found.one_shift,
+        off_pairs=pairs,
+        unused=found.unused,
+        doubt_set_aside=doubt and bool(compared) and not pairs,
     )
 
 
@@ -390,7 +406,8 @@ def sync_runner(
     trusted and show a frame-rate change, the subtitle is stretched by it before the engine, which then looks for no
     ratio of its own; where they show the subtitle made of two parts or more at different levels (another cut of the
     video), each part is moved by its own level in place of the engine's one result, unless the engine is set to one
-    shift."""
+    shift. Where the engine's result is kept with trusted pairs, each of their pieces is compared with where the result
+    put its lines, which judges the result in place of the engine's own doubt."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
         if work.source is None:
@@ -482,14 +499,19 @@ def sync_runner(
                 outcome = adapter.sync(request)
         laid: Laid | None = None
         single = False
+        unused: Parts = ()
+        groups: list[list[tuple[int, float]]] = []
         if trusted is not None:
             # The stretch the pieces fit best, not the engine's: on a file of another cut alass takes 0.999 for none.
             pairs = [(line, cue) for line, cue, _ in trusted.pairs]
             starts = [cue.start for cue in original], [cue.start for cue in spoken]
             groups = joined(steady_runs(pairs, *starts, trusted.scale)[0])
             single = len(groups) > 1 and one_shift(adapter.name, settings)
-            if len(groups) > 1 and not single:
+            if len(groups) > 1:
                 laid = lay(original, groups, trusted.scale, spoken, lines)
+            if laid is not None and single:
+                unused, laid = laid.parts, None
+            elif laid is not None:
                 done = list(laid.cues)
                 if lines and speech is not None:
                     done = place(original, done, lines, speech, found_holes)
@@ -498,8 +520,15 @@ def sync_runner(
                 ):
                     write_cues(moved, done, like=work.source, language=work.language)
                 else:
-                    laid = None
+                    unused, laid = laid.parts, None
         result = read_cues(moved, work.language)
+        compared: tuple[Stretches, Stretches] = ((), ())
+        # An engine that joins or drops lines leaves no line to compare with its pair.
+        if trusted is not None and laid is None and len(result) == len(original):
+            compared = (
+                off_pairs(result, original, groups, trusted.scale, lines),
+                off_pairs(original, original, groups, trusted.scale, lines),
+            )
         read: tuple[Stretches, Stretches] = ((), ())
         if speech is not None:
             # The subtitle as it was, not as stretched: kept as it was where it is in sync.
@@ -533,6 +562,9 @@ def sync_runner(
                 else 0.0
             ),
             one_shift=single,
+            pairs_off=compared[0],
+            pairs_off_kept=compared[1],
+            unused=unused,
         )
         _write(work.output, found)
         settle(work.output, work.source, dict(work.step.settings))
@@ -612,7 +644,7 @@ def accept(output: Path) -> bool:
 def _read(output: Path) -> SyncFound | None:
     try:
         found = json.loads(_report_path(output).read_text(encoding="utf-8"))
-        for name in ("moved", "kept", "parts"):
+        for name in ("moved", "kept", "parts", "pairs_off", "pairs_off_kept", "unused"):
             found[name] = tuple((float(start), float(end), float(value)) for start, end, value in found.get(name, ()))
         found["unchecked"] = tuple((float(start), float(end)) for start, end in found.get("unchecked", ()))
         return SyncFound(**found)

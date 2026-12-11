@@ -35,7 +35,7 @@ from showrunner.tools.recycle import recycle as shell_recycle
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.library.model import episode_name, movie_name
 from showrunner.ui.quick.lines import rule_label
-from showrunner.ui.quick.preview import kept_meaning, subtitle_work, sync_found
+from showrunner.ui.quick.preview import doubt_note, kept_meaning, subtitle_work, sync_found
 from showrunner.ui.quick.tracks import code
 from showrunner.ui.quick.workspace import Workspace
 
@@ -649,6 +649,7 @@ class ReviewScreen(LineSlots):
                 )
             ],
             "sync": self._sync(subtitle),
+            "doubt": doubt_note(self._results().sync_report(subtitle.plan, subtitle.finished)),
             **dict(zip(("meaning", "meaningTone"), self._meaning(subtitle), strict=True)),
             "filters": [{"key": k, "label": tr(f"review.filter.{k}", count=counts[k])} for k in filters],
             "filter": self._filter,

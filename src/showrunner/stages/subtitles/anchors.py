@@ -68,7 +68,6 @@ class Anchors:
     # none does, which leaves the stretch to the engine.
     rates: tuple[float, float] | None
     pieces: tuple[Piece, ...]  # under the stretch the pairs fit best, taken or not
-    cuts: tuple[float, ...]  # where each piece after the first starts in the video, in seconds
     trusted: bool  # enough lines found a partner for the sync to act on
     model: str  # the model's digest
     scale: float = 1.0  # the stretch the pieces were cut under: `stretch` where there is one, else the best fit
@@ -296,7 +295,6 @@ def anchors(
     )
     worded = sum(1 for text in line_texts if text)
     trusted = steady >= max(_TRUSTED_FEWEST, _TRUSTED_SHARE * worded)
-    cuts = tuple(round(lines[piece.first].start * scale + piece.level, 3) for piece in cut[1:])
     return Anchors(
         len(lines),
         len(covered),
@@ -305,7 +303,6 @@ def anchors(
         alone,
         rates,
         cut,
-        cuts,
         trusted,
         model,
         scale,
@@ -328,7 +325,6 @@ def read_anchors(path: Path) -> Anchors | None:
             tuple(int(i) for i in raw["alone"]),
             None if raw["rates"] is None else (float(raw["rates"][0]), float(raw["rates"][1])),
             tuple(Piece(int(p["first"]), int(p["last"]), float(p["level"])) for p in raw["pieces"]),
-            tuple(float(at) for at in raw["cuts"]),
             bool(raw["trusted"]),
             str(raw["model"]),
             float(raw["scale"]),

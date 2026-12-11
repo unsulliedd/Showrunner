@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from showrunner.core.cue import Cue
-from showrunner.stages.subtitles.parts import joined, lay
+from showrunner.stages.subtitles.parts import joined, lay, off_pairs
 
 
 def lines(starts: list[float]) -> list[Cue]:
@@ -72,3 +72,32 @@ def test_lines_left_out_are_not_laid() -> None:
     laid = lay(lines([10.0, 20.0, 30.0]), groups, 1.0, [], {1})
     assert laid.numbers == (0, 2)
     assert [cue.start for cue in laid.cues] == pytest.approx([11.0, 31.0])
+
+
+def moved(cue: Cue, by: float) -> Cue:
+    return Cue(cue.start + by, cue.end + by, cue.text)
+
+
+def test_each_piece_is_said_with_how_far_its_lines_lie_from_their_pairs() -> None:
+    given = lines([10.0 * k for k in range(1, 21)])
+    groups = [[(k, 2.0) for k in range(10)], [(k, -3.0) for k in range(10, 20)]]
+    # The first piece placed 1.5 s past its pairs, the second 0.9 s short of them.
+    placed = [moved(cue, 3.5 if k < 10 else -3.9) for k, cue in enumerate(given)]
+    assert off_pairs(placed, given, groups, 1.0, ()) == ((13.5, 104.5, -1.5), (106.1, 197.1, 0.9))
+    # A stretch applies before the pairs' offsets.
+    stretched = [Cue(cue.start * 2.0 + 2.0, cue.end * 2.0 + 2.0, cue.text) for cue in given[:10]]
+    assert off_pairs(stretched, given[:10], groups[:1], 2.0, ())[0][2] == 0.0
+
+
+def test_a_few_lines_far_off_inside_a_piece_that_lies_right_are_said_on_their_own() -> None:
+    given = lines([10.0 * k for k in range(1, 31)])
+    groups = [[(k, 0.0) for k in range(30)]]
+    placed = [moved(cue, -30.0 if 12 <= k < 18 else 0.0) for k, cue in enumerate(given)]
+    piece, run = off_pairs(placed, given, groups, 1.0, ())
+    assert piece[2] == 0.0
+    assert run == (100.0, 151.0, 30.0)
+    # Lines the sync did not place are not compared.
+    assert off_pairs(placed, given, groups, 1.0, set(range(12, 18))) == ((10.0, 301.0, 0.0),)
+    # A piece already off says its runs too.
+    far = [moved(cue, 5.0) for cue in placed]
+    assert len(off_pairs(far, given, groups, 1.0, ())) == 1

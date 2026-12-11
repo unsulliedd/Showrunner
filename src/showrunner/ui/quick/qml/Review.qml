@@ -521,6 +521,19 @@ Item {
                     wrapMode: Text.WordWrap
                 }
 
+                // The engine doubted its result and the meaning pairs agree, so it is not marked.
+                UiText {
+                    objectName: "reviewDoubt"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    visible: (screen.view.doubt ?? "") !== ""
+                    text: screen.view.doubt ?? ""
+                    color: Theme.faint
+                    font.pixelSize: Theme.text_sm
+                    wrapMode: Text.WordWrap
+                }
+
                 // What pairing the lines by meaning gave the sync.
                 UiText {
                     objectName: "reviewMeaning"
