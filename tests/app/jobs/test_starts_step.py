@@ -254,3 +254,38 @@ def test_a_resplit_follows_the_voice_map_alone_and_is_made_again_when_silero_com
     voice = stage.results.speech(plan, voice=True)
     assert engines.heard[-2:] == [voice, voice]
     assert engines.ran[StepKind.RESPLIT] == 2
+
+
+def test_the_captions_are_read_once_after_the_starts_and_given_to_the_sync(setup, tmp_path: Path) -> None:
+    item, profile, _, stage, _ = setup
+    given: list[Path | None] = []
+    sync = stage.runners[StepKind.SYNC]
+
+    def syncing(work: StepWork, cancel: threading.Event | None) -> None:
+        given.append(work.captions)
+        sync(work, cancel)
+
+    asked: list[tuple[Path, object]] = []
+
+    def reader(video, holes, language, output, cancel) -> None:
+        asked.append((video, holes))
+        write_cues(output, [Cue(5.0, 6.0, "Hello")])
+
+    runners = {**stage.runners, StepKind.SYNC: syncing}
+    with_reader = replace(stage, runners=runners, tesseract=tmp_path / "tesseract.exe", captions=reader)
+    plan = apply(with_reader, item, profile)
+    assert plan.reference is not None
+    found = with_reader.results.captions(plan, with_reader.results.speech(plan), "")
+    assert given == [found]
+    assert [video for video, _ in asked] == [item.file.path]
+    assert read_cues(found) == [Cue(5.0, 6.0, "Hello")]
+    # Kept: a second run reads no frame.
+    apply(with_reader, item, profile)
+    assert len(asked) == 1
+    # Another Tesseract model is another key.
+    assert with_reader.results.captions(plan, with_reader.results.speech(plan), "eng:1:2") != found
+    # No reader, or no model for the reference's language: the sync gets none.
+    apply(replace(stage, runners=runners), item, profile)
+    assert given[-1] is None
+    apply(replace(with_reader, models=("tur",)), item, profile)
+    assert given[-1] is None

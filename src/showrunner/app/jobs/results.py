@@ -24,6 +24,7 @@ from showrunner.core.cue import read_cues, write_cues
 from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
 from showrunner.stages.subtitles.anchors import Anchors, read_anchors
 from showrunner.stages.subtitles.beside import reads_as_cues, reads_as_original
+from showrunner.stages.subtitles.captions import REVISION as CAPTIONS_REVISION
 from showrunner.stages.subtitles.edits import Edit, Layered, lay
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
 from showrunner.stages.subtitles.quality import QualityReport, check
@@ -229,6 +230,12 @@ class ResultStore:
         if voice:
             made_of += ("silero", VOICE_REVISION, SILERO_MODEL.sha256)
         return self.root / _digest(made_of) / "speech.map"
+
+    def captions(self, plan: SubtitlePlan, speech: Path, model: str) -> Path:
+        """Where the captions burned into the picture in the holes of the reference are kept: found by the reference as
+        its starts were moved and the speech map they are found on (`speech`), apart from any sync, so they are read
+        once per video; read again by another way of reading or another Tesseract `model`."""
+        return self.root / _digest((str(self.starts(plan)), str(speech), CAPTIONS_REVISION, model)) / "captions.srt"
 
     def kept(self, output: Path, inputs: Sequence[Path]) -> bool:
         """Whether `output` is there and was made from `inputs` as they are now."""

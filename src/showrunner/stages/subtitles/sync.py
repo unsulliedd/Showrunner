@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, steady_runs, write_anchors
+from showrunner.stages.subtitles.captions import onto_captions
 from showrunner.stages.subtitles.options import KEEP, SOUNDS
 from showrunner.stages.subtitles.parts import OFF_PAIRS, Laid, joined, lay, off_pairs, onto_voice
 from showrunner.stages.subtitles.plan import Step, StepKind
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 # Raised when the same files and settings give another result or report, so a sync kept from before runs again.
-REVISION = 11
+REVISION = 12
 # The setting every engine has besides its two thresholds: how far a stretch may lie off the speech, in seconds.
 OFF_SPEECH_BEYOND = "off_speech_beyond"
 OFF_SPEECH = 1.0
@@ -100,6 +101,7 @@ class SyncFound:
     accepted: bool = False
     placed: int = 0  # the lines said in a hole, which the engine did not see, placed by the speech
     unchecked: Spans = ()  # the stretches that hold a hole, not read on the speech
+    captioned: int = 0  # of `placed`, the lines laid on burned-in captions in place of the speech
     # The meaning anchors: empty where they were not looked for; see `MEANING_MADE`.
     meaning: str = ""
     stretch: float = 1.0  # the part of `scale` the anchors applied before the engine
@@ -140,6 +142,7 @@ class SyncReport:
     accepted: bool = False
     placed: int = 0  # the lines placed by the speech in the step's result; none where the subtitle is kept as it was
     unchecked: Spans = ()  # the stretches not checked on the speech, for holding a hole
+    captioned: int = 0  # as `SyncFound.captioned`; none where the subtitle is kept as it was
     meaning: str = ""  # as `SyncFound.meaning`
     stretch: float = 1.0
     parts: Parts = ()  # as `SyncFound.parts`; none where the subtitle is kept as it was
@@ -209,6 +212,7 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         accepted=found.accepted,
         placed=0 if in_sync else found.placed,
         unchecked=found.unchecked,
+        captioned=0 if in_sync else found.captioned,
         meaning=found.meaning,
         stretch=found.stretch,
         parts=parts,
@@ -401,7 +405,8 @@ def sync_runner(
     kept beside the step's, and the step's result is that, or a byte copy of the subtitle it was given where it is in
     sync, so it always exists. Unless the step keeps them, the engine works against the reference without its sound
     descriptions. With a speech map, the subtitle's lines said in a hole of the reference are left out of the engine's
-    work and placed by their neighbours and the speech. With `meaning` (which opens the model whose digest is `model`)
+    work and placed by their neighbours and the speech, or laid on the burned-in captions read there (`captions` of the
+    work), where a hole has two or more. With `meaning` (which opens the model whose digest is `model`)
     and a text reference, the subtitle's lines are first paired with the reference's by meaning; where the pairs are
     trusted and show a frame-rate change, the subtitle is stretched by it before the engine, which then looks for no
     ratio of its own; where they show the subtitle made of two parts or more at different levels (another cut of the
@@ -422,6 +427,8 @@ def sync_runner(
         moved = _moved_path(work.output)
         anchors_path(work.output).unlink(missing_ok=True)
         speech = work.speech.read_bytes() if work.speech is not None and work.speech.is_file() else None
+        captions = read_cues(work.captions) if work.captions is not None and work.captions.is_file() else []
+        captioned = 0
         found_holes: Holes = ()
         lines: frozenset[int] = frozenset()
         meant, stretch = "", 1.0
@@ -488,9 +495,10 @@ def sync_runner(
                 outcome = adapter.sync(replace(request, subtitle=source))
                 others = read_cues(moved, work.language)
                 if len(others) == len(given) - len(lines):
-                    write_cues(
-                        moved, place(given, others, lines, speech, found_holes), like=moved, language=work.language
-                    )
+                    done = place(given, others, lines, speech, found_holes)
+                    if captions:
+                        done, captioned = onto_captions(done, lines, captions, found_holes, speech, _PICK_MARGIN)
+                    write_cues(moved, done, like=moved, language=work.language)
                 else:
                     # An engine that joins or drops lines leaves no neighbours to place the others by.
                     lines = frozenset()
@@ -518,10 +526,14 @@ def sync_runner(
                 if speech is not None:
                     # After the hole lines, which are placed by the shifts their neighbours were laid with.
                     done = onto_voice(done, original, trusted.scale, laid.guessed, speech)
+                laid_captioned = 0
+                if captions and lines:
+                    done, laid_captioned = onto_captions(done, lines, captions, found_holes, speech, _PICK_MARGIN)
                 if speech is None or _off(done, speech, found_holes) <= _off(
                     read_cues(moved, work.language), speech, found_holes
                 ):
                     write_cues(moved, done, like=work.source, language=work.language)
+                    captioned = laid_captioned
                 else:
                     unused, laid = laid.parts, None
         result = read_cues(moved, work.language)
@@ -555,6 +567,7 @@ def sync_runner(
             *read,
             placed=len(lines),
             unchecked=unchecked,
+            captioned=captioned,
             meaning=meant,
             stretch=stretch,
             parts=laid.parts if laid is not None else (),

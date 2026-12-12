@@ -118,7 +118,7 @@ def test_the_status_bar_lists_every_program_the_plans_use_with_its_state(
     rows = {row["id"]: row for row in controller.status_programs}
     assert rows["ollama"]["status"] == "Ollama is not running"
     assert rows["mkvtoolnix"]["tip"].startswith("Found at ")
-    assert rows["tesseract"]["tip"] == "Reads picture subtitles (OCR)"
+    assert rows["tesseract"]["tip"] == "Reads picture subtitles and burned-in captions (OCR)"
     server.running = True
     with qtbot.waitSignal(controller.programs_changed):
         controller.found.check_ai(now=True)

@@ -59,6 +59,11 @@ def test_what_a_sync_found_is_told_in_words() -> None:
         " · needs review: score 0.40 · accepted"
     )
     assert sync_found(report(placed=1)) == "moved -2.40 s · 1 line placed by the speech"
+    # The lines laid on burned-in captions are said apart, before those still placed by the speech.
+    assert sync_found(report(placed=20, captioned=19)) == (
+        "moved -2.40 s · 19 lines placed on burned-in captions · 1 line placed by the speech"
+    )
+    assert sync_found(report(placed=3, captioned=3)) == "moved -2.40 s · 3 lines placed on burned-in captions"
 
 
 def test_a_sync_off_its_meaning_pairs_says_where_and_a_doubt_the_pairs_set_aside_is_noted() -> None:

@@ -43,6 +43,7 @@ from showrunner.stages.subtitles.beside import (
     write_beside,
     written_before,
 )
+from showrunner.stages.subtitles.captions import CaptionsError, CaptionsRunner, captions_runner
 from showrunner.stages.subtitles.clean import clean_runner
 from showrunner.stages.subtitles.plan import EditsOf
 from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
@@ -53,7 +54,7 @@ from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runne
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
-from showrunner.stages.subtitles.sync import MEANING_FAILED, settle, sync_runner, uses_meaning
+from showrunner.stages.subtitles.sync import MEANING_FAILED, holes, settle, sync_runner, uses_meaning
 from showrunner.stages.subtitles.sync import read_report as read_sync
 from showrunner.stages.subtitles.timing import timing_runner
 from showrunner.stages.subtitles.translate import again_runner, read_report, translate_runner
@@ -64,6 +65,7 @@ from showrunner.tools.dependencies.specs import MEANING_MODEL
 from showrunner.tools.meaning import MeaningModel
 from showrunner.tools.meaning import load as load_meaning
 from showrunner.tools.ocr import READING, installed_languages, model_stamp
+from showrunner.tools.ocr.tesseract import tesseract_code
 from showrunner.tools.probe import Programs
 from showrunner.tools.recycle import recycle
 from showrunner.tools.silero import SileroVad
@@ -229,6 +231,19 @@ def subtitle_phases(plan: SubtitlePlan) -> tuple[str, ...]:
     if plan.written:
         held.add("beside")
     return tuple(name for name in SUBTITLE_PHASES if name in held)
+
+
+def _reads_captions(plan: SubtitlePlan) -> bool:
+    """Whether the file's sync steps look for burned-in captions: where a text reference is checked on the speech, so
+    its holes are known."""
+    reference = plan.reference
+    return (
+        reference is not None
+        and reference.track is not None
+        and reads_speech(reference)
+        and checks_speech(reference)
+        and any(step.kind is StepKind.SYNC for finished in plan.finished for step in finished.steps)
+    )
 
 
 @lru_cache(maxsize=8)
@@ -510,6 +525,8 @@ class SubtitlesStage:
     # The meaning model's file where its bundle was found: a sync it pairs lines for is made again when it comes or
     # goes. Its presence is in `available`.
     meaning: Path | None = field(default=None, repr=False, compare=False)
+    # Reads the captions burned into the picture where the reference has holes; None without ffmpeg or Tesseract.
+    captions: CaptionsRunner | None = field(default=None, repr=False, compare=False)
     # Part of the stamp of a preview, unlike the runners themselves: what can run decides the plan.
     available: tuple[StepKind, ...] = field(init=False)
 
@@ -520,6 +537,36 @@ class SubtitlesStage:
 
     id: ClassVar[str] = "subtitles"
     remuxes: ClassVar[bool] = False
+
+    def _captions(
+        self,
+        work: SubtitlePlan,
+        reference: Path | None,
+        heard: Path | None,
+        language: Language | None,
+        cancel: threading.Event | None,
+    ) -> Path | None:
+        """The captions burned into the picture in the holes of `reference` on the speech map `heard`, read once per
+        video and kept; None where they cannot be read (no reader, no map, no model for the language, or a program
+        failed), so the syncs go on as without them."""
+        if self.captions is None or self.tesseract is None or reference is None or heard is None:
+            return None
+        if self.models is not None and tesseract_code(language) not in self.models:
+            return None
+        store = self.results
+        found = store.captions(work, heard, model_stamp(self.tesseract, language))
+        inputs = [work.video, reference, heard]
+        if store.kept(found, inputs):
+            return found
+        found.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            self.captions(
+                work.video, holes(read_cues(reference, language), heard.read_bytes()), language, found, cancel
+            )
+        except CaptionsError:
+            return None
+        store.keep(found, inputs)
+        return found
 
     def plan(self, item: MediaItem, profile: Profile) -> StagePlan:
         result = subtitle_plan(
@@ -644,6 +691,8 @@ class SubtitlesStage:
                 if found.is_file():
                     store.keep(found, [work.video])
             heard = (voice or speech) if checks_speech(work.reference) else None
+        # Read in the phase of the starts, which made the map the holes are found on.
+        captions = self._captions(work, reference, heard, language, cancel) if _reads_captions(work) else None
         settled: set[int] = set()
         for number, finished in enumerate(work.finished):
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the
@@ -661,6 +710,9 @@ class SubtitlesStage:
                 # where the meaning model comes or goes.
                 if step.kind is StepKind.SYNC and heard is not None:
                     inputs.append(heard)
+                # And with the captions read again, as when Tesseract or its model is installed.
+                if step.kind is StepKind.SYNC and captions is not None:
+                    inputs.append(captions)
                 # A re-split is made again when voice detection is installed or removed.
                 if step.kind is StepKind.RESPLIT and voice is not None:
                     inputs.append(voice)
@@ -682,6 +734,7 @@ class SubtitlesStage:
                     language,
                     speech=heard if step.kind is StepKind.SYNC else voice if step.kind is StepKind.RESPLIT else None,
                     frame_rate=work.frame_rate if step.kind is StepKind.SYNC else None,
+                    captions=captions if step.kind is StepKind.SYNC else None,
                 )
                 if failed := run(given, inputs, step.kind.value):
                     return StepResult(False, failed)
@@ -810,8 +863,11 @@ def pipeline(
     reading = reading_runners(programs.mkvextract, tesseract)
     engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg, silero)} if runners is None else runners
     model = meaning / MEANING_MODEL.name if meaning is not None and runners is None else None
+    reader = (
+        captions_runner(ffmpeg, tesseract) if ffmpeg is not None and tesseract is not None and runners is None else None
+    )
     subtitles = SubtitlesStage(
-        results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits, meaning=model
+        results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits, meaning=model, captions=reader
     )
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
@@ -15,6 +16,13 @@ from showrunner.core.language import Language
 FORMATS = {".srt": "srt", ".ass": "ass", ".ssa": "ssa", ".vtt": "vtt"}
 _STYLED = {"ass", "ssa"}
 _DEFAULT_STYLE = "Default"
+# A line's place on the picture as the first tag of its text (`{\an8}`, top), and the plain text it passes through
+# pysubs2's SubRip writer as.
+# shortcut: only a place tag standing alone at the start is kept; one inside a block with other tags (`{\an8\i1}`) is
+# dropped as before, until such a file turns up.
+_PLACE = re.compile(r"^\{\\an([1-9])\}")
+_KEEP_PLACE = "\ue000an\\1\ue001"
+_KEPT_PLACE = re.compile("\ue000an([1-9])\ue001")
 
 
 @dataclass(frozen=True, slots=True)
@@ -51,16 +59,20 @@ def write_cues(path: Path, cues: Iterable[Cue], *, like: Path | None = None, lan
     ValueError as `read_cues` does."""
     format_ = _format(path)
     subtitle = _load(like, _format(like), language) if like is not None else pysubs2.SSAFile()
+    # pysubs2 drops every override tag but styling from SubRip, so a line's place at the top would be lost: it passes
+    # through as plain text and is written back as SubRip's own tag.
+    placed = format_ == "srt"
     subtitle.events = [
         pysubs2.SSAEvent(
             start=round(cue.start * 1000),
             end=round(cue.end * 1000),
-            text=cue.text.replace("\n", r"\N"),
+            text=(_PLACE.sub(_KEEP_PLACE, cue.text) if placed else cue.text).replace("\n", r"\N"),
             style=cue.style or _DEFAULT_STYLE,
         )
         for cue in cues
     ]
-    path.write_bytes(subtitle.to_string(format_).encode("utf-8"))
+    text = subtitle.to_string(format_)
+    path.write_bytes((_KEPT_PLACE.sub(r"{\\an\1}", text) if placed else text).encode("utf-8"))
 
 
 def tidy_srt(text: str) -> str:

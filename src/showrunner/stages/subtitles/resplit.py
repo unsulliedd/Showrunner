@@ -624,6 +624,11 @@ def _overlap(a: Cue, b: Cue) -> float:
     return max(0.0, min(a.end, b.end) - max(a.start, b.start))
 
 
+def word_count(text: str) -> int:
+    """How many words of the line `by_timing` lays, its markup going with them."""
+    return len(_tokens(text))
+
+
 def _tokens(text: str) -> list[tuple[str, str]]:
     """The words of a line, each with the markup a cue starting at it opens. Markup standing apart from any word goes
     with the next word, or the last one at the end, so every word cut keeps it."""

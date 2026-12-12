@@ -395,6 +395,35 @@ def test_the_engine_does_not_see_the_lines_in_a_hole_and_the_step_places_them(tm
     assert engine.requests[-1].subtitle == given.source
 
 
+def test_the_lines_in_a_hole_are_laid_on_its_burned_in_captions_and_shown_at_the_top(tmp_path: Path) -> None:
+    given = work(tmp_path, tmp_path / "reference.srt")
+    assert given.source is not None
+    assert given.reference is not None
+    write_cues(given.reference, SAID)
+    write_cues(given.source, moved(SPOKEN, 2.0))
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(HEARD)
+    # Each line said in the hole has a caption shown 0.8 s after its voice starts: too late to go back to the voice.
+    captions = tmp_path / "captions.srt"
+    shown = [replace(SPOKEN[number], start=SPOKEN[number].start + 0.8, text=f"line {number}") for number in IN_HOLE]
+    write_cues(captions, shown)
+    run(Engine(outcome(-2.0)), replace(given, speech=speech, captions=captions))
+    result = read_cues(given.output)
+    assert [round(result[number].start, 2) for number in IN_HOLE] == [
+        round(SPOKEN[number].start + 0.8, 2) for number in IN_HOLE
+    ]
+    assert all(result[number].text == "{\\an8}line" for number in IN_HOLE)
+    assert all(not cue.text.startswith("{") for number, cue in enumerate(result) if number not in IN_HOLE)
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.placed, report.captioned) == (len(IN_HOLE), len(IN_HOLE))
+    # No captions file, or one with none read: the lines are placed by the speech as before.
+    write_cues(captions, [])
+    run(Engine(outcome(-2.0)), replace(given, speech=speech, captions=captions))
+    assert [round(cue.start, 2) for cue in read_cues(given.output)] == [round(cue.start, 2) for cue in SPOKEN]
+    assert read_report(given.output).captioned == 0  # type: ignore[union-attr]
+
+
 class Joining(Engine):
     """An engine that writes one line less than it was given."""
 

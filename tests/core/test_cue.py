@@ -67,3 +67,19 @@ def test_other_formats_are_refused(tmp_path: Path) -> None:
         read_cues(tmp_path / "a.sup")
     with pytest.raises(ValueError, match=r".sub"):
         write_cues(tmp_path / "a.sub", [])
+
+
+def test_a_line_placed_at_the_top_keeps_its_place_in_subrip_and_advanced_substation(tmp_path: Path) -> None:
+    cues = [Cue(1.0, 2.0, "{\\an8}- Top\n{\\i1}leaning{\\i0}"), Cue(3.0, 4.0, "Bottom")]
+    srt = tmp_path / "out.srt"
+    write_cues(srt, cues)
+    text = srt.read_text(encoding="utf-8")
+    assert "{\\an8}- Top\n<i>leaning</i>" in text
+    assert read_cues(srt) == cues
+    ass = tmp_path / "out.ass"
+    write_cues(ass, cues)
+    assert read_cues(ass)[0].text == cues[0].text
+    # WebVTT has no such tag: the line is written at the bottom.
+    vtt = tmp_path / "out.vtt"
+    write_cues(vtt, cues)
+    assert "an8" not in vtt.read_text(encoding="utf-8")
