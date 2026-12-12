@@ -77,7 +77,7 @@ NO_SDH_ADDED = (
 # A Turkish credit word is also a common verb stem ("çeviriyorsun"), so only a line that opens with one and a colon is
 # a credit. Python folds "i" and "İ" under ignorecase but not the dotless i and "I", hence the class.
 SPAM_SET = "no-spam"
-_TR_CREDIT = r"(?:çeviri|çeviren|çevirmen|tercüme|alt ?yaz[ıi](?:lar)?|senkron(?:izasyon)?)"  # noqa: RUF001
+_TR_CREDIT = r"(?:çeviri|çeviren|çevirmen|tercüme|alt ?yaz[ıi](?:lar)?|senkron(?:izasyon)?|ripper|rip|encode)"  # noqa: RUF001
 NO_SPAM_ADDED = (
     RuleDef(
         "drop-credits-tr",
@@ -89,7 +89,22 @@ NO_SPAM_ADDED = (
             Example("Çeviri ve senkronizasyon: rumuz (@gmail.com)"),
             Example("Türkçe Altyazı: rumuz"),  # noqa: RUF001
             Example("ALTYAZI: rumuz"),
+            Example("Ripper: rumuz"),
             Example("Bu şeyi yerde çeviriyorsun,", "Bu şeyi yerde çeviriyorsun,"),
+            Example("Ripley: Kapıyı aç!", "Ripley: Kapıyı aç!"),  # noqa: RUF001
+        ),
+    ),
+    # A subtitle tool's tag, "made using <tool>", which a translation carries over from the file it was made in.
+    RuleDef(
+        "drop-made-with-tr",
+        (r"kullan[ıiIİ]larak\s+olu[şŞ]turul(?:mu[şŞ]tur|du)",),  # noqa: RUF001
+        languages=("tr",),
+        priority=1000,
+        flags=("ignorecase",),
+        examples=(
+            Example("ESE 4 .0 .0 BETA Kullanılarak Oluşturulmuştur\nRipper: rumuz"),  # noqa: RUF001
+            Example("SUBTITLE WORKSHOP KULLANILARAK OLUŞTURULDU"),
+            Example("Bu ev taştan oluşturuldu.", "Bu ev taştan oluşturuldu."),
         ),
     ),
 )
