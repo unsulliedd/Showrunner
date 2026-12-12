@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 # Raised when the same files and settings give another result or report, so a sync kept from before runs again.
-REVISION = 10
+REVISION = 11
 # The setting every engine has besides its two thresholds: how far a stretch may lie off the speech, in seconds.
 OFF_SPEECH_BEYOND = "off_speech_beyond"
 OFF_SPEECH = 1.0

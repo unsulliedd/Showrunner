@@ -111,6 +111,31 @@ def test_lines_a_cut_leaves_no_room_for_are_spread_between_their_neighbours_and_
     assert laid.spread == 3
 
 
+def test_a_split_whose_sides_cross_is_spread_in_order_and_counted() -> None:
+    # The later part is 5 s back, more than the 3 s between the lines between: the split after line 2 would start
+    # line 3 at 21 s, before line 2 at 23 s.
+    given = lines([10.0, 20.0, 23.0, 26.0, 40.0, 50.0])
+    groups = [[(0, 0.0), (1, 0.0)], [(4, -5.0), (5, -5.0)]]
+    laid = lay(given, groups, 1.0, [], ())
+    assert [cue.start for cue in laid.cues] == pytest.approx([10.0, 20.0, 21.0, 28.0, 35.0, 45.0])
+    assert laid.spread == 2
+    assert laid.guessed == ()
+
+
+def test_a_split_that_keeps_its_order_is_not_spread() -> None:
+    laid = lay(lines([10.0, 20.0, 30.0, 40.0, 50.0, 60.0]), [[(0, 0.0), (1, 0.0)], [(4, 5.0), (5, 5.0)]], 1.0, [], ())
+    assert laid.spread == 0
+
+
+def test_lines_between_overlapping_paired_lines_are_spread_between_their_starts() -> None:
+    # Line 1 runs to 30 s and line 4 is laid at 25 s, inside it.
+    given = [Cue(10.0, 11.0, "0"), Cue(20.0, 30.0, "1"), *lines([40.0, 50.0, 60.0, 70.0])[:4]]
+    groups = [[(0, 0.0), (1, 0.0)], [(4, -35.0), (5, -35.0)]]
+    starts = [cue.start for cue in lay(given, groups, 1.0, [], ()).cues]
+    assert starts[2:4] == pytest.approx([20.0 + 5.0 / 3, 20.0 + 10.0 / 3])
+    assert starts == sorted(starts)
+
+
 def test_lines_left_out_are_not_laid() -> None:
     groups = [[(0, 1.0), (2, 1.0)]]
     laid = lay(lines([10.0, 20.0, 30.0]), groups, 1.0, [], {1})

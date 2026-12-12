@@ -6,8 +6,9 @@ line far from its part's level keeps its own offset: a scene too short to make a
 paired lines of different offsets (no partner, a wrong pair) go to one side up to some line and to the other after it,
 wherever they then lie best on the reference's spoken cues; such a line that then lies wholly in silence is moved onto
 the voice next to it (`onto_voice`), within reach of where either side puts it. Where the later side comes back before
-the earlier (the subtitle holds a stretch the video lacks) and such lines have no room left, they are spread between
-the paired lines either side, in order, and counted: no line is dropped.
+the earlier (the subtitle holds a stretch the video lacks) and such lines have no room left, or would no longer start in
+order, they are spread between the paired lines either side, in order, and counted: no line is dropped, and none starts
+before the line ahead of it.
 """
 
 from __future__ import annotations
@@ -119,13 +120,17 @@ def lay(
         )
         given.update({number: paired[before] if k < split else paired[after] for k, number in enumerate(between)})
         laid = [at(number, given[number][1]) for number in between]
-        if any(cue.start < first.start or cue.start > last.start for cue in laid):
-            # No room: the video lacks this stretch of the subtitle.
-            room = last.start - first.end
-            slot = max(room / len(between), _SHORTEST)
+        starts = [first.start, *(cue.start for cue in laid), last.start]
+        if any(later < earlier for earlier, later in pairwise(starts)):
+            # No room: the video lacks this stretch of the subtitle. A split whose sides cross is the same case.
+            begin = first.end
+            if begin >= last.start:
+                # Paired lines that overlap leave only the time between their starts.
+                begin = first.start + (last.start - first.start) / (len(between) + 1)
+            slot = (last.start - begin) / len(between)
             for k, (number, cue) in enumerate(zip(between, laid, strict=True)):
-                start = first.end + k * slot
-                placed[number] = replace(cue, start=start, end=start + min(cue.end - cue.start, slot))
+                start = begin + k * slot
+                placed[number] = replace(cue, start=start, end=start + min(cue.end - cue.start, max(slot, _SHORTEST)))
             spread += len(between)
         else:
             guessed += [(number, paired[before][1], paired[after][1]) for number in between]
