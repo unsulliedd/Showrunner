@@ -4,9 +4,10 @@ part is moved by its own level instead of one shift for the whole file.
 A part's level is the median offset of its anchors (a reference cue's start less its line's stretched start). A paired
 line far from its part's level keeps its own offset: a scene too short to make a part of its own. The lines between two
 paired lines of different offsets (no partner, a wrong pair) go to one side up to some line and to the other after it,
-wherever they then lie best on the reference's spoken cues. Where the later side comes back before the earlier (the
-subtitle holds a stretch the video lacks) and such lines have no room left, they are spread between the paired lines
-either side, in order, and counted: no line is dropped.
+wherever they then lie best on the reference's spoken cues; such a line that then lies wholly in silence is moved onto
+the voice next to it (`onto_voice`), within reach of where either side puts it. Where the later side comes back before
+the earlier (the subtitle holds a stretch the video lacks) and such lines have no room left, they are spread between
+the paired lines either side, in order, and counted: no line is dropped.
 """
 
 from __future__ import annotations
@@ -30,6 +31,9 @@ _SHORTEST = 0.1  # seconds a spread line keeps at least
 # 2 s off find them, where 1 s scatters on a cartoon's pairs.
 OFF_PAIRS = 1.0
 RUN_PAIRS, RUN_OFF = 5, 2.0
+# Set on one line of a file whose truth is known (its voice 0.33 s past where the later side put it): how far past the
+# places either side's offset gives a line, in seconds, the voice it is moved onto may start.
+VOICE_MARGIN = 0.5
 
 type Run = Sequence[tuple[int, float]]  # (line, offset) of the steady pairs of one piece
 
@@ -42,6 +46,8 @@ class Laid:
     numbers: tuple[int, ...]  # the line each of `cues` is
     parts: tuple[tuple[float, float, float], ...]  # each part's first and last second in the video, and its level
     spread: int  # the lines with no room in the video, spread between their paired neighbours
+    # The lines given to one side of a cut with no pair of their own, each with the offset either side, in order.
+    guessed: tuple[tuple[int, float, float], ...] = ()
 
 
 def joined(runs: Sequence[Run]) -> list[list[tuple[int, float]]]:
@@ -88,6 +94,7 @@ def lay(
 
     spread = 0
     placed: dict[int, Cue] = {}
+    guessed: list[tuple[int, float, float]] = []
     for before, after in pairwise(anchored):
         between = order[bisect_right(order, before) : bisect_left(order, after)]
         if not between:
@@ -120,6 +127,8 @@ def lay(
                 start = first.end + k * slot
                 placed[number] = replace(cue, start=start, end=start + min(cue.end - cue.start, slot))
             spread += len(between)
+        else:
+            guessed += [(number, paired[before][1], paired[after][1]) for number in between]
     cues = tuple(placed.get(number) or at(number, given[number][1]) for number in order)
     spans: dict[int, list[float]] = {}
     for number, cue in zip(order, cues, strict=True):
@@ -128,7 +137,40 @@ def lay(
     parts = tuple(
         (round(spans[part][0], 2), round(spans[part][1], 2), round(levels[part], 3)) for part in sorted(spans)
     )
-    return Laid(cues, tuple(order), parts, spread)
+    return Laid(cues, tuple(order), parts, spread, tuple(guessed))
+
+
+def onto_voice(
+    cues: Sequence[Cue],
+    lines: Sequence[Cue],
+    scale: float,
+    guessed: Collection[tuple[int, float, float]],
+    speech: bytes,
+) -> list[Cue]:
+    """`cues` (the subtitle's `lines` as laid, one for one) with each `guessed` line that lies wholly in silence on the
+    `speech` map moved onto the nearest voice: its start onto the first voiced frame after it, or its end onto the last
+    one before it. It keeps its length, and moves only where its start stays between the places the two offsets give
+    it, `VOICE_MARGIN` wider each way, and it then overlaps neither neighbour."""
+    found = list(cues)
+    for number, before, after in guessed:
+        cue = found[number]
+        first, last = round(cue.start / FRAME), round(cue.end / FRAME)
+        if first < 0 or last > len(speech) or speech.find(1, first, last) >= 0:
+            continue
+        length = cue.end - cue.start
+        at = sorted(lines[number].start * scale + offset for offset in (before, after))
+        tries = []
+        if (heard := speech.find(1, last)) >= 0:
+            tries.append(heard * FRAME)
+        if (heard := speech.rfind(1, 0, first)) >= 0:
+            tries.append((heard + 1) * FRAME - length)
+        for start in sorted(tries, key=lambda start: abs(start - cue.start)):
+            earlier = found[number - 1].end if number > 0 else start
+            later = found[number + 1].start if number + 1 < len(found) else start + length
+            if at[0] - VOICE_MARGIN <= start <= at[1] + VOICE_MARGIN and earlier <= start and start + length <= later:
+                found[number] = replace(cue, start=start, end=start + length)
+                break
+    return found
 
 
 def off_pairs(

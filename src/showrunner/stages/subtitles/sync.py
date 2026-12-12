@@ -23,7 +23,7 @@ from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, steady_runs, write_anchors
 from showrunner.stages.subtitles.options import KEEP, SOUNDS
-from showrunner.stages.subtitles.parts import OFF_PAIRS, Laid, joined, lay, off_pairs
+from showrunner.stages.subtitles.parts import OFF_PAIRS, Laid, joined, lay, off_pairs, onto_voice
 from showrunner.stages.subtitles.plan import Step, StepKind
 from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.stages.subtitles.starts import FRAME
@@ -46,7 +46,7 @@ if TYPE_CHECKING:
     import numpy as np
 
 # Raised when the same files and settings give another result or report, so a sync kept from before runs again.
-REVISION = 9
+REVISION = 10
 # The setting every engine has besides its two thresholds: how far a stretch may lie off the speech, in seconds.
 OFF_SPEECH_BEYOND = "off_speech_beyond"
 OFF_SPEECH = 1.0
@@ -515,6 +515,9 @@ def sync_runner(
                 done = list(laid.cues)
                 if lines and speech is not None:
                     done = place(original, done, lines, speech, found_holes)
+                if speech is not None:
+                    # After the hole lines, which are placed by the shifts their neighbours were laid with.
+                    done = onto_voice(done, original, trusted.scale, laid.guessed, speech)
                 if speech is None or _off(done, speech, found_holes) <= _off(
                     read_cues(moved, work.language), speech, found_holes
                 ):

@@ -620,6 +620,32 @@ def test_parts_that_lie_further_off_the_speech_than_the_engines_result_are_not_t
     assert len(report.parts) == 2
 
 
+def test_a_line_laid_by_a_guess_in_silence_ends_on_the_voice_next_to_it(tmp_path: Path) -> None:
+    given = cut(tmp_path)
+    # Line 99, the last of the first part, has no partner: the reference lacks its cue and the voice under it. It is
+    # 0.5 s long at 427.3 s, so either part leaves it in silence between the cues of lines 98 and 100: at 429.3 s by
+    # the earlier part, where it stays with nothing to tell by, and at 424.3 s by the later one. Voice no line says
+    # lies at 425-426 s.
+    source = read_cues(given.source)
+    source[99] = Cue(427.3, 427.8, "w99")
+    write_cues(given.source, source)
+    reference = [cue for cue in read_cues(given.reference) if cue.text != "w99"]  # type: ignore[arg-type]
+    write_cues(given.reference, reference)  # type: ignore[arg-type]
+    run_with(Engine(outcome(0.5, scale=1.0)), given, lambda: Meaning())
+    assert read_cues(given.output)[99].start == pytest.approx(429.3)
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(speech_map(*((cue.start, cue.end) for cue in reference), (425.0, 426.0), length=900.0))
+    run_with(Engine(outcome(0.5, scale=1.0)), replace(given, speech=speech), lambda: Meaning())
+    report = read_report(given.output)
+    assert report is not None
+    assert len(report.parts) == 2
+    result = read_cues(given.output)
+    # The voice after it (line 100's, at 430 s) lies past the later place by more than the margin; the voice before it
+    # takes its end.
+    assert (result[99].start, result[99].end) == pytest.approx((425.5, 426.0))
+    assert result[100].start == pytest.approx(430.0)
+
+
 def test_the_engines_result_is_judged_by_the_meaning_pairs_piece_by_piece(tmp_path: Path) -> None:
     # One shift kept: its parts are kept apart, and the pieces it leaves off their pairs mark it.
     step = Step(StepKind.SYNC, engine=SyncEngine.ALASS, settings=(("splits", "off"),))

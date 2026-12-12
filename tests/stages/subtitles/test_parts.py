@@ -7,7 +7,7 @@ from __future__ import annotations
 import pytest
 
 from showrunner.core.cue import Cue
-from showrunner.stages.subtitles.parts import joined, lay, off_pairs
+from showrunner.stages.subtitles.parts import joined, lay, off_pairs, onto_voice
 
 
 def lines(starts: list[float]) -> list[Cue]:
@@ -51,6 +51,50 @@ def test_the_lines_between_two_parts_go_to_the_side_whose_cues_they_fall_on() ->
     # With nothing to tell by, the cut falls in the middle, as the anchors put it.
     laid = lay(given, groups, 1.0, [], ())
     assert [cue.start for cue in laid.cues][2:4] == pytest.approx([30.0, 45.0])
+
+
+def test_the_lines_given_to_one_side_of_a_cut_are_kept_with_the_offset_either_side() -> None:
+    given = lines([10.0, 20.0, 30.0, 40.0, 50.0, 60.0])
+    laid = lay(given, [[(0, 0.0), (1, 0.0)], [(4, 5.0), (5, 5.0)]], 1.0, [], ())
+    assert laid.guessed == ((2, 0.0, 5.0), (3, 0.0, 5.0))
+    # Lines between two pairs of one part are not guessed.
+    assert lay(given, [[(0, 0.0), (5, 0.0)]], 1.0, [], ()).guessed == ()
+
+
+def voice(*spans: tuple[float, float], length: float = 100.0) -> bytes:
+    marks = bytearray(round(length * 100))
+    for start, end in spans:
+        marks[round(start * 100) : round(end * 100)] = b"\x01" * (round(end * 100) - round(start * 100))
+    return bytes(marks)
+
+
+# Line 2 lies in silence at 30-31 s; the offsets either side put it at 30 s (earlier part) and 35 s (later part).
+LAID = lines([10.0, 20.0, 30.0, 45.0])
+GUESSED = [(2, 0.0, 5.0)]
+
+
+def test_a_guessed_line_in_silence_moves_onto_the_voice_next_to_it() -> None:
+    found = onto_voice(LAID, LAID, 1.0, GUESSED, voice((34.0, 40.0)))
+    assert (found[2].start, found[2].end) == pytest.approx((34.0, 35.0))
+    assert found[:2] + found[3:] == LAID[:2] + LAID[3:]
+    # The voice before it is nearer: its end goes onto that voice's last frame.
+    found = onto_voice(LAID, LAID, 1.0, [(2, -5.0, 0.0)], voice((25.0, 29.0), (50.0, 52.0)))
+    assert (found[2].start, found[2].end) == pytest.approx((28.0, 29.0))
+
+
+def test_a_guessed_line_stays_where_the_voice_is_out_of_reach_or_taken() -> None:
+    # Past where the later offset puts it, by more than the margin.
+    assert onto_voice(LAID, LAID, 1.0, GUESSED, voice((36.0, 40.0))) == LAID
+    # The voice is the next line's.
+    taken = [*LAID[:3], Cue(34.5, 36.0, "line 3")]
+    assert onto_voice(taken, taken, 1.0, GUESSED, voice((34.0, 40.0))) == taken
+
+
+def test_only_a_guessed_line_wholly_in_silence_moves() -> None:
+    # On voice already.
+    assert onto_voice(LAID, LAID, 1.0, GUESSED, voice((30.5, 40.0))) == LAID
+    # Not guessed: a line between two pairs of one part keeps its place.
+    assert onto_voice(LAID, LAID, 1.0, [], voice((34.0, 40.0))) == LAID
 
 
 def test_lines_a_cut_leaves_no_room_for_are_spread_between_their_neighbours_and_counted() -> None:
