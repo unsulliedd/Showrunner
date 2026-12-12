@@ -16,6 +16,10 @@ word moves across it. No word is added, dropped or moved: only where the cuts fa
 a sentence cut on ellipses ("a part..." / "...of it.") meet on one cue, those two ellipses go (`unmarked` reads words
 without them). The AI way moves only those cuts, within a window of reference cues (`Layout.with_counts`).
 
+A line ends with its last cue, and then where it is heard: with a voice map, at the end of its voice where that comes
+soon after, and not over a run of cues the translation left without words, such as a song; with or without one, held
+over a short pause inside a sentence the next line goes on with.
+
 Pure and offline: the same files give the same result.
 """
 
@@ -30,13 +34,22 @@ from dataclasses import dataclass, field, fields, replace
 from itertools import accumulate, pairwise
 
 from showrunner.core.cue import Cue
+from showrunner.stages.subtitles.quality import characters
 from showrunner.stages.subtitles.sounds import beside_descriptions, sound_only, without_sounds
+from showrunner.stages.subtitles.starts import FRAME
+from showrunner.stages.subtitles.timing import Timing
 from showrunner.tools.sync import Setting, SettingKind
 
 # The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 7
+REVISION = 8
+# Measured on real files, for the ends: a line within this of the next is chained to it, as a disc's cues are (0.12 s
+# apart), and its end stays; a voice that stops within `REACH` after a line's end is the line's own, one that goes on
+# longer is another's or a song; a gap of at most `SHORT_GAP` inside a sentence is a pause, which the line is held over.
+CHAINED = 0.25
+REACH = 0.6
+SHORT_GAP = 2.0
 # Seconds a word may land from where the sync puts it, beyond the cues its line overlaps: a sync measured right overall
 # was still a cue off locally, and further than this the text is more likely another line's.
 LONGEST_MOVE = 2.5
@@ -210,20 +223,28 @@ class Layout:
             raise ValueError(f"{first} words placed of {len(self.words)}")
         return replace(self, units=tuple(units))
 
-    def cues(self) -> list[Cue]:
+    def cues(self, voice: bytes | None = None, timing: Timing = Timing()) -> list[Cue]:  # noqa: B008
         """The result: each slot with its words on the reference cue's lines, each kept line as it was. A slot left
         without words lends its time to the slot before it, or else after it, given to the same line; one with neither
-        is dropped."""
+        is dropped. The ends then follow `_ended_at`, with the voice map `voice` where there is one (a mark per
+        `FRAME`, 1 where a voice is heard) and the place's `timing`."""
         found: list[Cue] = []
+        own: list[float | None] = []  # per cue found, a slot's end before any lent time; None for a kept line
+        into_run: list[bool] = []  # per cue found, whether it took the time of an empty cue that more empty cues follow
+        worded = {unit.slot for unit in self.units if unit.slot is not None and unit.count}
         extends = False  # the last cue found is a slot's, which the next slot of its line may lengthen
         lent: float | None = None  # the start empty slots leave to the next slot of their line
         for index, unit in enumerate(self.units):
             if unit.slot is None:
                 found.append(Cue(unit.start, unit.end, unit.text, unit.style))
+                own.append(None)
+                into_run.append(False)
                 extends, lent = False, None
             elif unit.count == 0:
                 if unit.joined and extends:
                     found[-1] = replace(found[-1], end=max(found[-1].end, unit.end))
+                    following = unit.slot + 1
+                    into_run[-1] |= following < len(self.reference) and following not in worded
                 elif index + 1 < len(self.units) and self.units[index + 1].joined:
                     lent, extends = unit.start if lent is None else lent, False
                 else:
@@ -235,8 +256,61 @@ class Layout:
                 found.append(
                     Cue(start, unit.end, self.carry[unit.first] + _lines(words, lines, self.tuning), unit.style)
                 )
+                own.append(unit.end)
+                into_run.append(False)
                 extends, lent = True, None
-        return found
+        return _ended_at(found, own, into_run, voice, timing)
+
+
+def _ended_at(
+    cues: Sequence[Cue], own: Sequence[float | None], into_run: Sequence[bool], voice: bytes | None, timing: Timing
+) -> list[Cue]:
+    """The cues with their ends moved: a line that took the time of a run of empty cues (lyrics left out) ends at its
+    own cue again, where the voice map tells its voice from the song; a line still more than `CHAINED` before the next
+    ends where its voice stops within `REACH`, and a line whose sentence the next line goes on with, apart by at most
+    `SHORT_GAP`, is held to it. No end moves past the next line's start less the place's gap, nor earlier than the
+    place's shortest and fastest need. A kept line keeps its own timing."""
+    shortest, fastest = timing.limits
+    found = list(cues)
+    for index, (cue, before) in enumerate(zip(cues, own, strict=True)):
+        if before is None:
+            continue
+        end = cue.end
+        if voice is not None and into_run[index]:
+            needed = max(shortest, characters(cue.text) / fastest)
+            end = min(cue.end, max(before, cue.start + needed))
+        following = cues[index + 1] if index + 1 < len(cues) else None
+        if following is not None and following.start - end > CHAINED:
+            room = following.start - timing.kept
+            heard = _voice_end(voice, end) if voice is not None else None
+            if heard is not None and heard <= end + REACH:
+                end = max(end, min(heard, room))
+            if own[index + 1] is not None and _continues(cue.text, following.text) and end < room <= end + SHORT_GAP:
+                end = room
+        if end != cue.end:
+            found[index] = replace(cue, end=round(end, 3))
+    return found
+
+
+def _voice_end(voice: bytes, at: float) -> float | None:
+    """Where the voice heard just before `at` stops; None where none is heard there."""
+    frame = round(at / FRAME) - 1
+    if not 0 <= frame < len(voice) or not voice[frame]:
+        return None
+    stop = voice.find(0, frame)
+    return (len(voice) if stop < 0 else stop) * FRAME
+
+
+def _continues(text: str, following: str) -> bool:
+    """Whether the next line goes on with the sentence of `text`: `text` ends none, and the next line is no other
+    speaker's (a dash, or a capital after a trailing ellipsis, as `_cut_cost` reads one)."""
+    words, after = plain_words(text), plain_words(following)
+    if not words or not after or after[0].startswith(_DASHES):
+        return False
+    last = words[-1].rstrip(_CLOSING)
+    if last.endswith(_ELLIPSIS):
+        return after[0].startswith(_ELLIPSIS) or not _capital(after[0])
+    return not _ended(last) and not last.endswith(_DASHES)
 
 
 def by_timing(

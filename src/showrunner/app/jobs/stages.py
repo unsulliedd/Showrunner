@@ -588,6 +588,8 @@ class SubtitlesStage:
         # The speech map the results of a sync are checked against and find their holes in: the voice map where the
         # starts step read one, else the energy map where it read one from a centre channel.
         heard: Path | None = None
+        # The voice map alone, which a re-split's line ends follow; never the energy map, which hears music as speech.
+        voice: Path | None = None
         language = work.reference.track.language if work.reference and work.reference.track else None
         if work.reference is not None and (step := work.reference.step) is not None:
             reference = store.reference(work, self._ocr_rules(language) if step.kind is StepKind.OCR else "")
@@ -659,6 +661,9 @@ class SubtitlesStage:
                 # where the meaning model comes or goes.
                 if step.kind is StepKind.SYNC and heard is not None:
                     inputs.append(heard)
+                # A re-split is made again when voice detection is installed or removed.
+                if step.kind is StepKind.RESPLIT and voice is not None:
+                    inputs.append(voice)
                 if (
                     step.kind is StepKind.SYNC
                     and self.meaning is not None
@@ -675,7 +680,7 @@ class SubtitlesStage:
                     finished.track,
                     output,
                     language,
-                    speech=heard if step.kind is StepKind.SYNC else None,
+                    speech=heard if step.kind is StepKind.SYNC else voice if step.kind is StepKind.RESPLIT else None,
                     frame_rate=work.frame_rate if step.kind is StepKind.SYNC else None,
                 )
                 if failed := run(given, inputs, step.kind.value):

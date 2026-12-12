@@ -26,6 +26,7 @@ from showrunner.core.language import Language
 from showrunner.stages.subtitles.options import KEEP, SOUNDS, Lines
 from showrunner.stages.subtitles.prompt import RETRY_TEMPERATURE, TEMPERATURE, numbered
 from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words, unmarked
+from showrunner.stages.subtitles.timing import Timing
 from showrunner.stages.subtitles.translate import window_settings
 from showrunner.stages.subtitles.windows import Window, run_windows, split
 from showrunner.stages.subtitles.work import Runner, StepWork
@@ -91,7 +92,8 @@ def resplit_runner(backend: Callable[[], Backend]) -> Runner:
         )
         if work.step.way is Lines.WITH_AI and layout.slots():
             layout = _with_ai(layout, work, _UntilGone(backend()), cancel)
-        result = layout.cues()
+        voice = work.speech.read_bytes() if work.speech is not None else None
+        result = layout.cues(voice, Timing.of(settings))
         # Never written with a word lost or moved; the step fails instead and the subtitle stays as it was synced.
         if _words(result) != _words(lines):
             raise ValueError(f"re-split changed the words of {work.source.name}")

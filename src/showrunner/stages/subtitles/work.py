@@ -30,7 +30,8 @@ class StepWork:
     # The language of the reference, for a translation: the language it is translated from and cleaned for.
     reference_language: Language | None = None
     # For a sync: the speech map of the reference's starts step, which its result is checked against; None where that
-    # step does not run, so no map was read.
+    # step does not run, so no map was read. For a re-split: the voice map alone, which its line ends follow; None
+    # without one.
     speech: Path | None = None
     # For a sync: the video's frame rate, which tells which change to 25 frames a second a subtitle needs.
     frame_rate: float | None = None

@@ -638,5 +638,7 @@ def test_the_timing_step_is_last_on_every_finished_subtitle_and_only_where_the_r
     assert all(s.kind is not StepKind.TIMING for f in plan.finished for s in f.steps)
     assert plan.timing.limits == (1.2, 25.0)
     assert plan.timing.kept == 0.1
+    # The re-split's line ends keep to the gap and limits either way; the overlap fix is the timing step's.
+    assert plan.finished[0].steps[-1].settings == (("gap", "0.1"), ("shortest", "1.2"))
     # Fix where there is room with every field empty asks for nothing.
     assert plan_subtitles(item, SubtitlesOptions(timing=TimingFix.FIX), ADD_TURKISH).finished == ()

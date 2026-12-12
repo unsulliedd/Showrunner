@@ -10,6 +10,8 @@ import pytest
 
 from showrunner.core.cue import Cue
 from showrunner.stages.subtitles.resplit import PULLS, Tuning, _wordless, accepts, by_timing, plain_words, unmarked
+from showrunner.stages.subtitles.starts import FRAME
+from showrunner.stages.subtitles.timing import Timing
 
 
 def words(cues: list[Cue]) -> list[str]:
@@ -500,3 +502,78 @@ def test_a_line_taken_up_on_an_ellipsis_stays_joined_where_the_reference_trails_
     ]
     result = [cue.text.replace("\n", " ") for cue in by_timing(lines, reference).cues()]
     assert result == ["Hayat için gereklidir. Bir kez daha", "gözden .... ...geçirelim.", "Sam üçüncü yılda gitti,"]
+
+
+def heard(*spans: tuple[float, float], length: float = 10.0) -> bytes:
+    """A voice map of `length` seconds, a voice heard over each of `spans`."""
+    return bytes(any(start <= frame * FRAME < end for start, end in spans) for frame in range(round(length / FRAME)))
+
+
+SONG = [Cue(2.1, 4.0, "♪ You and me girl ♪"), Cue(4.1, 6.0, "♪ Forever and ever ♪")]
+
+
+def test_a_line_before_a_song_left_out_ends_at_its_own_cue_where_the_voice_map_tells_them_apart() -> None:
+    reference = [Cue(0.0, 2.0, "I'm gonna kick you both in the nuts!"), *SONG]
+    layout = by_timing([Cue(0.0, 3.0, "İkinizin de taşaklarını tekmeleyeceğim!")], reference)
+    assert [cue.end for cue in layout.cues()] == [4.0]  # without a map the empty cue still lends its time
+    assert [cue.end for cue in layout.cues(heard((0.0, 1.8), (2.2, 6.0)))] == [2.0]
+
+
+def test_a_line_cut_back_from_a_song_keeps_the_shortest_time_on_screen() -> None:
+    reference = [Cue(0.0, 1.0, "Kick them!"), Cue(1.1, 3.0, "♪ You and me girl ♪"), Cue(3.1, 5.0, "♪ Forever ♪")]
+    layout = by_timing([Cue(0.0, 2.0, "Tekmele!")], reference)
+    voice = heard((0.0, 0.8), (1.2, 6.0))
+    assert [cue.end for cue in layout.cues(voice, Timing(shortest=1.5))] == [1.5]
+
+
+def test_a_single_empty_cue_still_lends_its_time_with_a_voice_map() -> None:
+    reference = [Cue(0.0, 1.0, "Wait."), Cue(1.0, 2.0, "Wait!")]
+    layout = by_timing([Cue(0.0, 2.0, "Bekle!")], reference)
+    assert layout.cues(heard((0.0, 0.5))) == [Cue(0.0, 2.0, "Bekle!")]
+
+
+REFERENCE = [Cue(0.0, 2.0, "How are we all doing today?"), Cue(3.0, 5.0, "Fine, thank you.")]
+LINES = [Cue(0.0, 2.0, "Bugün nasılsınız?"), Cue(3.0, 5.0, "İyiyiz, teşekkürler.")]
+
+
+@pytest.mark.parametrize(
+    ("voice", "end"),
+    [
+        ((0.0, 2.5), 2.5),  # the voice goes on a little: the line ends with it
+        ((0.0, 2.8), 2.0),  # further than the reach: another's voice, the end stays
+        ((0.0, 1.5), 2.0),  # no voice at the end: nothing to follow
+    ],
+)
+def test_a_line_ends_where_its_voice_stops_soon_after(voice: tuple[float, float], end: float) -> None:
+    result = by_timing(LINES, REFERENCE).cues(heard(voice, (3.0, 5.0)))
+    assert [cue.end for cue in result] == [end, 5.0]
+
+
+def test_a_line_chained_to_the_next_keeps_its_end() -> None:
+    reference = [Cue(0.0, 2.0, "How are we all doing today?"), Cue(2.12, 4.0, "Fine, thank you.")]
+    lines = [Cue(0.0, 2.0, "Bugün nasılsınız?"), Cue(2.12, 4.0, "İyiyiz, teşekkürler.")]
+    result = by_timing(lines, reference).cues(heard((0.0, 4.0)))
+    assert [cue.end for cue in result] == [2.0, 4.0]
+
+
+SENTENCE = [Cue(0.0, 2.0, "and put them in a choir where we sing and dance"), Cue(3.5, 5.0, "to save the forests.")]
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "start", "end"),
+    [
+        ("şarkı söyleyip dans ediyoruz ve Yağmur", "Ormanları'nı kurtarıyoruz.", 3.5, 3.49),
+        ("şarkı söyleyip dans ediyoruz.", "Ormanları kurtarıyoruz.", 3.5, 2.0),  # a sentence ends
+        ("şarkı söyleyip dans ediyoruz ve", "- Ormanları kurtarıyoruz.", 3.5, 2.0),  # another speaker
+        ("şarkı söyleyip dans ediyoruz...", "Tamam.", 3.5, 2.0),  # an ellipsis before a capital: another speaker
+        ("şarkı söyleyip dans ediyoruz...", "...ormanları kurtarmak için.", 3.5, 3.49),
+        ("şarkı söyleyip dans ediyoruz ve Yağmur", "Ormanları'nı kurtarıyoruz.", 4.5, 2.0),  # too long a gap
+    ],
+)
+def test_a_short_gap_inside_a_sentence_is_closed_with_or_without_a_voice_map(
+    first: str, second: str, start: float, end: float
+) -> None:
+    reference = [SENTENCE[0], Cue(start, start + 1.5, SENTENCE[1].text)]
+    layout = by_timing([Cue(0.0, 2.0, first), Cue(start, start + 1.5, second)], reference)
+    for voice in (None, heard((0.0, 1.5), (start, start + 1.5))):
+        assert layout.cues(voice, Timing(gap=0.01))[0].end == end

@@ -24,6 +24,7 @@ from showrunner.core.language import Language
 from showrunner.core.media import Episode, MediaFile, MediaItem, SubtitleFile
 from showrunner.core.track import AudioProperties, SubtitleProperties, Track, TrackKind, VideoProperties
 from showrunner.stages.subtitles import (
+    Lines,
     NoStarts,
     Output,
     Reference,
@@ -236,3 +237,20 @@ def test_the_two_maps_are_kept_apart_and_the_energy_map_keeps_its_place(tmp_path
     assert store.speech(plan).name == store.speech(plan, voice=True).name == "speech.map"
     # Made of what it was made of before voice detection came, so the energy maps kept then are reused.
     assert store.speech(plan).parent.name == _digest((str(plan.video), "0", "6", 1))
+
+
+def test_a_resplit_follows_the_voice_map_alone_and_is_made_again_when_silero_comes(setup) -> None:
+    item, profile, engines, stage, _reads = setup
+    options = replace(profile.for_stage("subtitles"), lines=Lines.BY_TIMING)
+    profile = profile.with_options("subtitles", options)
+    stage = SubtitlesStage(stage.results, {**stage.runners, StepKind.RESPLIT: engines}, CleanupSets())
+    plan = apply(stage, item, profile)
+    # The sync is checked on the energy map; the re-split, without Silero, gets no map at all.
+    assert engines.heard == [stage.results.speech(plan), None]
+    silero = Silero()
+    with_voice = with_silero(stage, engines, silero)
+    with_voice = SubtitlesStage(with_voice.results, {**with_voice.runners, StepKind.RESPLIT: engines}, CleanupSets())
+    plan = apply(with_voice, item, profile)
+    voice = stage.results.speech(plan, voice=True)
+    assert engines.heard[-2:] == [voice, voice]
+    assert engines.ran[StepKind.RESPLIT] == 2

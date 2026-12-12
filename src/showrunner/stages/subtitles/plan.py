@@ -42,7 +42,7 @@ from showrunner.stages.subtitles.options import (
     Wanted,
 )
 from showrunner.stages.subtitles.prompt import DEFAULT_CONTEXT, DEFAULT_WINDOW
-from showrunner.stages.subtitles.timing import Timing
+from showrunner.stages.subtitles.timing import OVERLAPS_KEY, Timing
 from showrunner.stages.tracks import (
     KindTest,
     PlannedTrack,
@@ -409,7 +409,9 @@ def plan_subtitles(
     windows = ai or AiModels()
     windowing = (("context", str(windows.context)), ("window", str(windows.window)))
     resplit: tuple[Step, ...] = ()
-    resplit_timing = options.timing_settings()
+    # The place's gap and limits the line ends keep to, where they are set; the overlap fix is the timing step's own.
+    limits = tuple(setting for setting in timing.settings() if setting[0] != OVERLAPS_KEY)
+    resplit_timing = (*options.timing_settings(), *limits)
     # Against the audio there are no lines to re-split onto: the Lines row steps aside and its value waits, so the sync
     # still runs rather than the whole subtitle being left out.
     lines = Lines.AS_THEY_ARE if options.reference.kind is ReferenceKind.AUDIO else options.lines
