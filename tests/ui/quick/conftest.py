@@ -189,13 +189,15 @@ def controller(qapp: QApplication, opened: list[str]) -> Iterator[WindowControll
 
 @pytest.fixture
 def qt_warnings(qtlog: Any) -> Callable[[], list[str]]:
-    """The warnings and errors Qt logged so far, without the offscreen platform's note that it has no font folder."""
+    """The warnings and errors Qt logged so far, without the offscreen platform's note that it has no font folder and
+    without its animation timer's note, which comes at random when one window closes and another opens."""
     return lambda: [
         record.message
         for record in qtlog.records
         if record.type in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg)
         and "font directory" not in record.message
         and "no longer ships fonts" not in record.message
+        and "stopAnimationDriver" not in record.message
     ]
 
 
