@@ -43,13 +43,15 @@ from showrunner.tools.sync import Setting, SettingKind
 # The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 8
+REVISION = 10
 # Measured on real files, for the ends: a line within this of the next is chained to it, as a disc's cues are (0.12 s
 # apart), and its end stays; a voice that stops within `REACH` after a line's end is the line's own, one that goes on
-# longer is another's or a song; a gap of at most `SHORT_GAP` inside a sentence is a pause, which the line is held over.
+# longer is another's or a song; a gap of at most `SHORT_GAP` inside a sentence is a pause, which the line is held over;
+# a line stays `HOLD` past the last voice heard in it, as hand-timed lines do, so it does not vanish with the voice.
 CHAINED = 0.25
 REACH = 0.6
 SHORT_GAP = 2.0
+HOLD = 0.3
 # Seconds a word may land from where the sync puts it, beyond the cues its line overlaps: a sync measured right overall
 # was still a cue off locally, and further than this the text is more likely another line's.
 LONGEST_MOVE = 2.5
@@ -267,9 +269,10 @@ def _ended_at(
 ) -> list[Cue]:
     """The cues with their ends moved: a line that took the time of a run of empty cues (lyrics left out) ends at its
     own cue again, where the voice map tells its voice from the song; a line still more than `CHAINED` before the next
-    ends where its voice stops within `REACH`, and a line whose sentence the next line goes on with, apart by at most
-    `SHORT_GAP`, is held to it. No end moves past the next line's start less the place's gap, nor earlier than the
-    place's shortest and fastest need. A kept line keeps its own timing."""
+    ends where its voice stops within `REACH`, and a line whose sentence the next line goes on with, its voice apart
+    from it by at most `SHORT_GAP` (its end, without a voice map), is held to it; a line still more than `CHAINED`
+    before the next then stays at least `HOLD` past the last voice heard in it. No end moves past the next line's start
+    less the place's gap, nor earlier than the place's shortest and fastest need. A kept line keeps its own timing."""
     shortest, fastest = timing.limits
     found = list(cues)
     for index, (cue, before) in enumerate(zip(cues, own, strict=True)):
@@ -285,8 +288,15 @@ def _ended_at(
             heard = _voice_end(voice, end) if voice is not None else None
             if heard is not None and heard <= end + REACH:
                 end = max(end, min(heard, room))
-            if own[index + 1] is not None and _continues(cue.text, following.text) and end < room <= end + SHORT_GAP:
+            # The pause is the one heard, from where the line's voice stops; the place's gap only places the end.
+            paused = (
+                following.start - max(end, heard or 0.0) <= SHORT_GAP if voice is not None else room <= end + SHORT_GAP
+            )
+            if own[index + 1] is not None and _continues(cue.text, following.text) and end < room and paused:
                 end = room
+            last = _last_voice(voice, cue.start, end) if voice is not None and not into_run[index] else None
+            if last is not None and following.start - end > CHAINED:
+                end = max(end, min(last + HOLD, room))
         if end != cue.end:
             found[index] = replace(cue, end=round(end, 3))
     return found
@@ -299,6 +309,13 @@ def _voice_end(voice: bytes, at: float) -> float | None:
         return None
     stop = voice.find(0, frame)
     return (len(voice) if stop < 0 else stop) * FRAME
+
+
+def _last_voice(voice: bytes, start: float, end: float) -> float | None:
+    """Where the last voice heard from `start` to `end` stops; None where none is heard there."""
+    first, last = round(start / FRAME), min(round(end / FRAME), len(voice) - 1)
+    frame = voice.rfind(1, first + 1, last + 1)
+    return None if frame < 0 else (frame + 1) * FRAME
 
 
 def _continues(text: str, following: str) -> bool:

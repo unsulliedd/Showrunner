@@ -5,11 +5,21 @@ against each cue and at punctuation, every word kept once and in order."""
 from __future__ import annotations
 
 import random
+from itertools import pairwise
 
 import pytest
 
 from showrunner.core.cue import Cue
-from showrunner.stages.subtitles.resplit import PULLS, Tuning, _wordless, accepts, by_timing, plain_words, unmarked
+from showrunner.stages.subtitles.resplit import (
+    HOLD,
+    PULLS,
+    Tuning,
+    _wordless,
+    accepts,
+    by_timing,
+    plain_words,
+    unmarked,
+)
 from showrunner.stages.subtitles.starts import FRAME
 from showrunner.stages.subtitles.timing import Timing
 
@@ -539,14 +549,40 @@ LINES = [Cue(0.0, 2.0, "Bugün nasılsınız?"), Cue(3.0, 5.0, "İyiyiz, teşekk
 @pytest.mark.parametrize(
     ("voice", "end"),
     [
-        ((0.0, 2.5), 2.5),  # the voice goes on a little: the line ends with it
-        ((0.0, 2.8), 2.0),  # further than the reach: another's voice, the end stays
-        ((0.0, 1.5), 2.0),  # no voice at the end: nothing to follow
+        ((0.0, 2.5), 2.8),  # the voice goes on a little: the line ends with it, then holds
+        ((0.0, 2.8), 2.31),  # further than the reach: another's voice, only the hold past its own end
+        ((0.0, 1.5), 2.0),  # the voice stops more than the hold before the end: the end stays
     ],
 )
-def test_a_line_ends_where_its_voice_stops_soon_after(voice: tuple[float, float], end: float) -> None:
+def test_a_line_ends_where_its_voice_stops_soon_after_and_holds(voice: tuple[float, float], end: float) -> None:
     result = by_timing(LINES, REFERENCE).cues(heard(voice, (3.0, 5.0)))
     assert [cue.end for cue in result] == [end, 5.0]
+
+
+def test_a_line_holds_past_the_last_voice_in_it() -> None:
+    result = by_timing(LINES, REFERENCE).cues(heard((0.0, 1.9), (3.0, 5.0)))
+    assert result[0].end == pytest.approx(1.9 + HOLD)
+
+
+def test_the_hold_stops_at_the_next_line_less_the_gap() -> None:
+    result = by_timing(LINES, REFERENCE).cues(heard((0.0, 2.5), (3.0, 5.0)), Timing(gap=0.4))
+    assert result[0].end == 2.6
+
+
+def test_without_a_voice_map_no_line_holds() -> None:
+    assert [cue.end for cue in by_timing(LINES, REFERENCE).cues()] == [2.0, 5.0]
+
+
+def test_the_hold_moves_no_end_earlier_and_keeps_the_order() -> None:
+    reference = [Cue(n * 1.5, n * 1.5 + 1.0, f"Line number {n}.") for n in range(8)]
+    lines = [Cue(n * 1.5, n * 1.5 + 1.0, f"Satır {n}.") for n in range(8)]
+    voice = heard(*[(n * 1.5, n * 1.5 + 0.2 * n) for n in range(8)], length=13.0)
+    layout = by_timing(lines, reference)
+    before, after = layout.cues(), layout.cues(voice, Timing(gap=0.1))
+    assert all(new.end >= old.end for new, old in zip(after, before, strict=True))
+    assert all(a.end <= b.start - 0.1 + 1e-9 for a, b in pairwise(after))
+    assert [cue.start for cue in after] == [cue.start for cue in before]
+    assert any(new.end > old.end for new, old in zip(after, before, strict=True))
 
 
 def test_a_line_chained_to_the_next_keeps_its_end() -> None:
@@ -557,6 +593,7 @@ def test_a_line_chained_to_the_next_keeps_its_end() -> None:
 
 
 SENTENCE = [Cue(0.0, 2.0, "and put them in a choir where we sing and dance"), Cue(3.5, 5.0, "to save the forests.")]
+SENTENCE_LINES = ["şarkı söyleyip dans ediyoruz ve Yağmur", "Ormanları'nı kurtarıyoruz."]
 
 
 @pytest.mark.parametrize(
@@ -577,3 +614,20 @@ def test_a_short_gap_inside_a_sentence_is_closed_with_or_without_a_voice_map(
     layout = by_timing([Cue(0.0, 2.0, first), Cue(start, start + 1.5, second)], reference)
     for voice in (None, heard((0.0, 1.5), (start, start + 1.5))):
         assert layout.cues(voice, Timing(gap=0.01))[0].end == end
+
+
+@pytest.mark.parametrize("gap", [0.01, 0.08, 0.3])
+def test_a_line_whose_voice_goes_on_past_its_cue_is_held_over_the_pause_whatever_the_gap(gap: float) -> None:
+    # The cue ends 2.5 s before the next line, but the voice goes on to 3.0 s: the pause heard is 1.5 s.
+    reference = [SENTENCE[0], Cue(4.5, 6.0, SENTENCE[1].text)]
+    layout = by_timing([Cue(0.0, 2.0, SENTENCE_LINES[0]), Cue(4.5, 6.0, SENTENCE_LINES[1])], reference)
+    result = layout.cues(heard((0.0, 3.0), (4.5, 6.0)), Timing(gap=gap))
+    assert result[0].end == pytest.approx(4.5 - gap)
+
+
+@pytest.mark.parametrize("gap", [0.01, 0.08, 0.3])
+def test_a_pause_heard_longer_than_the_short_gap_is_not_held_whatever_the_gap(gap: float) -> None:
+    reference = [SENTENCE[0], Cue(4.1, 5.6, SENTENCE[1].text)]
+    layout = by_timing([Cue(0.0, 2.0, SENTENCE_LINES[0]), Cue(4.1, 5.6, SENTENCE_LINES[1])], reference)
+    result = layout.cues(heard((0.0, 2.0), (4.1, 5.6)), Timing(gap=gap))
+    assert result[0].end == pytest.approx(2.0 + HOLD)
