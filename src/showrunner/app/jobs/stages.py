@@ -296,17 +296,20 @@ def sync_runners(
     engine the step names. `programs` are the executables found, by dependency id. An engine whose library or program
     is missing is left out, and one that reads the audio through ffmpeg cannot listen without it, so only a subtitle
     reference can be synced with it. `meaning` is the folder of the meaning model's bundle where it was found: the
-    runner then pairs lines by meaning first."""
+    runner then pairs lines by meaning first, and a re-split runner pairs its pieces with the reference's cues, the
+    model opened once for both."""
+    opener = meaning_opener(meaning) if meaning is not None else None
+    resplit = {StepKind.RESPLIT: resplit_runner(lambda: AI.backend, opener)} if opener is not None else {}
     adapters: dict[str, SyncAdapter] = {
         name: found for name, engine in ENGINES.items() if (found := engine.found(ffmpeg, programs or {})) is not None
     }
     if not adapters:
-        return {}, ()
+        return resplit, ()
     support = tuple(sorted(((SyncEngine(name), found.audio) for name, found in adapters.items()), key=repr))
-    if meaning is None:
+    if opener is None:
         return {StepKind.SYNC: sync_runner(adapters)}, support
-    runner = sync_runner(adapters, meaning_opener(meaning), MEANING_MODEL.sha256)
-    return {StepKind.SYNC: runner, StepKind.MEANING: runner}, support
+    runner = sync_runner(adapters, opener, MEANING_MODEL.sha256)
+    return {StepKind.SYNC: runner, StepKind.MEANING: runner, **resplit}, support
 
 
 def starts_runners(ffmpeg: Path | None, silero: SileroVad | None = None) -> dict[StepKind, Runner]:
@@ -712,8 +715,9 @@ class SubtitlesStage:
                 # A re-split is made again when voice detection is installed or removed.
                 if step.kind is StepKind.RESPLIT and voice is not None:
                     inputs.append(voice)
+                # A sync and a re-split pair by meaning, so each is made again where the meaning model comes or goes.
                 if (
-                    step.kind is StepKind.SYNC
+                    step.kind in (StepKind.SYNC, StepKind.RESPLIT)
                     and self.meaning is not None
                     and reference is not None
                     and uses_meaning(finished.language, language)

@@ -4,10 +4,14 @@ does not going by timing, and a server that goes away sending the rest by timing
 
 from __future__ import annotations
 
+import re
 import threading
+from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 
 from showrunner.core.cue import Cue, read_cues, write_cues
@@ -18,6 +22,7 @@ from showrunner.stages.subtitles.resplit_ai import ResplitReport, read_report, r
 from showrunner.stages.subtitles.windows import Window
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.ai import AiError, ErrorKind
+from showrunner.tools.meaning import MeaningError
 from showrunner.tools.process import ProcessCancelledError
 
 ENGLISH, TURKISH = Language("eng"), Language("tur")
@@ -171,3 +176,67 @@ def test_a_sentence_joined_on_one_cue_without_its_ellipses_is_written(tmp_path: 
     given = work((reference, subtitle), tmp_path, Lines.BY_TIMING)
     resplit_runner(lambda: None)(given, None)
     assert texts(given.output) == ["Bir parçası olabilirsiniz.", "Sessiz!"]
+
+
+class _Model:
+    """A stand-in meaning model: a text's meaning is the words `wN` it holds."""
+
+    def __init__(self) -> None:
+        self.asked = 0
+
+    def vectors(self, texts: Sequence[str], cancel: threading.Event | None = None) -> np.ndarray:
+        self.asked += 1
+        found = np.zeros((len(texts), 10), np.float32)
+        for row, text in enumerate(texts):
+            for word in re.findall(r"w(\d)", text):
+                found[row, int(word)] += 1.0
+            found[row] /= max(float(np.linalg.norm(found[row])), 1e-9)
+        return found
+
+
+@pytest.fixture
+def aside(tmp_path: Path) -> tuple[Path, Path]:
+    """A reference with an aside the translation has no line for, before the cues its sentences say."""
+    reference, subtitle = tmp_path / "reference.srt", tmp_path / "synced.tr.srt"
+    write_cues(
+        reference,
+        [
+            Cue(0.0, 2.0, "Wow, look."),
+            Cue(2.1, 4.0, "You must be w1."),
+            Cue(4.1, 6.0, "I heard of w2."),
+            Cue(6.1, 8.0, "You never respect w3."),
+        ],
+    )
+    write_cues(
+        subtitle,
+        [Cue(0.0, 5.0, "Sen w1 olmalısın. Hakkında w2 çok şey duydum."), Cue(5.1, 8.0, "Hiç w3 saygı duymuyorsun.")],
+    )
+    return reference, subtitle
+
+
+_BY_LENGTH = ["Sen w1 olmalısın.", "Hakkında w2 çok", "şey duydum.", "Hiç w3 saygı duymuyorsun."]
+
+
+def test_the_meaning_model_pairs_the_pieces_with_their_cues(aside: tuple[Path, Path], tmp_path: Path) -> None:
+    given, model = work(aside, tmp_path, Lines.BY_TIMING), _Model()
+    resplit_runner(lambda: None, lambda: model)(given, None)  # type: ignore[arg-type, return-value]
+    assert texts(given.output) == ["Sen w1 olmalısın.", "Hakkında w2 çok şey duydum.", "Hiç w3 saygı duymuyorsun."]
+    assert model.asked
+
+
+def test_a_model_that_does_not_open_leaves_the_timing_as_without_it(aside: tuple[Path, Path], tmp_path: Path) -> None:
+    def broken() -> Any:
+        raise MeaningError("the model does not open")
+
+    given = work(aside, tmp_path, Lines.BY_TIMING)
+    resplit_runner(lambda: None, broken)(given, None)  # type: ignore[arg-type]
+    assert texts(given.output) == _BY_LENGTH
+
+
+def test_a_language_the_model_does_not_cover_is_not_paired(aside: tuple[Path, Path], tmp_path: Path) -> None:
+    def unasked() -> Any:
+        raise AssertionError("the model is not opened for a language it does not cover")
+
+    given = replace(work(aside, tmp_path, Lines.BY_TIMING), language=Language("haw"))
+    resplit_runner(lambda: None, unasked)(given, None)  # type: ignore[arg-type]
+    assert texts(given.output) == _BY_LENGTH

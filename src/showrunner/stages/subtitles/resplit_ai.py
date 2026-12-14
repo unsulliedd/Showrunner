@@ -4,6 +4,9 @@ where the cuts fall, so the text comes out as it went in. A window whose answer 
 timing's cuts. A server or model that is gone sends every window left by timing at once, so the subtitle is still
 re-split.
 
+With the meaning model, where it opens and covers both languages, the timing pairs the subtitle's pieces with the
+reference cues that say the same thing (see `resplit`); without it the timing lays the words by length and time alone.
+
 What the AI way did is kept beside the result, written again after each window, so Jobs shows how far it is and the
 views read which windows went by timing. Model input, not UI text: the prompt stays in English.
 """
@@ -19,18 +22,24 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
 from itertools import accumulate
 from pathlib import Path
-from typing import ClassVar
+from typing import TYPE_CHECKING, ClassVar
 
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
+from showrunner.stages.subtitles.anchors import Embed
 from showrunner.stages.subtitles.options import KEEP, SOUNDS, Lines
 from showrunner.stages.subtitles.prompt import RETRY_TEMPERATURE, TEMPERATURE, numbered
 from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words, unmarked
+from showrunner.stages.subtitles.sync import uses_meaning
 from showrunner.stages.subtitles.timing import Timing
 from showrunner.stages.subtitles.translate import window_settings
 from showrunner.stages.subtitles.windows import Window, run_windows, split
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.tools.ai import AiError, Backend, ChatAnswer, ChatRequest, ErrorKind, Message, Role
+from showrunner.tools.meaning import MeaningError, MeaningModel
+
+if TYPE_CHECKING:
+    import numpy as np
 
 _REPORT = ".resplit.json"
 _LABEL = re.compile(r"^\w+:$")
@@ -78,8 +87,9 @@ class ResplitReport:
         return self.done >= self.windows
 
 
-def resplit_runner(backend: Callable[[], Backend]) -> Runner:
-    """The runner of the re-split step. `backend` is asked at each run with AI, so the backend chosen then is used."""
+def resplit_runner(backend: Callable[[], Backend], meaning: Callable[[], MeaningModel] | None = None) -> Runner:
+    """The runner of the re-split step. `backend` is asked at each run with AI, so the backend chosen then is used.
+    `meaning` opens the meaning model where its bundle was found."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
         if work.source is None or work.reference is None:
@@ -87,8 +97,10 @@ def resplit_runner(backend: Callable[[], Backend]) -> Runner:
         lines = read_cues(work.source, work.language)
         settings = dict(work.step.settings)
         keep_sounds = settings.get(SOUNDS) == KEEP
+        covered = uses_meaning(work.language, work.reference_language)
+        embed = _embed(meaning, cancel) if meaning is not None and covered else None
         layout = by_timing(
-            lines, read_cues(work.reference, work.reference_language), Tuning.read(settings), keep_sounds
+            lines, read_cues(work.reference, work.reference_language), Tuning.read(settings), keep_sounds, embed
         )
         if work.step.way is Lines.WITH_AI and layout.slots():
             layout = _with_ai(layout, work, _UntilGone(backend()), cancel)
@@ -100,6 +112,19 @@ def resplit_runner(backend: Callable[[], Backend]) -> Runner:
         write_cues(work.output, result, like=work.source, language=work.language)
 
     return run
+
+
+def _embed(meaning: Callable[[], MeaningModel], cancel: threading.Event | None) -> Embed | None:
+    """The opened model's vectors of texts; None where the model does not open, so the timing goes without it."""
+    try:
+        opened = meaning()
+    except MeaningError:
+        return None
+
+    def embed(texts: Sequence[str]) -> np.ndarray:
+        return opened.vectors(texts, cancel)
+
+    return embed
 
 
 def _with_ai(layout: Layout, work: StepWork, backend: Backend, cancel: threading.Event | None) -> Layout:

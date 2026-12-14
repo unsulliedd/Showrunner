@@ -1,12 +1,16 @@
 # ruff: noqa: RUF001 (Turkish letters are the point of this data)
 """Re-split by timing: the words of the subtitle laid onto the reference cues as an ordered whole, by time, by length
-against each cue and at punctuation, every word kept once and in order."""
+against each cue and at punctuation, every word kept once and in order. Pairs by meaning use a stand-in model: a text's
+meaning is the words `wN` it holds."""
 
 from __future__ import annotations
 
 import random
+import re
+from collections.abc import Sequence
 from itertools import pairwise
 
+import numpy as np
 import pytest
 
 from showrunner.core.cue import Cue
@@ -22,6 +26,15 @@ from showrunner.stages.subtitles.resplit import (
 )
 from showrunner.stages.subtitles.starts import FRAME
 from showrunner.stages.subtitles.timing import Timing
+
+
+def meant(texts: Sequence[str]) -> np.ndarray:
+    found = np.zeros((len(texts), 100), np.float32)
+    for row, text in enumerate(texts):
+        for word in re.findall(r"w(\d+)", text):
+            found[row, int(word) % 100] += 1.0
+        found[row] /= max(float(np.linalg.norm(found[row])), 1e-9)
+    return found
 
 
 def words(cues: list[Cue]) -> list[str]:
@@ -220,11 +233,47 @@ def test_every_word_is_kept_once_and_in_order(seed: int) -> None:
     lines = cues(rng.randint(0, 25), "t")
     # Any values in range keep the words as well.
     tuning = Tuning(rng.randint(20, 80), rng.randint(0, 80), rng.uniform(0, 2), rng.choice(list(PULLS)))
-    layout = by_timing(lines, cues(rng.randint(0, 25), "e"), tuning)
+    layout = by_timing(lines, cues(rng.randint(0, 25), "e"), tuning, embed=rng.choice([None, meant]))
     result = layout.cues()
     assert words(result) == words(lines)
     assert all(cue.end >= cue.start for cue in result)
     assert sum(unit.count for unit in layout.units) == len(layout.words)
+
+
+# A reference with an aside the translation has no line for, before three cues the subtitle's sentences say.
+_ASIDE = [
+    Cue(0.0, 2.0, "Wow, look."),
+    Cue(2.1, 4.0, "You must be w1."),
+    Cue(4.1, 6.0, "I heard of w2."),
+    Cue(6.1, 8.0, "You never respect w3."),
+]
+_SAID = [Cue(0.0, 5.0, "Sen w1 olmalısın. Hakkında w2 çok şey duydum."), Cue(5.1, 8.0, "Hiç w3 saygı duymuyorsun.")]
+
+
+def test_by_length_alone_a_sentence_takes_an_aside_and_the_next_is_cut() -> None:
+    assert [cue.text for cue in by_timing(_SAID, _ASIDE).cues()] == [
+        "Sen w1 olmalısın.",
+        "Hakkında w2 çok",
+        "şey duydum.",
+        "Hiç w3 saygı duymuyorsun.",
+    ]
+
+
+def test_pieces_paired_by_meaning_leave_the_aside_without_words() -> None:
+    layout = by_timing(_SAID, _ASIDE, embed=meant)
+    assert [(unit.slot, unit.count) for unit in layout.units] == [(0, 0), (1, 3), (2, 5), (3, 4)]
+    assert [cue.text for cue in layout.cues()] == [
+        "Sen w1 olmalısın.",
+        "Hakkında w2 çok şey duydum.",
+        "Hiç w3 saygı duymuyorsun.",
+    ]
+
+
+def test_pieces_the_model_pairs_with_nothing_are_laid_as_without_it() -> None:
+    def unrelated(texts: Sequence[str]) -> np.ndarray:
+        return np.eye(len(texts), dtype=np.float32)
+
+    assert by_timing(_SAID, _ASIDE, embed=unrelated) == by_timing(_SAID, _ASIDE)
 
 
 def test_new_counts_move_only_the_cuts() -> None:

@@ -3,6 +3,7 @@ kept, so the next run asks for that window again and reuses the others."""
 
 from __future__ import annotations
 
+import json
 import shutil
 import threading
 from dataclasses import replace
@@ -158,3 +159,21 @@ def test_a_new_sync_revision_plans_a_file_written_earlier_again(tmp_path: Path, 
     (finished,) = raised.finished
     assert [step.kind for step in finished.steps] == [StepKind.SYNC, StepKind.RESPLIT]
     assert finished.target == tmp_path / "Show Name - S01E01_cleaned (2).tr.srt"
+
+
+def test_the_meaning_model_is_among_a_resplit_s_inputs(tmp_path: Path) -> None:
+    """So a re-split is made again where the model comes, goes or changes, as a sync is."""
+    found = stage(tmp_path, None, ai=None)
+    profile = Profile.defaults("Test").with_options("subtitles", replace(OPTIONS, lines=Lines.BY_TIMING))
+    model = tmp_path / "meaning" / "model_quantized.onnx"
+    model.parent.mkdir()
+    model.write_bytes(b"m" * 777)
+    with_model = replace(found, meaning=model)
+    assert with_model.apply(with_model.plan(item(tmp_path), profile), None).ok
+
+    def stamped(path: Path) -> bool:
+        kept = json.loads(path.read_text(encoding="utf-8"))
+        return isinstance(kept, list) and any(isinstance(entry, dict) and entry.get("size") == 777 for entry in kept)
+
+    # The sync's result and the re-split's.
+    assert len([path for path in (tmp_path / "results").rglob("*.json") if stamped(path)]) == 2

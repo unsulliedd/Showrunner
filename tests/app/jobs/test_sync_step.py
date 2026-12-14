@@ -191,7 +191,9 @@ def test_a_sync_is_made_again_when_the_meaning_model_comes_or_changes(setup, tmp
 def test_the_pipeline_pairs_by_meaning_where_the_bundle_was_found(tmp_path: Path) -> None:
     runners, _ = sync_runners(None, None, tmp_path)
     assert runners[StepKind.MEANING] is runners[StepKind.SYNC]
+    assert StepKind.RESPLIT in runners
     assert StepKind.MEANING not in sync_runners(None)[0]
+    assert StepKind.RESPLIT not in sync_runners(None)[0]
 
 
 def test_the_sync_is_told_the_videos_frame_rate(setup) -> None:
