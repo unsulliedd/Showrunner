@@ -21,7 +21,7 @@ from pathlib import Path
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.core.cue import read_cues, write_cues
-from showrunner.stages.subtitles import FinishedSubtitle, StepKind, SubtitlePlan
+from showrunner.stages.subtitles import FinishedSubtitle, Step, StepKind, SubtitlePlan, reads_captions, reads_speech
 from showrunner.stages.subtitles.anchors import Anchors, read_anchors
 from showrunner.stages.subtitles.beside import reads_as_cues, reads_as_original
 from showrunner.stages.subtitles.captions import REVISION as CAPTIONS_REVISION
@@ -62,14 +62,7 @@ class ResultStore:
         # As do its starts; a plan that keeps them as they are keeps the results made before starts could move.
         if plan.reference is not None and plan.reference.starts is not None:
             key += (repr(plan.reference.starts),)
-        # Only a re-split's, a sync's or a timing fix's own result takes its revision, so the steps before it stay
-        # reused.
-        if steps[-1].kind is StepKind.RESPLIT:
-            key += (RESPLIT_REVISION,)
-        elif steps[-1].kind is StepKind.TIMING:
-            key += (TIMING_REVISION,)
-        elif steps[-1].kind is StepKind.SYNC:
-            key += (SYNC_REVISION,)
+        key += _revisions(plan, steps)
         return self.root / _digest(made_of) / f"{_digest(key)}.{finished.format}"
 
     def final(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path:
@@ -282,6 +275,26 @@ def _made_of(video: Path, finished: FinishedSubtitle) -> tuple[object, ...]:
         str(finished.paired.path) if finished.paired else "",
         finished.track.id if finished.track else None,
     )
+
+
+def _revisions(plan: SubtitlePlan, steps: Sequence[Step]) -> tuple[object, ...]:
+    """The revisions of the code that made each of `steps` and of what fed them: the speech maps, the move of the
+    reference's starts and the captions a sync reads, the voice map a re-split reads. A later step is made from the
+    earlier ones' results, so a raised revision makes another result of its step and of every step after it, which the
+    plan then finds missing and plans again, while the steps before it stay reused."""
+    reference = plan.reference
+    voice = (VOICE_REVISION, SILERO_MODEL.sha256) if reference is not None and reference.voice else ()
+    speech = (SPEECH_REVISION, MOVE_REVISION, *voice) if reads_speech(reference) else ()
+    captions = (CAPTIONS_REVISION,) if reads_captions(reference) else ()
+    revisions: list[object] = []
+    for step in steps:
+        if step.kind is StepKind.SYNC:
+            revisions += (SYNC_REVISION, *speech, *captions)
+        elif step.kind is StepKind.RESPLIT:
+            revisions += (RESPLIT_REVISION, *(voice if speech else ()))
+        elif step.kind is StepKind.TIMING:
+            revisions.append(TIMING_REVISION)
+    return tuple(revisions)
 
 
 def _reference_key(plan: SubtitlePlan) -> object:

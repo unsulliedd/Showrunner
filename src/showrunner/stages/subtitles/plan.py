@@ -623,6 +623,14 @@ def reads_speech(reference: ReferenceTrack | None) -> bool:
     return reference.track is not None or reference.paired is not None or checks_speech(reference)
 
 
+def reads_captions(reference: ReferenceTrack | None) -> bool:
+    """Whether the syncs against `reference` look for burned-in captions: where a text reference is checked on the
+    speech, so its holes are known."""
+    return (
+        reference is not None and reference.track is not None and reads_speech(reference) and checks_speech(reference)
+    )
+
+
 def _covering(
     chosen: tuple[str, ...], rule_sets: Mapping[str, RuleSet], language: Language | None
 ) -> tuple[tuple[str, ...], str]:

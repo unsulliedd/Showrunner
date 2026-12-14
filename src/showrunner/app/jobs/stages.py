@@ -33,6 +33,7 @@ from showrunner.stages.subtitles import (
     SyncEngine,
     checks_speech,
     plan_subtitles,
+    reads_captions,
     reads_speech,
 )
 from showrunner.stages.subtitles.beside import (
@@ -236,13 +237,8 @@ def subtitle_phases(plan: SubtitlePlan) -> tuple[str, ...]:
 def _reads_captions(plan: SubtitlePlan) -> bool:
     """Whether the file's sync steps look for burned-in captions: where a text reference is checked on the speech, so
     its holes are known."""
-    reference = plan.reference
-    return (
-        reference is not None
-        and reference.track is not None
-        and reads_speech(reference)
-        and checks_speech(reference)
-        and any(step.kind is StepKind.SYNC for finished in plan.finished for step in finished.steps)
+    return reads_captions(plan.reference) and any(
+        step.kind is StepKind.SYNC for finished in plan.finished for step in finished.steps
     )
 
 

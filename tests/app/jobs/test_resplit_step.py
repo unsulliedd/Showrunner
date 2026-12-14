@@ -17,8 +17,18 @@ from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.core.media import Episode, MediaFile, MediaItem, SubtitleFile
 from showrunner.core.track import SubtitleProperties, Track, TrackKind, VideoProperties
-from showrunner.stages.subtitles import AiModels, Lines, Output, StepKind, SubtitlePlan, SubtitlesOptions, SyncEngine
+from showrunner.stages.subtitles import (
+    AiModels,
+    Lines,
+    Output,
+    StepKind,
+    SubtitlePlan,
+    SubtitlesOptions,
+    SyncEngine,
+    TimingFix,
+)
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
+from showrunner.stages.subtitles.timing import timing_runner
 from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.ai import AiError, ErrorKind
 
@@ -49,7 +59,12 @@ def item(tmp_path: Path) -> MediaItem:
 
 
 def stage(tmp_path: Path, backend: Any, ai: AiModels | None = AI) -> SubtitlesStage:
-    runners = {StepKind.READ: reading, StepKind.SYNC: in_sync, StepKind.RESPLIT: resplit_runner(lambda: backend)}
+    runners = {
+        StepKind.READ: reading,
+        StepKind.SYNC: in_sync,
+        StepKind.RESPLIT: resplit_runner(lambda: backend),
+        StepKind.TIMING: timing_runner,
+    }
     return SubtitlesStage(ResultStore(tmp_path / "results"), runners, CleanupSets(), ai=ai)
 
 
@@ -96,16 +111,50 @@ def test_a_resplit_with_a_window_by_timing_is_not_kept_and_the_next_run_asks_for
     assert (report.by_timing, report.reused) == ((), 1)
 
 
-def test_a_new_resplit_revision_renames_only_the_resplit_result(tmp_path: Path, monkeypatch: Any) -> None:
-    profile = Profile.defaults("Test").with_options("subtitles", replace(OPTIONS, lines=Lines.BY_TIMING))
+def unchanged_after(tmp_path: Path, monkeypatch: Any, revision: str) -> tuple[list[StepKind], list[bool]]:
+    """The steps of a re-split by timing with its timing fixed, and whether each keeps its result's path once
+    `revision` of the results module is raised."""
+    options = replace(OPTIONS, lines=Lines.BY_TIMING, timing=TimingFix.FIX, timing_values={"shortest": "1"})
     found = stage(tmp_path, None, ai=None)
-    plan = found.plan(item(tmp_path), profile).plan
+    plan = found.plan(item(tmp_path), Profile.defaults("Test").with_options("subtitles", options)).plan
     assert isinstance(plan, SubtitlePlan)
     (finished,) = plan.finished
     store = found.results
     kinds = [step.kind for step in finished.steps]
     before = [store.output(plan, finished, index) for index in range(len(kinds))]
-    monkeypatch.setattr("showrunner.app.jobs.results.RESPLIT_REVISION", -1)
+    monkeypatch.setattr(f"showrunner.app.jobs.results.{revision}", -1)
     after = [store.output(plan, finished, index) for index in range(len(kinds))]
-    unchanged = [old == new for old, new in zip(before, after, strict=True)]
-    assert unchanged == [kind is not StepKind.RESPLIT for kind in kinds]
+    return kinds, [old == new for old, new in zip(before, after, strict=True)]
+
+
+def test_a_new_resplit_revision_renames_the_resplit_result_and_every_one_after_it(
+    tmp_path: Path, monkeypatch: Any
+) -> None:
+    kinds, unchanged = unchanged_after(tmp_path, monkeypatch, "RESPLIT_REVISION")
+    assert kinds == [StepKind.SYNC, StepKind.RESPLIT, StepKind.TIMING]
+    assert unchanged == [True, False, False]
+
+
+def test_a_new_revision_keeps_the_results_of_the_steps_before_it(tmp_path: Path, monkeypatch: Any) -> None:
+    kinds, unchanged = unchanged_after(tmp_path, monkeypatch, "TIMING_REVISION")
+    assert kinds == [StepKind.SYNC, StepKind.RESPLIT, StepKind.TIMING]
+    assert unchanged == [True, True, False]
+
+
+def test_a_new_sync_revision_plans_a_file_written_earlier_again(tmp_path: Path, monkeypatch: Any) -> None:
+    profile = Profile.defaults("Test").with_options("subtitles", replace(OPTIONS, lines=Lines.BY_TIMING))
+    found = stage(tmp_path, None, ai=None)
+    episode = item(tmp_path)
+    assert found.apply(found.plan(episode, profile), None).ok
+    written = SubtitleFile(tmp_path / "Show Name - S01E01_cleaned.tr.srt", Language("tur"))
+    scanned = replace(episode, subtitles=(*episode.subtitles, written))
+    again = found.plan(scanned, profile).plan
+    assert isinstance(again, SubtitlePlan)
+    assert (again.finished, len(again.written_earlier)) == ((), 1)
+    # The sync is not the last step, so only the revision it hands on to the re-split shows the result is old.
+    monkeypatch.setattr("showrunner.app.jobs.results.SYNC_REVISION", -1)
+    raised = found.plan(scanned, profile).plan
+    assert isinstance(raised, SubtitlePlan)
+    (finished,) = raised.finished
+    assert [step.kind for step in finished.steps] == [StepKind.SYNC, StepKind.RESPLIT]
+    assert finished.target == tmp_path / "Show Name - S01E01_cleaned (2).tr.srt"
