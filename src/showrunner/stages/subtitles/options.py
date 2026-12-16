@@ -168,6 +168,11 @@ class SubtitlesOptions:
         return tuple(sorted((k, v) for k, v in self.lines_settings.items() if k.startswith("timing.") and v))
 
 
+# The Split lines setting that says whether a re-split starts its lines on the words heard in the video: `use` (or
+# empty, as the place above, the profile's being use) uses them where the speech-to-text model is installed; `off`
+# splits by timing alone and the whole track is not heard. Use is a value of its own, so a nearer place can take it back
+# over an `off` it receives.
+HEARD, HEARD_USE, HEARD_OFF = "timing.heard", "use", "off"
 # The keys of `reference_settings`: `starts` empty moves the starts to the speech, `as-they-are` leaves them; `sounds`
 # empty leaves the reference's sound descriptions out of what sync and re-split see, `keep` keeps them; `text` empty
 # keeps no copy of a picture reference's text, `keep` keeps it as a subtitle of its own.

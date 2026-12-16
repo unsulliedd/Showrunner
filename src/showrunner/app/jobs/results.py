@@ -21,11 +21,20 @@ from pathlib import Path
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.core.cue import read_cues, write_cues
-from showrunner.stages.subtitles import FinishedSubtitle, Step, StepKind, SubtitlePlan, reads_captions, reads_speech
+from showrunner.stages.subtitles import (
+    FinishedSubtitle,
+    Step,
+    StepKind,
+    SubtitlePlan,
+    reads_captions,
+    reads_speech,
+    reads_words,
+)
 from showrunner.stages.subtitles.anchors import Anchors, read_anchors
 from showrunner.stages.subtitles.beside import reads_as_cues, reads_as_original
 from showrunner.stages.subtitles.captions import REVISION as CAPTIONS_REVISION
 from showrunner.stages.subtitles.edits import Edit, Layered, lay
+from showrunner.stages.subtitles.heard import read_report as read_heard_report
 from showrunner.stages.subtitles.plan import AUDIO, CHANNELS
 from showrunner.stages.subtitles.quality import QualityReport, check
 from showrunner.stages.subtitles.quality import read_report as read_quality
@@ -41,7 +50,8 @@ from showrunner.stages.subtitles.timing import REVISION as TIMING_REVISION
 from showrunner.stages.subtitles.timing import Fix, read_fixes
 from showrunner.stages.subtitles.translate import TranslateReport
 from showrunner.stages.subtitles.translate import read_report as read_translation
-from showrunner.tools.dependencies.specs import SILERO_MODEL
+from showrunner.stages.subtitles.words import REVISION as WORDS_REVISION
+from showrunner.tools.dependencies.specs import SILERO_MODEL, SPEECH_MODEL
 
 KEEP_DAYS = 14
 _RECORD = ".json"
@@ -230,6 +240,22 @@ class ResultStore:
         once per video; read again by another way of reading or another Tesseract `model`."""
         return self.root / _digest((str(self.starts(plan)), str(speech), CAPTIONS_REVISION, model)) / "captions.srt"
 
+    def words(self, plan: SubtitlePlan, speech: Path | None, whole: bool = True) -> Path:
+        """Where the words said in the video are kept: found by the reference as its starts were moved and the speech
+        map its holes are found on (`speech`), apart from any sync, so they are heard once per video; heard again by
+        another way of hearing or another model. The holes alone (not `whole`) are kept apart from the whole track, so
+        a file that comes to be re-split has its whole track heard then."""
+        made_of = (str(self.starts(plan)), str(speech), whole, WORDS_REVISION, SPEECH_MODEL.sha256)
+        return self.root / _digest(made_of) / "words.json"
+
+    def heard_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> tuple[int, str] | None:
+        """What the heard words did for the finished subtitle's re-split: the lines started on them, and why none could
+        be; None where its re-split read no words, or before it ran."""
+        for index, step in enumerate(finished.steps):
+            if step.kind is StepKind.RESPLIT:
+                return read_heard_report(self.output(plan, finished, index))
+        return None
+
     def kept(self, output: Path, inputs: Sequence[Path]) -> bool:
         """Whether `output` is there and was made from `inputs` as they are now."""
         try:
@@ -279,19 +305,20 @@ def _made_of(video: Path, finished: FinishedSubtitle) -> tuple[object, ...]:
 
 def _revisions(plan: SubtitlePlan, steps: Sequence[Step]) -> tuple[object, ...]:
     """The revisions of the code that made each of `steps` and of what fed them: the speech maps, the move of the
-    reference's starts and the captions a sync reads, the voice map a re-split reads. A later step is made from the
-    earlier ones' results, so a raised revision makes another result of its step and of every step after it, which the
-    plan then finds missing and plans again, while the steps before it stay reused."""
+    reference's starts and the captions a sync reads, the voice map a re-split reads, and the words both read. A later
+    step is made from the earlier ones' results, so a raised revision makes another result of its step and of every step
+    after it, which the plan then finds missing and plans again, while the steps before it stay reused."""
     reference = plan.reference
     voice = (VOICE_REVISION, SILERO_MODEL.sha256) if reference is not None and reference.voice else ()
     speech = (SPEECH_REVISION, MOVE_REVISION, *voice) if reads_speech(reference) else ()
     captions = (CAPTIONS_REVISION,) if reads_captions(reference) else ()
+    words = (WORDS_REVISION, SPEECH_MODEL.sha256) if reference is not None and reference.words else ()
     revisions: list[object] = []
     for step in steps:
         if step.kind is StepKind.SYNC:
-            revisions += (SYNC_REVISION, *speech, *captions)
+            revisions += (SYNC_REVISION, *speech, *captions, *words)
         elif step.kind is StepKind.RESPLIT:
-            revisions += (RESPLIT_REVISION, *(voice if speech else ()))
+            revisions += (RESPLIT_REVISION, *(voice if speech else ()), *(words if reads_words(step) else ()))
         elif step.kind is StepKind.TIMING:
             revisions.append(TIMING_REVISION)
     return tuple(revisions)

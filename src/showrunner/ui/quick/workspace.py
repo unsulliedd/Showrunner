@@ -26,6 +26,7 @@ from showrunner.app.dependencies.service import (
     mkvpropedit_from,
     programs_from,
     silero_from,
+    speech_from,
     tesseract_from,
 )
 from showrunner.app.jobs.blocked import blocked_stages
@@ -101,6 +102,7 @@ def default_pipeline(statuses: Statuses) -> tuple[Stage, ...]:
         sync_programs=found_programs(statuses),
         silero=silero_from(statuses),
         meaning=meaning_from(statuses),
+        speech=speech_from(statuses),
         # Never waits for the rule book, which is read on a pool thread once the window starts: until then the plans
         # know no rule set, as they know no program before the programs are checked, and Apply waits for both.
         cleanup=CleanupSets(book.sets if (book := RULES.ready()) is not None else {}),

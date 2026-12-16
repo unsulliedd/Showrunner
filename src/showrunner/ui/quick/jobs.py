@@ -36,6 +36,7 @@ from showrunner.ui.quick.preview import (
     backend_name,
     clock,
     flagged,
+    heard_note,
     held_before,
     kept_again,
     kept_quality,
@@ -53,6 +54,7 @@ from showrunner.ui.quick.preview import (
     sync_looks,
     synced_file,
     translation_found,
+    words_missing,
 )
 
 _log = logging.getLogger(__name__)
@@ -61,7 +63,7 @@ _log = logging.getLogger(__name__)
 # order: the original moves only after the new file passed its check.
 PHASES: dict[str, tuple[str, ...]] = {"mux": ("write", "check", "original", "rename"), "metadata": ("edit",)}
 # The phases that show how far they are, in percent, while they run.
-_PERCENT_PHASES = ("write", "ocr", "sync", "translate", "again", "resplit")
+_PERCENT_PHASES = ("write", "ocr", "words", "sync", "translate", "again", "resplit")
 # The phases that ask the model window by window, and say which window they ask for.
 _WINDOW_PHASES = ("translate", "again", "resplit")
 # A step's message when the AI server or its model went away while it ran, by the kind of failure.
@@ -166,9 +168,12 @@ def resplit_text(plan: SubtitlePlan) -> list[str]:
     for finished in plan.finished:
         if (step := resplit_step(finished)) is not None:
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
-            lines.append(
-                tr("jobs.result.resplit", language=language, found=resplit_found(step, kept_resplit(plan, finished)))
-            )
+            found = resplit_found(step, kept_resplit(plan, finished))
+            missing = words_missing(plan, step)
+            note = tr("subtitles.resplit.found.no_words") if missing else heard_note(plan, finished)[0]
+            if note:
+                found += f" {tr('status.separator')} {note}"
+            lines.append(tr("jobs.result.resplit", language=language, found=found))
     return lines
 
 

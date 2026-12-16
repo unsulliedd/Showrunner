@@ -169,30 +169,44 @@ def onto_captions(
     holes: Sequence[tuple[float, float]],
     speech: bytes | None,
     margin: float,
-) -> tuple[list[Cue], int]:
+    heard: Sequence[Cue] = (),
+) -> tuple[list[Cue], int, int]:
     """The subtitle `cues` with the lines said in a hole (`lines`, by number, each lying in its hole give or take
-    `margin`) laid on the captions read there, and how many were. A line whose first word lands on no caption, and
-    every line of a hole with fewer than `FEWEST` different captions, stays as it is. Each line placed starts where its
-    first word lands, or where the voice starts up to `VOICE_BEFORE` before (on the `speech` map, where there is one),
-    ends where its last word lands, and is shown at the top. A hole whose lines would then fall out of order with each
-    other or the lines either side stays as it was; no line outside the hole moves, and the last ends by the next."""
+    `margin`) laid on the captions read there, and how many were; and where a hole has fewer than `FEWEST` different
+    captions, laid on the sentences `heard` there instead, and how many were. A line whose first word lands on no
+    caption, and every line of a hole with fewer than `FEWEST` different captions or sentences, stays as it is. Each
+    line placed starts where its first word lands, or where the voice starts up to `VOICE_BEFORE` before (on the
+    `speech` map, where there is one), and ends where its last word lands; one laid on a caption is shown at the top,
+    one laid on what is heard where it is, as nothing is written in the picture there. A hole whose lines would then
+    fall out of order with each other or the lines either side stays as it was; no line outside the hole moves, and the
+    last ends by the next."""
     placed = list(cues)
-    count = 0
+    count = said = 0
     for first, last in holes:
         inside = [number for number in sorted(lines) if first - margin <= cues[number].start <= last + margin]
-        shown = [caption for caption in captions if caption.end > first - WIDEN and caption.start < last + WIDEN]
-        if not inside or len({caption.text for caption in shown}) < FEWEST:
+        if not inside:
             continue
-        laid, moved = _laid(placed, inside, shown, speech)
+        shown = [caption for caption in captions if caption.end > first - WIDEN and caption.start < last + WIDEN]
+        on_captions = len({caption.text for caption in shown}) >= FEWEST
+        if not on_captions:
+            shown = [sentence for sentence in heard if sentence.end > first - WIDEN and sentence.start < last + WIDEN]
+            if len({sentence.text for sentence in shown}) < FEWEST:
+                continue
+        laid, moved = _laid(placed, inside, shown, speech, at_top=on_captions)
         if moved and _in_order(laid, inside):
-            placed, count = laid, count + moved
-    return placed, count
+            placed = laid
+            if on_captions:
+                count += moved
+            else:
+                said += moved
+    return placed, count, said
 
 
 def _laid(
-    cues: Sequence[Cue], inside: Sequence[int], shown: Sequence[Cue], speech: bytes | None
+    cues: Sequence[Cue], inside: Sequence[int], shown: Sequence[Cue], speech: bytes | None, at_top: bool = True
 ) -> tuple[list[Cue], int]:
-    """`cues` with the hole's lines `inside` laid on its captions `shown`, and how many were."""
+    """`cues` with the hole's lines `inside` laid on its captions or heard sentences `shown`, and how many were; shown
+    at the top where `at_top`."""
     placed = list(cues)
     count = 0
     layout = by_timing([cues[number] for number in inside], shown, keep_sounds=False)
@@ -217,7 +231,8 @@ def _laid(
             placed[number - 1] = replace(placed[number - 1], end=start)
         if number + 1 < len(cues) and number + 1 not in inside:
             end = min(end, cues[number + 1].start)
-        placed[number] = replace(cues[number], start=start, end=end, text=top(cues[number].text))
+        text = top(cues[number].text) if at_top else cues[number].text
+        placed[number] = replace(cues[number], start=start, end=end, text=text)
         count += 1
     return placed, count
 

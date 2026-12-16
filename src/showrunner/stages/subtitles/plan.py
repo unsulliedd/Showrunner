@@ -26,6 +26,8 @@ from showrunner.stages.subtitles.beside import is_result, language_name, new_fil
 from showrunner.stages.subtitles.edits import Anchor, Decline, Edit
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
+    HEARD,
+    HEARD_OFF,
     KEEP,
     LONGEST_MOVE,
     SOUNDS,
@@ -92,6 +94,10 @@ class StepKind(StrEnum):
     # Not a step either: subtitle lines paired with the reference's by meaning, which the sync step does where the
     # model is installed, for the frame-rate stretch.
     MEANING = "meaning"
+    # Not a step either: the words said in the video heard by the speech-to-text model, after the starts step, where
+    # its bundle is installed; a re-split starts lines on them and a sync lays the lines of a hole without captions on
+    # what is heard there. Named in the drawer as a phase of its own.
+    WORDS = "words"
     # Not steps either: an AI server that answers, and the model a translation or re-split asks for installed on it.
     AI = "ai"
     MODEL = "model"
@@ -199,6 +205,8 @@ class ReferenceTrack:
     # The starts step also reads the voice map, which the syncs' holes and their check on the speech read in place of
     # the energy map, on any track.
     voice: bool = False
+    # The words said in the video are heard after the starts step, for a text reference whose starts move.
+    words: bool = False
 
     @property
     def step(self) -> Step | None:
@@ -623,6 +631,12 @@ def reads_speech(reference: ReferenceTrack | None) -> bool:
     return reference.track is not None or reference.paired is not None or checks_speech(reference)
 
 
+def reads_words(step: Step) -> bool:
+    """Whether `step` is a re-split that starts its lines on the words heard in the video, which the place's Heard
+    words setting says unless it turns them off."""
+    return step.kind is StepKind.RESPLIT and dict(step.settings).get(HEARD) != HEARD_OFF
+
+
 def reads_captions(reference: ReferenceTrack | None) -> bool:
     """Whether the syncs against `reference` look for burned-in captions: where a text reference is checked on the
     speech, so its holes are known."""
@@ -722,7 +736,9 @@ def _with_starts(
     longest = ((LONGEST_MOVE, value),) if move and (value := settings.get(LONGEST_MOVE)) else ()
     sounds = ((SOUNDS, KEEP),) if move and settings.get(SOUNDS) == KEEP else ()
     starts = Step(StepKind.STARTS, settings=(*own, *longest, *sounds))
-    return replace(reference, starts=starts, voice=StepKind.VOICE in available)
+    return replace(
+        reference, starts=starts, voice=StepKind.VOICE in available, words=move and StepKind.WORDS in available
+    )
 
 
 def speech_track(

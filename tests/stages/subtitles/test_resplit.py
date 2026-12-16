@@ -18,11 +18,11 @@ from showrunner.stages.subtitles.resplit import (
     HOLD,
     PULLS,
     Tuning,
-    _wordless,
     accepts,
     by_timing,
     plain_words,
     unmarked,
+    wordless,
 )
 from showrunner.stages.subtitles.starts import FRAME
 from showrunner.stages.subtitles.timing import Timing
@@ -519,7 +519,7 @@ def test_a_sentence_timed_well_after_a_cue_of_no_words_is_not_drawn_to_it() -> N
     ["Mrph rmhmhm rm.\n-[laughter]", "Hmm.", "Mm-hmm!", "<i>Pfft</i>", "(muffled) Mmm!", "Lalala", "Хм-м", "Мрф"],
 )
 def test_sounds_that_are_no_words_are_told(text: str) -> None:
-    assert _wordless(text)
+    assert wordless(text)
 
 
 @pytest.mark.parametrize(
@@ -531,7 +531,7 @@ def test_sounds_that_are_no_words_are_told(text: str) -> None:
     ],
 )  # fmt: skip
 def test_words_and_what_cannot_be_judged_are_not_taken_for_sounds(text: str) -> None:
-    assert not _wordless(text)
+    assert not wordless(text)
 
 
 @pytest.mark.parametrize("pull", list(PULLS))

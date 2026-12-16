@@ -96,7 +96,7 @@ HOLE = ((100.0, 120.0),)
 def test_the_lines_of_a_hole_are_laid_on_its_captions_and_shown_at_the_top() -> None:
     cues = [Cue(90.0, 92.0, "Before."), Cue(101.0, 103.0, "Words said here."), Cue(104.5, 106.5, "Words said here.")]
     shown = [caption(101.5, 103.5), caption(105.0, 107.0)]
-    placed, count = onto_captions(cues, {1, 2}, shown, HOLE, None, 1.5)
+    placed, count, _ = onto_captions(cues, {1, 2}, shown, HOLE, None, 1.5)
     assert count == 2
     assert placed[0] == cues[0]
     assert [(cue.start, cue.end) for cue in placed[1:]] == [(101.5, 103.5), (105.0, 107.0)]
@@ -105,7 +105,7 @@ def test_the_lines_of_a_hole_are_laid_on_its_captions_and_shown_at_the_top() -> 
 
 def test_two_lines_on_one_caption_share_it_by_their_letters() -> None:
     cues = [Cue(101.0, 102.0, "Words said"), Cue(102.0, 103.0, "here.")]
-    placed, _ = onto_captions(cues, {0, 1}, [caption(101.0, 104.0), caption(110.0, 112.0)], HOLE, None, 1.5)
+    placed, *_ = onto_captions(cues, {0, 1}, [caption(101.0, 104.0), caption(110.0, 112.0)], HOLE, None, 1.5)
     assert placed[0].start == 101.0
     assert placed[0].end == placed[1].start
     assert 101.0 < placed[1].start < 104.0
@@ -114,13 +114,13 @@ def test_two_lines_on_one_caption_share_it_by_their_letters() -> None:
 
 def test_a_hole_with_a_lone_caption_or_a_line_on_none_stays_as_it_is() -> None:
     cues = [Cue(101.0, 103.0, "Words said here."), Cue(116.0, 117.0, "Benny!")]
-    assert onto_captions(cues, {0, 1}, [caption(101.5, 103.5)], HOLE, None, 1.5) == (cues, 0)
+    assert onto_captions(cues, {0, 1}, [caption(101.5, 103.5)], HOLE, None, 1.5) == (cues, 0, 0)
     assert FEWEST == 2
     # Two captions, but the second line lies by neither: it keeps its place.
-    placed, count = onto_captions(cues, {0, 1}, [caption(101.5, 103.5), caption(104.0, 106.0)], HOLE, None, 1.5)
+    placed, count, _ = onto_captions(cues, {0, 1}, [caption(101.5, 103.5), caption(104.0, 106.0)], HOLE, None, 1.5)
     assert (count, placed[1]) == (1, cues[1])
     # A line not said in a hole is never moved.
-    assert onto_captions(cues, set(), [caption(101.5, 103.5), caption(104.0, 106.0)], HOLE, None, 1.5) == (cues, 0)
+    assert onto_captions(cues, set(), [caption(101.5, 103.5), caption(104.0, 106.0)], HOLE, None, 1.5) == (cues, 0, 0)
 
 
 def test_a_line_starts_where_its_voice_starts_just_before_its_caption() -> None:
@@ -129,13 +129,13 @@ def test_a_line_starts_where_its_voice_starts_just_before_its_caption() -> None:
     speech[voice : voice + 150] = b"\x01" * 150
     cues = [Cue(101.0, 103.0, "Words said here."), Cue(104.5, 106.5, "Words said here.")]
     shown = [caption(101.5, 103.5), caption(105.0, 107.0)]
-    placed, _ = onto_captions(cues, {0, 1}, shown, HOLE, bytes(speech), 1.5)
+    placed, *_ = onto_captions(cues, {0, 1}, shown, HOLE, bytes(speech), 1.5)
     assert round(placed[0].start, 2) == 101.2
     # The voice before the second caption starts further back than `VOICE_BEFORE`: the caption's start stays.
     speech[round((105.0 - VOICE_BEFORE - 0.2) / FRAME) : round(105.2 / FRAME)] = b"\x01" * round(
         (VOICE_BEFORE + 0.4) / FRAME
     )
-    placed, _ = onto_captions(cues, {0, 1}, shown, HOLE, bytes(speech), 1.5)
+    placed, *_ = onto_captions(cues, {0, 1}, shown, HOLE, bytes(speech), 1.5)
     assert placed[1].start == 105.0
 
 
@@ -160,12 +160,26 @@ def test_a_hole_whose_lines_would_fall_out_of_order_stays_and_no_line_outside_it
     # The line after the hole starts before where the second line's caption would put it.
     cues = [Cue(101.0, 103.0, "Words said here."), Cue(104.5, 106.0, "Words said here."), Cue(104.8, 107.0, "After.")]
     shown = [caption(101.5, 103.5), Cue(105.0, 107.0, "Other words here.")]
-    assert onto_captions(cues, {0, 1}, shown, HOLE, None, 1.5) == (cues, 0)
+    assert onto_captions(cues, {0, 1}, shown, HOLE, None, 1.5) == (cues, 0, 0)
     # In order, the last line ends by the next line's start, which keeps its own.
     cues[2] = Cue(106.5, 108.0, "After.")
-    placed, count = onto_captions(cues, {0, 1}, shown, HOLE, None, 1.5)
+    placed, count, _ = onto_captions(cues, {0, 1}, shown, HOLE, None, 1.5)
     assert (count, placed[1].end, placed[2]) == (2, 106.5, cues[2])
     # One text read twice is one caption: too few.
     assert onto_captions(cues, {0, 1}, [caption(101.5, 103.5), caption(105.0, 107.0)], HOLE, None, 1.5)[1] == 2
     twice = [caption(101.5, 103.5), replace(caption(101.5, 103.5), start=105.0, end=107.0)]
     assert onto_captions(cues, {0, 1}, twice, HOLE, None, 1.5)[1] == 0
+
+
+def test_a_hole_without_captions_is_laid_on_the_sentences_heard_there_and_left_at_the_bottom() -> None:
+    cues = [Cue(90.0, 92.0, "Before."), Cue(101.0, 103.0, "Words said here."), Cue(104.5, 106.5, "Words said here.")]
+    heard = [caption(101.5, 103.5), caption(105.0, 107.0)]
+    placed, captioned, said = onto_captions(cues, {1, 2}, [], HOLE, None, 1.5, heard)
+    assert (captioned, said) == (0, 2)
+    assert [(cue.start, cue.end) for cue in placed[1:]] == [(101.5, 103.5), (105.0, 107.0)]
+    assert [cue.text for cue in placed[1:]] == ["Words said here."] * 2
+    # Captions there come first: the heard sentences are only for a hole without them.
+    placed, captioned, said = onto_captions(cues, {1, 2}, heard, HOLE, None, 1.5, heard)
+    assert (captioned, said) == (2, 0)
+    # One sentence heard is as few as one caption read.
+    assert onto_captions(cues, {1, 2}, [], HOLE, None, 1.5, heard[:1]) == (cues, 0, 0)

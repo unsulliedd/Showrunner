@@ -40,6 +40,7 @@ from itertools import accumulate, pairwise
 
 from showrunner.core.cue import Cue
 from showrunner.stages.subtitles.anchors import Embed, align, scores, text_of
+from showrunner.stages.subtitles.options import HEARD_OFF, HEARD_USE
 from showrunner.stages.subtitles.quality import characters
 from showrunner.stages.subtitles.sounds import beside_descriptions, sound_only, without_sounds
 from showrunner.stages.subtitles.starts import FRAME
@@ -49,7 +50,7 @@ from showrunner.tools.sync import Setting, SettingKind
 # The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 11
+REVISION = 12
 # Measured on real files, for the ends: a line within this of the next is chained to it, as a disc's cues are (0.12 s
 # apart), and its end stays; a voice that stops within `REACH` after a line's end is the line's own, one that goes on
 # longer is another's or a song; a gap of at most `SHORT_GAP` inside a sentence is a pause, which the line is held over;
@@ -94,6 +95,8 @@ class Tuning:
     # not the line being said over that cue; it counts only where the line overlaps nothing else.
     smallest_overlap: float = field(default=0.3, metadata={"range": (0.0, 2.0)})
     punctuation: str = field(default="normal", metadata={"choices": tuple(PULLS)})
+    # Whether the lines start on the words heard in the video (`HEARD`); the job, not the layout, acts on it.
+    heard: str = field(default=HEARD_USE, metadata={"choices": (HEARD_USE, HEARD_OFF)})
 
     @classmethod
     def read(cls, settings: Mapping[str, str]) -> Tuning:
@@ -402,7 +405,7 @@ def _laid(
     if not run:
         return []
     pairs = _pairs(run, words, refs, embed) if embed is not None else None
-    quiet = {cue for cue in range(run[0].low, run[-1].high + 1) if _wordless(refs[cue].text)}
+    quiet = {cue for cue in range(run[0].low, run[-1].high + 1) if wordless(refs[cue].text)}
     if quiet:
         first = _align(run, words, refs, tuning, frozenset(), pairs)
         quiet -= {
@@ -636,7 +639,7 @@ def _trails_off(text: str) -> bool:
     return " ".join(plain_words(text)).rstrip(_CLOSING).endswith(_ELLIPSIS)
 
 
-def _wordless(text: str) -> bool:
+def wordless(text: str) -> bool:
     """Whether the cue holds sounds but no words, beside its descriptions: every run of letters has no vowel, or is a
     short pattern repeated. False where nothing can be told: digits, capitals, other scripts, under three letters."""
     bare = unicodedata.normalize("NFC", beside_descriptions(text)).replace("'", "").replace("’", "")  # noqa: RUF001

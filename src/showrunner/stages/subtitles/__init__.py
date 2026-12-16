@@ -31,6 +31,7 @@ from showrunner.stages.subtitles.plan import (
     plan_subtitles,
     reads_captions,
     reads_speech,
+    reads_words,
     reference_files,
     track_format,
 )
@@ -64,6 +65,7 @@ __all__ = [
     "plan_subtitles",
     "reads_captions",
     "reads_speech",
+    "reads_words",
     "reference_files",
     "track_format",
 ]

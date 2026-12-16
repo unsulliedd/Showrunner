@@ -35,6 +35,7 @@ from showrunner.stages.subtitles import (
     plan_subtitles,
     reads_captions,
     reads_speech,
+    reads_words,
 )
 from showrunner.stages.subtitles.beside import (
     BesideError,
@@ -46,7 +47,7 @@ from showrunner.stages.subtitles.beside import (
 )
 from showrunner.stages.subtitles.captions import CaptionsError, CaptionsRunner, captions_runner
 from showrunner.stages.subtitles.clean import clean_runner
-from showrunner.stages.subtitles.plan import EditsOf
+from showrunner.stages.subtitles.plan import AUDIO, CHANNELS, EditsOf
 from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
 from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.quality import report_path as quality_path
@@ -59,6 +60,7 @@ from showrunner.stages.subtitles.sync import MEANING_FAILED, holes, settle, sync
 from showrunner.stages.subtitles.sync import read_report as read_sync
 from showrunner.stages.subtitles.timing import timing_runner
 from showrunner.stages.subtitles.translate import again_runner, read_report, translate_runner
+from showrunner.stages.subtitles.words import WordsRunner, words_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.stages.tracks import PlanRefused, plan_tracks
 from showrunner.tools.cleanit import OCR_EXTRA, OCR_SET, RuleBook, RuleSet
@@ -70,6 +72,8 @@ from showrunner.tools.ocr.tesseract import tesseract_code
 from showrunner.tools.probe import Programs
 from showrunner.tools.recycle import recycle
 from showrunner.tools.silero import SileroVad
+from showrunner.tools.speech import SpeechModel
+from showrunner.tools.speech import load as load_speech
 from showrunner.tools.sync import ENGINES, SyncAdapter
 
 StepProgress = Callable[[float], None]  # the fraction of the step done, from 0 to 1
@@ -175,6 +179,7 @@ SUBTITLE_PHASES = (
     "ocr",
     "read",
     "starts",
+    "words",
     "keep",
     "translate",
     "clean",
@@ -227,11 +232,29 @@ def subtitle_phases(plan: SubtitlePlan) -> tuple[str, ...]:
         held.add(StepKind.SYNC.value)
     if reads_speech(plan.reference):
         held.add(StepKind.STARTS.value)
+    if hears_track(plan):
+        held.add(StepKind.WORDS.value)
     if plan.waits:
         held.add(APPROVAL)
     if plan.written:
         held.add("beside")
     return tuple(name for name in SUBTITLE_PHASES if name in held)
+
+
+def hears_words(plan: SubtitlePlan) -> bool:
+    """Whether the file's words may be heard: for a text reference whose starts move, where its syncs or re-splits read
+    them. A file with syncs alone hears only the reference's holes, and nothing where it has none."""
+    return (
+        plan.reference is not None
+        and plan.reference.words
+        and any(step.kind in (StepKind.SYNC, StepKind.RESPLIT) for finished in plan.finished for step in finished.steps)
+    )
+
+
+def hears_track(plan: SubtitlePlan) -> bool:
+    """Whether the whole track is heard, as a phase of its own: where a re-split starts lines on the words, as its
+    place's Heard words setting says."""
+    return hears_words(plan) and any(reads_words(step) for finished in plan.finished for step in finished.steps)
 
 
 def _reads_captions(plan: SubtitlePlan) -> bool:
@@ -284,6 +307,21 @@ def meaning_opener(folder: Path) -> Callable[[], MeaningModel]:
         with lock:
             if not opened:
                 opened.append(load_meaning(folder))
+            return opened[0]
+
+    return model
+
+
+def speech_opener(folder: Path) -> Callable[[], SpeechModel]:
+    """The speech-to-text model of the bundle in `folder`, opened on first call and held by the runner, so it is let go
+    with the job's stages; a failure to open is raised again at every call."""
+    opened: list[SpeechModel] = []
+    lock = threading.Lock()
+
+    def model() -> SpeechModel:
+        with lock:
+            if not opened:
+                opened.append(load_speech(folder))
             return opened[0]
 
     return model
@@ -526,13 +564,17 @@ class SubtitlesStage:
     meaning: Path | None = field(default=None, repr=False, compare=False)
     # Reads the captions burned into the picture where the reference has holes; None without ffmpeg or Tesseract.
     captions: CaptionsRunner | None = field(default=None, repr=False, compare=False)
+    # Hears the words said in the video; None without ffmpeg or the speech-to-text model. Its presence is in
+    # `available`.
+    speech: WordsRunner | None = field(default=None, repr=False, compare=False)
     # Part of the stamp of a preview, unlike the runners themselves: what can run decides the plan.
     available: tuple[StepKind, ...] = field(init=False)
 
     def __post_init__(self) -> None:
         server = {StepKind.AI: None} if self.ai is not None else {}
+        words = {StepKind.WORDS: None} if self.speech is not None else {}
         # The Review screen approves a waiting file, so the wait is work that can always be done.
-        object.__setattr__(self, "available", available({**self.runners, **server, StepKind.APPROVAL: None}))
+        object.__setattr__(self, "available", available({**self.runners, **server, **words, StepKind.APPROVAL: None}))
 
     id: ClassVar[str] = "subtitles"
     remuxes: ClassVar[bool] = False
@@ -567,6 +609,37 @@ class SubtitlesStage:
         store.keep(found, inputs)
         return found
 
+    def _words(
+        self,
+        work: SubtitlePlan,
+        reference: Path | None,
+        heard: Path | None,
+        language: Language | None,
+        cancel: threading.Event | None,
+        progress: Callable[[float], None],
+        whole: bool,
+    ) -> Path | None:
+        """The words said in the video, heard once per video and track and kept: where `whole`, those of the whole
+        track; and the sentences of each hole of `reference` on the speech map `heard`. None where they cannot be
+        heard, or nothing is to be: the holes alone and none found. Where the model does not open, the file says why
+        and is not kept, so the steps that read it say so and the next run tries again."""
+        starts = work.reference.starts if work.reference is not None else None
+        if self.speech is None or reference is None or starts is None:
+            return None
+        gaps = holes(read_cues(reference, language), heard.read_bytes()) if heard is not None else ()
+        if not whole and not gaps:
+            return None
+        settings = dict(starts.settings)
+        store = self.results
+        found = store.words(work, heard, whole)
+        inputs = [work.video, reference, *([heard] if heard is not None else [])]
+        if store.kept(found, inputs):
+            return found
+        channels = int(settings.get(CHANNELS) or 0) or None
+        if self.speech(work.video, int(settings[AUDIO]), channels, gaps, language, found, cancel, progress, whole):
+            store.keep(found, inputs)
+        return found
+
     def plan(self, item: MediaItem, profile: Profile) -> StagePlan:
         result = subtitle_plan(
             item, profile, self.available, self.cleanup, self.models, self.syncs, self.ai, self.results, self.edits
@@ -596,6 +669,8 @@ class SubtitlesStage:
             steps_in[StepKind.SYNC.value] += 1
         if reads_speech(work.reference):
             steps_in[StepKind.STARTS.value] += 1
+        if hears_track(work):
+            steps_in[StepKind.WORDS.value] += 1
         steps_in["beside"] = int(bool(work.written))
         count = {"reused": 0}
         done_in: Counter[str] = Counter()
@@ -692,6 +767,22 @@ class SubtitlesStage:
             heard = (voice or speech) if checks_speech(work.reference) else None
         # Read in the phase of the starts, which made the map the holes are found on.
         captions = self._captions(work, reference, heard, language, cancel) if _reads_captions(work) else None
+        words: Path | None = None
+        if hears_words(work):
+            # The holes alone, for syncs, are heard in the phase of the starts, as the captions are read.
+            whole = hears_track(work)
+            words = self._words(
+                work,
+                reference,
+                heard,
+                language,
+                cancel,
+                lambda fraction: report(StepKind.WORDS.value, fraction),
+                whole,
+            )
+            if whole:
+                report(StepKind.WORDS.value, 1.0)
+                done_in[StepKind.WORDS.value] += 1
         settled: set[int] = set()
         for number, finished in enumerate(work.finished):
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the
@@ -715,6 +806,11 @@ class SubtitlesStage:
                 # A re-split is made again when voice detection is installed or removed.
                 if step.kind is StepKind.RESPLIT and voice is not None:
                     inputs.append(voice)
+                # Both are made again with the words heard again, as when the speech-to-text model comes or goes; a
+                # re-split whose place does not use them reads none.
+                reads = step.kind is StepKind.SYNC or reads_words(step)
+                if reads and words is not None:
+                    inputs.append(words)
                 # A sync and a re-split pair by meaning, so each is made again where the meaning model comes or goes.
                 if (
                     step.kind in (StepKind.SYNC, StepKind.RESPLIT)
@@ -735,6 +831,7 @@ class SubtitlesStage:
                     speech=heard if step.kind is StepKind.SYNC else voice if step.kind is StepKind.RESPLIT else None,
                     frame_rate=work.frame_rate if step.kind is StepKind.SYNC else None,
                     captions=captions if step.kind is StepKind.SYNC else None,
+                    words=words if reads else None,
                 )
                 if failed := run(given, inputs, step.kind.value):
                     return StepResult(False, failed)
@@ -843,6 +940,7 @@ def pipeline(
     edits: EditsOf | None = None,
     silero: SileroVad | None = None,
     meaning: Path | None = None,
+    speech: Path | None = None,
 ) -> tuple[Stage, ...]:
     """The stages in the order they run. A stage whose program is missing is left out, so its features are off
     and nothing else; a new stage is one more entry here. On a file Mux remuxes it writes the header as well and
@@ -855,7 +953,8 @@ def pipeline(
     `sync_programs` are the executables found, by dependency id, of the sync engines that run a program. `edits` gives
     the plans the user's work on each finished subtitle. `silero` is the loaded voice detector, whose map the syncs'
     holes and checks read on any track; without it they read the energy map of a centre channel. `meaning` is the folder
-    of the meaning model's bundle, with which the syncs pair lines by meaning first."""
+    of the meaning model's bundle, with which the syncs pair lines by meaning first. `speech` is the folder of the
+    speech-to-text model's bundle, with which the words said in a video are heard."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
@@ -866,8 +965,23 @@ def pipeline(
     reader = (
         captions_runner(ffmpeg, tesseract) if ffmpeg is not None and tesseract is not None and runners is None else None
     )
+    hears = (
+        words_runner(ffmpeg, speech_opener(speech))
+        if ffmpeg is not None and speech is not None and runners is None
+        else None
+    )
     subtitles = SubtitlesStage(
-        results, engines, cleanup, models, syncs, ai, tesseract=tesseract, edits=edits, meaning=model, captions=reader
+        results,
+        engines,
+        cleanup,
+        models,
+        syncs,
+        ai,
+        tesseract=tesseract,
+        edits=edits,
+        meaning=model,
+        captions=reader,
+        speech=hears,
     )
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:

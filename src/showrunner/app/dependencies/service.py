@@ -22,6 +22,8 @@ from showrunner.tools.probe import Programs, probe
 from showrunner.tools.process import open_with_shell
 from showrunner.tools.silero import SileroError, SileroVad
 from showrunner.tools.silero import load as load_silero
+from showrunner.tools.speech import SpeechError
+from showrunner.tools.speech import libraries as speech_libraries
 
 
 def user_path(spec_id: str) -> Path | None:
@@ -67,16 +69,19 @@ def bundle(spec: DependencySpec) -> DependencyStatus:
         return replace(found, state=State.BROKEN, detail=problem)
     try:
         _check_bundle(spec.id, folder)
-    except (SileroError, MeaningError) as error:
+    except (SileroError, MeaningError, SpeechError) as error:
         return replace(found, state=State.BROKEN, detail=str(error))
     return found
 
 
 def _check_bundle(spec_id: str, folder: Path) -> None:
     """Raises where the bundle does not run. Silero is loaded whole: small, and kept for the jobs. The meaning model
-    costs about 400 MB opened, so only its libraries are imported here; a job opens it when it needs it."""
+    costs about 400 MB opened, and the speech-to-text model more, so only their libraries are imported here; a job
+    opens one when it needs it."""
     if spec_id == "meaning":
         meaning_libraries(folder)
+    elif spec_id == "speech":
+        speech_libraries(folder)
     else:
         load_silero(folder)
 
@@ -180,6 +185,14 @@ def silero_from(statuses: dict[str, DependencyStatus]) -> SileroVad | None:
 def meaning_from(statuses: dict[str, DependencyStatus]) -> Path | None:
     """The folder of the meaning model's bundle where it was found; None where it is missing or does not run."""
     status = statuses.get("meaning")
+    if status is None or status.state is not State.FOUND or status.path is None:
+        return None
+    return status.path.parent
+
+
+def speech_from(statuses: dict[str, DependencyStatus]) -> Path | None:
+    """The folder of the speech-to-text model's bundle where it was found; None where it is missing or does not run."""
+    status = statuses.get("speech")
     if status is None or status.state is not State.FOUND or status.path is None:
         return None
     return status.path.parent

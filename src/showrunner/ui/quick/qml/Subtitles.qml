@@ -455,71 +455,89 @@ Item {
                                 Repeater {
                                     model: (row.modelData.settings ?? []).length
 
-                                    delegate: Row {
+                                    // A setting may say under its choice why one of them cannot be had yet.
+                                    delegate: Column {
                                         id: setting
 
                                         required property int index
                                         readonly property var modelData: row.modelData.settings[index]
 
-                                        // One height for fields and choices alike, so a line's labels share a centre.
-                                        height: Math.max(implicitHeight, Theme.row_lg)
-                                        spacing: Theme.space_sm
+                                        Row {
+                                            // One height for fields and choices alike, so a line's labels share a centre.
+                                            height: Math.max(implicitHeight, Theme.row_lg)
+                                            spacing: Theme.space_sm
+
+                                            UiText {
+                                                id: settingLabel
+
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: setting.modelData.label
+                                                color: Theme.muted
+                                                font.pixelSize: Theme.text_sm
+
+                                                HoverHandler {
+                                                    id: labelHover
+                                                }
+
+                                                Tip {
+                                                    visible: labelHover.hovered && text !== ""
+                                                    text: setting.modelData.tip ?? ""
+                                                }
+                                            }
+
+                                            InputField {
+                                                objectName: "syncSetting_" + setting.modelData.key
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: setting.modelData.choices === undefined
+                                                implicitWidth: Theme.matrix_label
+                                                mono: true
+                                                label: setting.modelData.label
+                                                hoverEnabled: true
+                                                Accessible.description: setting.modelData.tip ?? ""
+                                                placeholderText: setting.modelData.placeholder
+                                                text: setting.modelData.value
+                                                enabled: !app.locked
+                                                // The view decides what is taken (a number, "." or ","); the field shows
+                                                // its answer again, so a refused entry does not stay on screen.
+                                                onEditingFinished: {
+                                                    app.set_setting(setting.modelData.key, text)
+                                                    text = Qt.binding(() => setting.modelData.value)
+                                                }
+
+                                                Tip {
+                                                    visible: parent.hovered && !parent.activeFocus && text !== ""
+                                                    text: setting.modelData.tip ?? ""
+                                                }
+                                            }
+
+                                            Segmented {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                visible: setting.modelData.choices !== undefined
+                                                model: setting.modelData.choices ?? []
+                                                current: setting.modelData.current ?? ""
+                                                name: setting.modelData.label
+                                                onPicked: key => app.set_setting(setting.modelData.key, key)
+                                                onGetAsked: program => app.get_program(program)
+                                            }
+
+                                            PlaceMark {
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                choice: setting.modelData.mark
+                                                color: choice.over ? Theme.control : Theme.muted
+                                                font.pixelSize: Theme.text_sm
+                                            }
+                                        }
 
                                         UiText {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: setting.modelData.label
+                                            objectName: "settingNote_" + setting.modelData.key
+                                            visible: text !== ""
+                                            leftPadding: settingLabel.width + Theme.space_sm
+                                            textFormat: Text.StyledText
+                                            text: setting.modelData.note ?? ""
                                             color: Theme.muted
+                                            linkColor: Theme.control
                                             font.pixelSize: Theme.text_sm
-
-                                            HoverHandler {
-                                                id: labelHover
-                                            }
-
-                                            Tip {
-                                                visible: labelHover.hovered && text !== ""
-                                                text: setting.modelData.tip ?? ""
-                                            }
-                                        }
-
-                                        InputField {
-                                            objectName: "syncSetting_" + setting.modelData.key
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            visible: setting.modelData.choices === undefined
-                                            implicitWidth: Theme.matrix_label
-                                            mono: true
-                                            label: setting.modelData.label
-                                            hoverEnabled: true
-                                            Accessible.description: setting.modelData.tip ?? ""
-                                            placeholderText: setting.modelData.placeholder
-                                            text: setting.modelData.value
-                                            enabled: !app.locked
-                                            // The view decides what is taken (a number, "." or ","); the field shows
-                                            // its answer again, so a refused entry does not stay on screen.
-                                            onEditingFinished: {
-                                                app.set_setting(setting.modelData.key, text)
-                                                text = Qt.binding(() => setting.modelData.value)
-                                            }
-
-                                            Tip {
-                                                visible: parent.hovered && !parent.activeFocus && text !== ""
-                                                text: setting.modelData.tip ?? ""
-                                            }
-                                        }
-
-                                        Segmented {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            visible: setting.modelData.choices !== undefined
-                                            model: setting.modelData.choices ?? []
-                                            current: setting.modelData.current ?? ""
-                                            name: setting.modelData.label
-                                            onPicked: key => app.set_setting(setting.modelData.key, key)
-                                        }
-
-                                        PlaceMark {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            choice: setting.modelData.mark
-                                            color: choice.over ? Theme.control : Theme.muted
-                                            font.pixelSize: Theme.text_sm
+                                            onLinkActivated: link => app.get_program(link)
                                         }
                                     }
                                 }

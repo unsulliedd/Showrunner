@@ -40,7 +40,7 @@ def test_the_window_checks_every_dependency_a_job_can_read(monkeypatch: pytest.M
     checked: dict[str, Any] = found.check_shown()
     # A dependency added to the registry is checked unless it is named as one no job reads.
     assert checked.keys() == {spec.id for spec in SPECS} - found.NOT_PLANNED
-    assert {"tesseract", "alass", "lapse", "silero", "meaning"} <= checked.keys()
+    assert {"tesseract", "alass", "lapse", "silero", "meaning", "speech"} <= checked.keys()
     assert {spec.id for spec in SPECS} >= found.NOT_PLANNED
 
 

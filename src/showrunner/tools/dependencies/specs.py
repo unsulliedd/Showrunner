@@ -23,6 +23,7 @@ class Feature(StrEnum):
     PLAYER = "player"
     VOICE_DETECTION = "voice_detection"
     MEANING_ANCHORS = "meaning_anchors"
+    SPEECH_TO_TEXT = "speech_to_text"
 
 
 class Archive(StrEnum):
@@ -209,6 +210,88 @@ MEANING_FILES = PinnedFiles(
     ),
 )
 
+# Whisper small (MIT), as converted for CTranslate2 by Systran, the makers of faster-whisper, at a fixed commit: the
+# model measured on real files, run on the processor. CTranslate2 4.9.3 (MIT) is a wheel per Python version and system;
+# the bundle carries its own copy of tokenizers, so it never depends on the meaning bundle.
+_WHISPER = "https://huggingface.co/Systran/faster-whisper-small/resolve/536b0662742c02347bc0e980a01041f333bce120/"
+SPEECH_MODEL = PinnedFile(
+    f"{_WHISPER}model.bin",
+    "model.bin",
+    483_546_902,
+    "3e305921506d8872816023e4c273e75d2419fb89b24da97b4fe7bce14170d671",
+)
+_WHISPER_FILES = (
+    SPEECH_MODEL,
+    PinnedFile(
+        f"{_WHISPER}config.json",
+        "config.json",
+        2_370,
+        "b55496ac7940a7ae47d2c01eab40edfd8701feec1229d9cce3b40014383fb828",
+    ),
+    PinnedFile(
+        f"{_WHISPER}tokenizer.json",
+        "tokenizer.json",
+        2_203_239,
+        "fb7b63191e9bb045082c79fd742a3106a12c99513ab30df4a0d47fa6cb6fd0ab",
+    ),
+    PinnedFile(
+        f"{_WHISPER}vocabulary.txt",
+        "vocabulary.txt",
+        459_861,
+        "34ce3fe1c5041027b3f8d42912270993f986dbc4bb34cf27f951e34a1e453913",
+    ),
+)
+_CTRANSLATE2 = {
+    "cp312-win_amd64": (
+        "59/2c/2079a18c96ab6dd3302da35255dfe396c2c9edd3f944fb313e3e79e773ac",
+        23_111_362,
+        "0178e9b98744e2ee9e4cfe470b91dc28a83720e9f52fdb7c26bc5356cd341316",
+    ),
+    "cp313-win_amd64": (
+        "05/05/bb0ea7944121f9d5731958ba7ea882c0ae03c1d54e181dbeaf03b72dc7f1",
+        23_111_481,
+        "09aa8b2d1f910c7653496a4e1ab4b4f7ffa9b882715b3d41497db241b6389e43",
+    ),
+    "cp314-win_amd64": (
+        "39/ee/df49c61cc19c7ddf64501df1d65e6242463721330b75e9735122746c169f",
+        23_397_856,
+        "ed1d14a7ccdedcb2776b2e6a12753adb20daa48e971f4cb382e1848b5b1e9bcd",
+    ),
+    "cp312-manylinux_2_28_x86_64": (
+        "2f/70/66b3bc44bf3fdd95ff8a18f0017f5f3f6848539d10f3858e3f1a7a307f9b",
+        28_291_053,
+        "5a3661832b11b4b3adbd3c99af565d8bc0f32413492b6616d62f0c9bd30c359a",
+    ),
+    "cp313-manylinux_2_28_x86_64": (
+        "58/41/83ec604ad72bd9e5a3758b77723f3245350d4c32a1ea4a4bad2d440d63c2",
+        28_293_157,
+        "3a6b17cf1f2a292dc5cad008f3df0fe030d71598ddb5ea4584a7de49740d78ac",
+    ),
+    "cp314-manylinux_2_28_x86_64": (
+        "1f/2b/c5e252c9c37196f6ea350f7b7e7531c38d1e0f65b8af0926bc8ba6b38cc3",
+        28_294_623,
+        "805a9255944e0228d1efc76a2bc83b38ab60518ea85ec388732a5341e0bf75a7",
+    ),
+}
+
+
+def _ctranslate2(tag: str, folder: str, size: int, sha256: str) -> PinnedFile:
+    python, system = tag.split("-", 1)
+    if system.startswith("manylinux"):
+        system = "manylinux_2_27_x86_64.manylinux_2_28_x86_64"
+    name = f"ctranslate2-4.9.3-{python}-{python}-{system}.whl"
+    return PinnedFile(f"{_WHEELS}{folder}/{name}", name, size, sha256)
+
+
+SPEECH_FILES = PinnedFiles(
+    "",
+    "4.9.3",
+    tuple(
+        (tag, (_ctranslate2(tag, *wheel), _TOKENIZERS[tag.split("-", 1)[1]], *_WHISPER_FILES))
+        for tag, wheel in _CTRANSLATE2.items()
+    ),
+)
+
 SPECS: tuple[DependencySpec, ...] = (
     DependencySpec(
         id="mkvtoolnix",
@@ -346,6 +429,16 @@ SPECS: tuple[DependencySpec, ...] = (
         official_url="https://huggingface.co/intfloat/multilingual-e5-small",
         source=MEANING_FILES,
         features=(Feature.MEANING_ANCHORS,),
+    ),
+    DependencySpec(
+        id="speech",
+        executables=(SPEECH_MODEL.name,),
+        version_args=None,
+        version_pattern=None,
+        min_version=None,
+        official_url="https://huggingface.co/Systran/faster-whisper-small",
+        source=SPEECH_FILES,
+        features=(Feature.SPEECH_TO_TEXT,),
     ),
 )
 

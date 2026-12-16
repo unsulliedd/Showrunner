@@ -3,6 +3,7 @@ asks for while it runs."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,6 +22,7 @@ from showrunner.stages.subtitles import (
     SubtitlePlan,
     SyncEngine,
 )
+from showrunner.stages.subtitles.heard import write_report as write_heard
 from showrunner.stages.subtitles.resplit_ai import ResplitReport, write_report
 from showrunner.ui.quick import preview
 from showrunner.ui.quick.jobs import resplit_text, window_text
@@ -70,3 +72,34 @@ def test_a_running_resplit_with_ai_says_which_window_it_asks_for(store: ResultSt
     assert window_text(work, "resplit") == "window 5 of 14"
     # The translation's window is another report.
     assert window_text(work, "translate") == ""
+
+
+def test_a_resplit_says_how_many_lines_started_on_the_heard_words_or_why_none_did(store: ResultStore) -> None:
+    work, finished = plan(Step(StepKind.RESPLIT, way=Lines.BY_TIMING))
+    starts = Step(StepKind.STARTS, settings=(("audio", "0"), ("channels", "6")))
+    heard = replace(work, reference=replace(work.reference, starts=starts, words=True))
+    output = store.output(heard, finished, 1)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    write_heard(output, 96)
+    assert resplit_text(heard) == ["Turkish subtitle: re-split by timing · started on the heard words: 96 lines"]
+    assert preview.heard_note(heard, finished) == ("started on the heard words: 96 lines", "faint")
+    write_heard(output, failed="model.bin is missing")
+    assert preview.heard_note(heard, finished) == (
+        "not on the heard words: the speech-to-text model could not be opened (model.bin is missing). It tries again "
+        "on the next run.",
+        "danger",
+    )
+    # Starts moved without the model: the line says so, for Get it to fetch it.
+    missing = replace(work, reference=replace(work.reference, starts=starts))
+    assert preview.words_missing(missing, finished.steps[1])
+    assert resplit_text(missing) == [
+        "Turkish subtitle: re-split by timing · not on the heard words: the speech-to-text model is not installed"
+    ]
+    # Starts kept as they are: nothing is said of the words.
+    assert not preview.words_missing(work, finished.steps[1])
+    # The place does not use the heard words: nothing is said of them either.
+    off = Step(StepKind.RESPLIT, settings=(("timing.heard", "off"),), way=Lines.BY_TIMING)
+    assert not preview.words_missing(missing, off)
+    assert resplit_text(replace(missing, finished=(replace(finished, steps=(SYNC, off)),))) == [
+        "Turkish subtitle: re-split by timing"
+    ]

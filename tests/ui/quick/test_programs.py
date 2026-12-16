@@ -282,3 +282,25 @@ def test_the_meaning_row_names_its_libraries_and_asks_with_no_version(
         "and install it into Showrunner's tools folder?"
     )
     programs.answer(False)
+
+
+def test_the_speech_row_names_whisper_and_its_libraries(
+    qapp: QApplication, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = SPEC_BY_ID["speech"]
+    monkeypatch.setattr(programs_module, "system_tag", lambda: "cp314-win_amd64")
+    model = Path("tools") / "speech" / "model.bin"
+    missing = row(spec, DependencyStatus(spec.id, State.MISSING), False)
+    assert (missing["name"], missing["downloadable"], missing["locatable"]) == ("Speech to text", True, False)
+    assert missing["unlocks"] == (
+        "Turns on: hearing the reference's words with their times, so re-split starts lines where their words are "
+        "said, and lines in a foreign-language stretch land on what is said there"
+    )
+    found = row(spec, DependencyStatus(spec.id, State.FOUND, model, Location.TOOLS, ""), False)
+    assert found["details"] == [
+        "Whisper small with CTranslate2 4.9.3 and tokenizers 0.23.3 · Installed by Showrunner",
+        str(model.parent),
+    ]
+    assert not found["downloadable"]
+    # Every system it is pinned for has its wheel of CTranslate2, tokenizers and the model's four files.
+    assert all(len(files) == 6 for _, files in spec.source.files)

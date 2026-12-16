@@ -27,13 +27,16 @@ from typing import TYPE_CHECKING, ClassVar
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles.anchors import Embed
+from showrunner.stages.subtitles.heard import started
+from showrunner.stages.subtitles.heard import write_report as write_heard_report
 from showrunner.stages.subtitles.options import KEEP, SOUNDS, Lines
 from showrunner.stages.subtitles.prompt import RETRY_TEMPERATURE, TEMPERATURE, numbered
-from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words, unmarked
+from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words, unmarked, wordless
 from showrunner.stages.subtitles.sync import uses_meaning
 from showrunner.stages.subtitles.timing import Timing
 from showrunner.stages.subtitles.translate import window_settings
 from showrunner.stages.subtitles.windows import Window, run_windows, split
+from showrunner.stages.subtitles.words import read_heard
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.tools.ai import AiError, Backend, ChatAnswer, ChatRequest, ErrorKind, Message, Role
 from showrunner.tools.meaning import MeaningError, MeaningModel
@@ -99,13 +102,20 @@ def resplit_runner(backend: Callable[[], Backend], meaning: Callable[[], Meaning
         keep_sounds = settings.get(SOUNDS) == KEEP
         covered = uses_meaning(work.language, work.reference_language)
         embed = _embed(meaning, cancel) if meaning is not None and covered else None
-        layout = by_timing(
-            lines, read_cues(work.reference, work.reference_language), Tuning.read(settings), keep_sounds, embed
-        )
+        reference = read_cues(work.reference, work.reference_language)
+        heard = read_heard(work.words)
+        moved: frozenset[float] = frozenset()
+        if heard is not None and not heard.failed:
+            begun = started(reference, heard.words, [wordless(cue.text) for cue in reference])
+            reference = list(begun.cues)
+            moved = frozenset(reference[index].start for index in begun.moved)
+        layout = by_timing(lines, reference, Tuning.read(settings), keep_sounds, embed)
         if work.step.way is Lines.WITH_AI and layout.slots():
             layout = _with_ai(layout, work, _UntilGone(backend()), cancel)
         voice = work.speech.read_bytes() if work.speech is not None else None
         result = layout.cues(voice, Timing.of(settings))
+        if heard is not None:
+            write_heard_report(work.output, sum(cue.start in moved for cue in result), heard.failed)
         # Never written with a word lost or moved; the step fails instead and the subtitle stays as it was synced.
         if _words(result) != _words(lines):
             raise ValueError(f"re-split changed the words of {work.source.name}")

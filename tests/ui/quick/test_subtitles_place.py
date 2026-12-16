@@ -436,7 +436,13 @@ def test_the_lines_row_shows_the_chosen_way_s_settings_by_place(
     controller.select(season.parent())
     assert row(controller, "lines")["settings"] == []  # as they are: nothing to set
     controller.set_subtitle_choice("lines", "resplit")
-    timing = ["timing.longest_line", "timing.two_lines_from", "timing.smallest_overlap", "timing.punctuation"]
+    timing = [
+        "timing.longest_line",
+        "timing.two_lines_from",
+        "timing.smallest_overlap",
+        "timing.punctuation",
+        "timing.heard",
+    ]
     assert list(lines_fields(controller)) == timing
     shown = lines_fields(controller)
     assert (shown["timing.longest_line"]["placeholder"], shown["timing.longest_line"]["label"]) == (
@@ -465,6 +471,53 @@ def test_the_lines_row_shows_the_chosen_way_s_settings_by_place(
     controller.set_setting("timing.longest_line", "50")
     controller.follow_subtitles("lines")
     assert lines_fields(controller)["timing.longest_line"]["own"] is False
+
+
+def test_heard_words_reach_the_season_which_can_take_use_back(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    season = controller.tree.index_of(str(library.items[2].file.path)).parent()
+    controller.select(season.parent())
+    controller.set_subtitle_choice("lines", "resplit")
+    heard = lines_fields(controller)["timing.heard"]
+    assert (heard["label"], [c["key"] for c in heard["choices"]], heard["current"]) == (
+        "Heard words",
+        ["use", "off"],
+        "use",
+    )
+    assert [c["label"] for c in heard["choices"]] == ["Use", "Don't use"]
+    controller.set_setting("timing.heard", "off")
+    controller.select(season)
+    settle(controller, qtbot)
+    received = lines_fields(controller)["timing.heard"]
+    assert (received["current"], received["own"], received["mark"]["from"]) == ("off", False, "From the show")
+    # Use is a value of its own: the season takes it back over the show's Don't use.
+    controller.set_setting("timing.heard", "use")
+    own = lines_fields(controller)["timing.heard"]
+    assert (own["current"], own["own"], own["mark"]["over"]) == ("use", True, "Overrides the show")
+
+
+def test_heard_words_without_the_model_show_use_greyed_with_get_it(
+    engines: WindowController, library: Library, qtbot: QtBot
+) -> None:
+    controller = engines
+    open_season(controller, library, qtbot)
+    controller.set_subtitle_choice("lines", "resplit")
+    heard = lines_fields(controller)["timing.heard"]
+    use = heard["choices"][0]
+    assert (use["enabled"], use["get"]) == (False, "speech")
+    assert use["tip"] == "Speech to text is not installed. Click to get it."
+    assert heard["note"].startswith("Speech to text is not installed.")
+    assert 'href="speech"' in heard["note"]
+    assert "enabled" not in heard["choices"][1]
+    found = DependencyStatus("speech", State.FOUND, Path("speech") / "model.bin")
+    controller.found._set_statuses({**program_statuses(), "speech": found})
+    settle(controller, qtbot)
+    heard = lines_fields(controller)["timing.heard"]
+    assert "enabled" not in heard["choices"][0]
+    assert "note" not in heard
 
 
 def test_an_engine_whose_program_is_missing_is_greyed_and_named(

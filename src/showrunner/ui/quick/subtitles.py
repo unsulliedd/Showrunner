@@ -18,7 +18,7 @@ from PySide6.QtCore import QObject, Signal, Slot
 from showrunner.app.ai import AI, default_model
 from showrunner.app.batches.batch import BatchKey
 from showrunner.app.batches.choices import TrackGroups, TrackSignature
-from showrunner.app.dependencies.service import ffmpeg_from, found_programs
+from showrunner.app.dependencies.service import ffmpeg_from, found_programs, speech_from
 from showrunner.app.jobs.hashing import stamp
 from showrunner.app.jobs.stages import sync_runners
 from showrunner.app.library.loader import BackgroundJob
@@ -48,6 +48,7 @@ from showrunner.stages.subtitles import (
     choose_reference,
     reference_files,
 )
+from showrunner.stages.subtitles.options import HEARD, HEARD_USE
 from showrunner.stages.subtitles.plan import AUDIO
 from showrunner.stages.subtitles.resplit import AI as AI_WAY
 from showrunner.stages.subtitles.resplit import accepts, resplit_settings
@@ -62,6 +63,7 @@ from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.languages import LanguagePicker
 from showrunner.ui.quick.preview import (
     NEEDS,
+    SPEECH_PROGRAM,
     VOICE_PROGRAM,
     ai_flagged,
     ai_model,
@@ -616,7 +618,18 @@ class SubtitleSettings(QObject):
                 # The AI way's window follows translation's in Settings where the place sets none.
                 setting = replace(setting, default=str(load_settings().value.translate_window))
             entries.append((full, setting, f"subtitles.lines.{full}"))
-        return self._setting_fields(key, "lines_settings", options.lines_settings, entries)
+        fields = self._setting_fields(key, "lines_settings", options.lines_settings, entries)
+        # Use is a value of its own, so a nearer place can take it back over the Don't use it receives.
+        heard = next(field for field in fields if field["key"] == HEARD)
+        heard["choices"][0]["key"] = HEARD_USE
+        heard["current"] = heard["current"] or HEARD_USE
+        statuses = self._workspace.statuses
+        if statuses is not None and speech_from(statuses) is None:
+            # Kept, so the place's choice works once the model comes; Use greyed, with the way to get it.
+            missing = tr("subtitles.lines.timing.heard.missing_get")
+            heard["choices"][0].update(enabled=False, get=SPEECH_PROGRAM, tip=missing)
+            heard["note"] = with_get(tr("subtitles.lines.timing.heard.missing"), SPEECH_PROGRAM)
+        return fields
 
     def _timing_settings(self, key: BatchKey, options: SubtitlesOptions) -> list[dict[str, Any]]:
         """The fields under the Timing row: the limits, the gap kept and the overlaps. An empty one leaves its part as

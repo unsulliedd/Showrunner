@@ -41,6 +41,7 @@ from showrunner.stages.subtitles import (
     StepKind,
     SubtitlePlan,
     checks_speech,
+    reads_words,
 )
 from showrunner.stages.subtitles.anchors import Anchors
 from showrunner.stages.subtitles.beside import numbered_of, reads_as_original, written_before
@@ -271,8 +272,10 @@ def sync_found(report: SyncReport, short: bool = False) -> str:
         found = tr("subtitles.sync.found.moved", offset=f"{report.offset:+.2f}")
     if report.captioned:
         found += separator + tr_plural("subtitles.sync.found.captioned", report.captioned)
-    if report.placed > report.captioned:
-        found += separator + tr_plural("subtitles.sync.found.placed", report.placed - report.captioned)
+    if report.heard:
+        found += separator + tr_plural("subtitles.sync.found.heard", report.heard)
+    if report.placed > report.captioned + report.heard:
+        found += separator + tr_plural("subtitles.sync.found.placed", report.placed - report.captioned - report.heard)
     if report.unchecked:
         spans = ", ".join(
             tr("subtitles.sync.found.span", start=clock(start), end=clock(end)) for start, end in report.unchecked
@@ -424,6 +427,8 @@ def speech_unchecked(plan: SubtitlePlan) -> str:
 
 # The program whose bundle checks the syncs on any track.
 VOICE_PROGRAM = "silero"
+# The program whose bundle hears the words a re-split starts lines on.
+SPEECH_PROGRAM = "speech"
 
 
 def with_get(text: str, spec_id: str) -> str:
@@ -520,6 +525,33 @@ def kept_resplit(
     """What the re-split with AI of the finished subtitle did when it last ran, or has done so far while it runs; None
     before it has run, or for one re-split by timing."""
     return (store or ResultStore(results_dir())).resplit_report(plan, finished)
+
+
+def words_missing(plan: SubtitlePlan, resplit: Step) -> bool:
+    """Whether the re-split `resplit` of the plan goes without the heard words for want of the speech-to-text model:
+    its place uses them and the text reference's starts move, but the words are not heard."""
+    reference = plan.reference
+    return (
+        reads_words(resplit)
+        and reference is not None
+        and reference.starts is not None
+        and (reference.track is not None or reference.paired is not None)
+        and not reference.words
+    )
+
+
+def heard_note(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultStore | None = None) -> tuple[str, str]:
+    """What the heard words did for the finished subtitle's re-split when it last ran, with its tone: the lines started
+    on them (faint), or why they could not be heard (danger); empty before it ran, or where it read no words."""
+    found = (store or ResultStore(results_dir())).heard_report(plan, finished)
+    if found is None:
+        return "", ""
+    moved, failed = found
+    if failed:
+        return tr("subtitles.resplit.found.words_failed", reason=failed), "danger"
+    if moved:
+        return tr_plural("subtitles.resplit.found.heard", moved), "faint"
+    return "", ""
 
 
 def kept_quality(
@@ -1056,8 +1088,15 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
         if work is not None and (resplit := resplit_step(finished)) is not None:
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
             found = resplit_found(resplit, kept_resplit(work, finished))
+            if missing := words_missing(work, resplit):
+                found += f" {tr('status.separator')} {tr('subtitles.resplit.found.no_words')}"
             sentence = tr("preview.subtitle.resplit", language=language, found=found)
-            rows.append({**_line("file", "", "", out), "label": tr("preview.detail.resplit"), "text": sentence})
+            line = {**_line("file", "", "", out), "label": tr("preview.detail.resplit"), "text": sentence}
+            if missing:
+                line["rich"] = with_get(sentence, SPEECH_PROGRAM)
+            else:
+                line["meaning"], line["meaningTone"] = heard_note(work, finished)
+            rows.append(line)
         if work is not None and (quality := kept_quality(work, finished)) is not None and quality.problems:
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
             key = (

@@ -35,6 +35,9 @@ class StepWork:
     speech: Path | None = None
     # For a sync: the captions burned into the picture in the reference's holes, as read; None where none were read.
     captions: Path | None = None
+    # For a sync and a re-split: the words heard in the video (`words.Heard`), which a re-split starts lines on and a
+    # sync lays the lines of a hole without captions on; None where they were not heard.
+    words: Path | None = None
     # For a sync: the video's frame rate, which tells which change to 25 frames a second a subtitle needs.
     frame_rate: float | None = None
     # Takes the fraction of the step done, from 0 to 1, for a step that takes long enough to show it.
