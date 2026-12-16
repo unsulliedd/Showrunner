@@ -86,8 +86,10 @@ def test_a_text_reference_or_text_like_the_kept_one_keeps_nothing(b: SimpleNames
 
 def test_beside_the_video_it_is_named_by_language_and_hearing_impaired_never_forced(b: SimpleNamespace) -> None:
     stem = "Show Name - S01E01"
+    # Chosen by the place, as Automatic never takes a forced track.
+    chosen = Reference(ReferenceKind.TRACK, TrackMatch(kind=KindTest.SUBTITLE))
     for output in (Output.REPLACE, Output.NEW_FILE):
-        options = replace(KEEP, output=output)
+        options = replace(KEEP, output=output, reference=chosen)
         for flags, name in ((TrackFlags(), f"{stem}.en.srt"), (TrackFlags(True, True, True), f"{stem}.en.sdh.srt")):
             item = episode(b, replace(pgs(2), flags=flags), paired=())
             (kept,) = plan_subtitles(item, options, TracksOptions()).finished

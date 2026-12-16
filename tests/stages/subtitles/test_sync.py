@@ -346,6 +346,30 @@ def test_the_lines_in_a_hole_are_found_on_a_subtitle_off_by_seconds() -> None:
     assert hole_lines(SPOKEN, HEARD, ()) == frozenset()
 
 
+@pytest.mark.parametrize(
+    ("reference", "offset", "review"),
+    [
+        (SPOKEN[20:21], 30.0, True),  # one line: the rest of the file is a hole, so no stretch is read
+        (SPOKEN[20:21], 0.1, False),  # nothing moved
+        (SPOKEN, -2.0, False),  # moved, and read on the speech
+    ],
+)
+def test_a_move_the_speech_check_read_nothing_of_needs_review(
+    tmp_path: Path, reference: list[Cue], offset: float, review: bool
+) -> None:
+    given = work(tmp_path, tmp_path / "reference.srt")
+    assert given.source is not None
+    assert given.reference is not None
+    write_cues(given.reference, reference)
+    write_cues(given.source, moved(SPOKEN, 2.0))
+    speech = tmp_path / "speech.map"
+    speech.write_bytes(HEARD)
+    run(Engine(outcome(offset)), replace(given, speech=speech))
+    report = read_report(given.output)
+    assert report is not None
+    assert (report.needs_review, report.off_speech) == (review, ())
+
+
 def test_a_line_in_a_hole_takes_the_shift_of_its_neighbours_and_lies_on_the_holes_speech() -> None:
     speech = speech_map((20.0, 22.0), (23.0, 24.0), length=40.0)
     cues = [Cue(5.0, 6.0, "a"), Cue(16.0, 17.0, "early"), Cue(19.5, 26.0, "long"), Cue(20.4, 21.4, "in")]

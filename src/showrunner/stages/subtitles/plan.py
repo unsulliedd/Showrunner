@@ -128,7 +128,6 @@ class Cannot(StrEnum):
     """Why a finished subtitle the place asks for cannot be made in a file."""
 
     NO_REFERENCE = "no-reference"  # a translation needs a subtitle to translate from
-    NO_TEXT_REFERENCE = "no-text-reference"  # re-split needs the reference's lines
     # Beside the video: a file of the name it would be written to lies there already, or another finished subtitle of
     # the file is written to it. Never overwritten.
     TARGET_EXISTS = "target-exists"
@@ -421,8 +420,9 @@ def plan_subtitles(
     limits = tuple(setting for setting in timing.settings() if setting[0] != OVERLAPS_KEY)
     resplit_timing = (*options.timing_settings(), *limits)
     # Against the audio there are no lines to re-split onto: the Lines row steps aside and its value waits, so the sync
-    # still runs rather than the whole subtitle being left out.
-    lines = Lines.AS_THEY_ARE if options.reference.kind is ReferenceKind.AUDIO else options.lines
+    # still runs rather than the whole subtitle being left out; so too where the file has no subtitle to work against.
+    audio = choose_reference(item, options, prefer, tracks.flags_from_names).track is None
+    lines = Lines.AS_THEY_ARE if audio else options.lines
     if sync and lines is Lines.WITH_AI:
         window = options.lines_settings.get("ai.window") or windowing[1][1]
         settings = tuple(sorted((*resplit_timing, *sounds, ("window", window))))
@@ -807,8 +807,6 @@ def _reasons(finished: FinishedSubtitle, reference: ReferenceTrack | None) -> tu
     reasons = []
     if StepKind.TRANSLATE in kinds and no_text:
         reasons.append(Cannot.NO_REFERENCE)
-    if StepKind.RESPLIT in kinds and no_text:
-        reasons.append(Cannot.NO_TEXT_REFERENCE)
     return tuple(reasons)
 
 
@@ -876,8 +874,9 @@ def choose_reference(
     """What a file's sync, re-split and translation work against: the place's choice where the file has a track or
     paired file of that group, else Automatic's. Automatic takes a text track in the `prefer` language, then a paired
     text file in it, then a picture track in it; then any text track, then any picture track. A paired file in another
-    language is never Automatic's. The flags a track's name implies count as set when `flags_from_names`, as in the
-    groups of the Tracks tab."""
+    language is never Automatic's, and neither is a forced track or file, whose few lines would pull a whole subtitle
+    onto them: where there is no other, the reference is the audio. The flags a track's name implies count as set when
+    `flags_from_names`, as in the groups of the Tracks tab."""
     chosen = options.reference
     if chosen.kind is ReferenceKind.AUDIO:
         return ReferenceTrack(None)
@@ -902,9 +901,12 @@ def choose_reference(
     def fits(track: Track) -> bool:
         return matches(preferred, track, flags_from_name=flags_from_names)
 
-    picture = [t for t in subtitles if t.codec == PGS]
-    text = [t for t in subtitles if _text(t)]
-    in_language = [t for t in (*text, *stand_ins, *picture) if fits(t)]
+    def whole(track: Track) -> bool:
+        return not (flags_with_name(track) if flags_from_names else track.flags).forced
+
+    picture = [t for t in subtitles if t.codec == PGS and whole(t)]
+    text = [t for t in subtitles if _text(t) and whole(t)]
+    in_language = [t for t in (*text, *filter(whole, stand_ins), *picture) if fits(t)]
     track = next(iter((*in_language, *text, *picture)), None)
     return found(track, fallback=chosen.kind is ReferenceKind.TRACK)
 

@@ -14,8 +14,17 @@ from showrunner.core.track import TrackKind
 from showrunner.stages.metadata import MetadataOptions, plan_metadata
 from showrunner.stages.mux import MuxOptions, MuxPlan, plan_mux, verify
 from showrunner.stages.mux import apply as module
-from showrunner.stages.subtitles import RuleSetUse, SubtitlesOptions, SyncEngine, Translate, Wanted, plan_subtitles
-from showrunner.stages.tracks import PairedFile, TracksOptions
+from showrunner.stages.subtitles import (
+    Reference,
+    ReferenceKind,
+    RuleSetUse,
+    SubtitlesOptions,
+    SyncEngine,
+    Translate,
+    Wanted,
+    plan_subtitles,
+)
+from showrunner.stages.tracks import KindTest, PairedFile, TrackMatch, TracksOptions
 from showrunner.tools.cleanit import RuleDef, RuleSet
 
 TURKISH = SubtitleFile(Path("Show Name - S01E01.tr.srt"), Language("tur"))
@@ -122,7 +131,9 @@ def test_a_kept_reference_goes_in_before_a_translation_flagged_as_its_picture_tr
         subtitle=SubtitleProperties(text_based=False),
     )
     video = b.item(b.video(0), b.audio(1), picture)
-    subtitles = SubtitlesOptions(languages={"de": Wanted.WANTED}, reference_settings={"text": "keep"})
+    # Chosen by the place, as Automatic never takes a forced track.
+    chosen = Reference(ReferenceKind.TRACK, TrackMatch(kind=KindTest.SUBTITLE))
+    subtitles = SubtitlesOptions(languages={"de": Wanted.WANTED}, reference=chosen, reference_settings={"text": "keep"})
     plan = planned(video, subtitles, TracksOptions())
     assert plan is not None
     kept, german = plan.tracks[-2:]

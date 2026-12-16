@@ -203,6 +203,8 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
     compared = () if parts else found.pairs_off_kept if in_sync else found.pairs_off
     pairs = tuple(stretch for stretch in compared if abs(stretch[2]) > OFF_PAIRS)
     doubt = not parts and (found.unsure or found.score < unsure_below)
+    # A reference with next to no lines makes the whole file a hole, which would leave any move unchecked.
+    unread = not in_sync and bool(found.unchecked) and not found.moved
     return SyncReport(
         found.engine,
         found.offset,
@@ -210,7 +212,7 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         found.score,
         found.shift,
         in_sync=in_sync,
-        needs_review=(doubt and not compared) or bool(off) or bool(pairs) or bool(unplaced),
+        needs_review=(doubt and not compared) or bool(off) or bool(pairs) or bool(unplaced) or unread,
         off_speech=off,
         accepted=found.accepted,
         placed=0 if in_sync else found.placed,

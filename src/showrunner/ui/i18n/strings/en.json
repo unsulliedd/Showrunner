@@ -1644,7 +1644,6 @@
   "subtitles.step.approve": "approve",
   "subtitles.step.next_to_existing": "next to the existing one",
   "subtitles.cannot.no-reference": "no subtitle to translate from",
-  "subtitles.cannot.no-text-reference": "no reference lines to re-split onto",
   "subtitles.cannot.target-exists": "a file of that name already lies beside the video",
   "subtitles.warning.cannot": "{language} subtitle cannot be made: {reason}",
   "subtitles.unavailable": "{step} is not available in this version yet",

@@ -7,7 +7,7 @@ from typing import Any
 
 from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
-from showrunner.core.track import SubtitleProperties, Track, TrackKind
+from showrunner.core.track import SubtitleProperties, Track, TrackFlags, TrackKind
 from showrunner.stages.subtitles import (
     AiModels,
     Approval,
@@ -27,6 +27,7 @@ from showrunner.stages.subtitles import (
     TimingFix,
     Translate,
     Wanted,
+    choose_reference,
 )
 from showrunner.stages.subtitles import plan_subtitles as _plan
 from showrunner.stages.subtitles.plan import glossary
@@ -237,6 +238,61 @@ def test_automatic_prefers_the_reference_language_then_text_over_pictures(b: Sim
     item = episode(b, spanish, english_pgs, paired=())
     assert plan_subtitles(item, options, TracksOptions()).reference.track == english_pgs
     assert plan_subtitles(item, options, TracksOptions(), prefer="fr").reference.track == spanish
+
+
+def test_automatic_never_takes_a_forced_track(b: SimpleNamespace) -> None:
+    signs, full = b.subtitle(2, forced=True), b.subtitle(3, language="spa")
+    item = episode(b, signs, full, paired=())
+    # Not even a forced one in the reference language before a full one in another.
+    assert choose_reference(item, SubtitlesOptions()).track == full
+
+
+def test_a_forced_flag_from_the_name_counts_where_names_imply_flags(b: SimpleNamespace) -> None:
+    signs, full = b.subtitle(2, "Forced"), b.subtitle(3)
+    item = episode(b, signs, full, paired=())
+    assert choose_reference(item, SubtitlesOptions(), flags_from_names=True).track == full
+    assert choose_reference(item, SubtitlesOptions(), flags_from_names=False).track == signs
+
+
+def test_a_forced_paired_file_is_not_automatics(b: SimpleNamespace) -> None:
+    signs = SubtitleFile(Path("Show Name - S01E01.en.forced.srt"), Language("eng"), forced=True)
+    full = b.subtitle(2, language="spa")
+    assert choose_reference(episode(b, full, paired=(signs,)), SubtitlesOptions()).track == full
+    assert choose_reference(episode(b, paired=(signs,)), SubtitlesOptions()).track is None
+
+
+def test_with_only_forced_subtitles_the_reference_is_the_audio(b: SimpleNamespace) -> None:
+    options = SubtitlesOptions(sync=SyncEngine.FFSUBSYNC)
+    item = episode(b, b.subtitle(2, forced=True), replace(pgs(3), flags=TrackFlags(forced=True)))
+    plan = plan_subtitles(item, options, ADD_TURKISH, syncs={SyncEngine.FFSUBSYNC: False})
+    assert plan.reference is None
+    # As for a file with no subtitle track: the sync is against the audio, which this engine cannot do.
+    assert [f.missing for f in plan.left_out] == [(StepKind.AUDIO,)]
+    plan = plan_subtitles(item, options, ADD_TURKISH)
+    assert plan.reference is not None
+    assert plan.reference.track is None
+    # The audio has no lines to re-split onto, so Split lines steps aside: the rest of the work still runs.
+    fixing = replace(options, cleanup=CLEAN, timing=TimingFix.FIX, timing_values={"shortest": "1.2"})
+    for lines in (Lines.BY_TIMING, Lines.WITH_AI):
+        split = plan_subtitles(item, replace(fixing, lines=lines), ADD_TURKISH)
+        assert split.cannot == ()
+        (finished,) = split.finished
+        assert [step.kind for step in finished.steps] == [StepKind.CLEAN, StepKind.SYNC, StepKind.TIMING]
+    # A translation has no text to work from, so it is still refused.
+    wanted = plan_subtitles(item, replace(options, languages={"de": Wanted.WANTED}), ADD_TURKISH)
+    assert [(f.source, f.cannot) for f in wanted.cannot] == [(Source.TRANSLATION, (Cannot.NO_REFERENCE,))]
+    # A file with no subtitle track at all is planned the same way.
+    bare = plan_subtitles(episode(b), replace(fixing, lines=Lines.BY_TIMING), ADD_TURKISH)
+    assert bare.cannot == ()
+    (finished,) = bare.finished
+    assert [step.kind for step in finished.steps] == [StepKind.CLEAN, StepKind.SYNC, StepKind.TIMING]
+
+
+def test_a_forced_track_the_place_chooses_is_the_reference(b: SimpleNamespace) -> None:
+    signs = b.subtitle(2, forced=True)
+    chosen = Reference(ReferenceKind.TRACK, TrackMatch(kind=KindTest.SUBTITLE, forced=FlagTest.SET))
+    found = choose_reference(episode(b, signs, b.subtitle(3), paired=()), SubtitlesOptions(reference=chosen))
+    assert (found.track, found.fallback) == (signs, False)
 
 
 def test_a_chosen_reference_group_falls_back_to_automatic_where_a_file_lacks_it(b: SimpleNamespace) -> None:
@@ -459,7 +515,6 @@ def test_a_picture_reference_needs_a_tesseract_model_for_its_language(b: SimpleN
 
 def test_a_chosen_group_is_matched_with_the_flags_the_place_reads_from_names(b: SimpleNamespace) -> None:
     from showrunner.app.batches.choices import TrackSignature
-    from showrunner.stages.subtitles import choose_reference
 
     named = replace(b.subtitle(2), name="SDH")  # named for the flag it does not carry
     item = episode(b, named, paired=())
