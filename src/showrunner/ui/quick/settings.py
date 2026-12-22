@@ -17,15 +17,18 @@ from PySide6.QtGui import QDesktopServices, QKeySequence
 from PySide6.QtWidgets import QFileDialog
 
 from showrunner import __version__
-from showrunner.app.ai import AI, default_model
+from showrunner.app.ai import AI, ServerState, default_model
 from showrunner.app.profiles.errors import ProfileError, ProfileExistsError
 from showrunner.app.settings.app_settings import Startup, load_settings, save_settings
 from showrunner.stages.mux.options import MuxOptions, Original, check_names
 from showrunner.stages.subtitles.options import SubtitlesOptions, bad_new_file_text
+from showrunner.tools.ai.models import AppModel
+from showrunner.tools.dependencies.detect import State
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.look import Look
-from showrunner.ui.quick.preview import backend_name
+from showrunner.ui.quick.preview import backend_name, model_name
 from showrunner.ui.quick.programs import Programs
+from showrunner.ui.quick.server import LLAMA_CPP, LlamaServerView, model_title
 
 if TYPE_CHECKING:
     from showrunner.ui.quick.window import WindowController
@@ -104,6 +107,23 @@ class Settings(QObject):
         self._window = window
         self.look = Look(parent=self)
         self.programs_view = Programs(parent=self)
+        self.server_view = LlamaServerView(
+            lambda: self.open("ai"),
+            lambda: window.found.check_ai(now=True),
+            lambda: window.found.server_ended(LLAMA_CPP),
+            parent=self,
+        )
+        window.found.own_server = self.server_view.status
+        window.found.own_download = lambda: self.server_view.downloading
+        self.server_view.changed.connect(window.found.programs_changed)  # the status bar while it loads
+        self.programs_view.statuses_changed.connect(self._take_llama_status)
+        self.programs_view.model_asked.connect(self._download_model)
+        self.server_view.changed.connect(self.changed)  # the Backend line says while the app's server starts
+        # Every answer of the AI servers, changed or not: an answer from before a stop no longer counts, and the
+        # servers' cards follow.
+        window.found.ai_answered.connect(self.server_view.changed)
+        window.found.ai_answered.connect(self._follow_servers)
+        window.found.ai_changed.connect(self.server_view.changed)
         self._picked = ""
         self._message = ""
         self._tone = "add"
@@ -130,6 +150,10 @@ class Settings(QObject):
     def programs(self) -> Programs:
         return self.programs_view
 
+    @Property(QObject, constant=True)
+    def server(self) -> LlamaServerView:
+        return self.server_view
+
     @Property("QVariantMap", constant=True)
     def keys(self) -> dict[str, str]:
         """The window's key sequences, for QML's `Shortcut` items."""
@@ -150,6 +174,7 @@ class Settings(QObject):
             self.programs_view.show(self.programs_view.focus)
         elif section == "ai":
             self.check_ai()
+            self.server_view.check()
 
     def get_program(self, spec_id: str) -> None:
         """A "Get it" somewhere in the window: open Programs on that program's row."""
@@ -194,32 +219,58 @@ class Settings(QObject):
 
     @Property("QVariantMap", notify=changed)
     def ai(self) -> dict[str, Any]:
-        """The backend in use and whether it answers, the others that answer to choose from, the model chosen for the
-        backend in use, and the ones installed there."""
+        """The backend picked and the one in use, whether it answers, every backend to pick from, the model used on
+        the backend in use, and the ones installed there to choose from."""
         status = AI.status()
         backend = backend_name()
+        preferred = AI.preferred()
+        picked = tr(f"dependency.{preferred}") if preferred else backend
         running = status is not None and status.running
         installed = list(status.models) if status is not None else []
         chosen = default_model()
-        if status is None:
+        llama = AI.backend.name == LLAMA_CPP
+        downloading = self.server_view.downloading_model()
+        if downloading is not None and not (running and llama):
+            # A llama.cpp server that answers (one started elsewhere) speaks for itself.
+            model = model_title(downloading)
+            if running:
+                state = tr("prefs.ai.state.downloading_instead", model=model, picked=picked, backend=backend)
+            else:
+                state = tr("prefs.ai.state.downloading", model=model, backend=tr(f"dependency.{LLAMA_CPP}"))
+        elif self.server_view.status().state is ServerState.STARTING and running and not llama:
+            # Another backend answers and stays in use until the app's own server has loaded its model.
+            state = tr("prefs.ai.state.starting_instead", starting=tr(f"dependency.{LLAMA_CPP}"), backend=backend)
+        elif self.server_view.status().state is ServerState.STARTING:
+            state = tr("prefs.ai.state.starting", backend=tr(f"dependency.{LLAMA_CPP}"))
+        elif status is None:
             state = tr("prefs.ai.state.checking", backend=backend)
+        elif running and preferred and preferred != AI.backend.name:
+            state = tr("prefs.ai.state.instead", picked=picked, backend=backend)
         elif running:
             state = tr_plural("prefs.ai.state.running", len(installed), backend=backend)
         else:
             state = tr("prefs.ai.state.stopped", backend=backend)
-        if not chosen:
+        if llama and not running:
+            model = tr("prefs.ai.model.from_server")
+        elif not chosen:
             model = tr("prefs.ai.model.none")
         elif running and chosen not in installed:
-            model = tr("prefs.ai.model.not_installed", model=chosen)
+            model = tr("prefs.ai.model.not_installed", model=model_name(chosen))
         else:
-            model = chosen
+            model = model_name(chosen)
         return {
-            "backend": backend,
-            # Offered only while more than one answers; with one, that one is used without asking.
-            "backends": [{"key": name, "text": tr(f"dependency.{name}"), "enabled": True} for name in AI.answering()],
+            "backend": picked,
+            "backends": [{"key": b.name, "text": tr(f"dependency.{b.name}"), "enabled": True} for b in AI.backends],
             "state": state,
             "model": model,
-            "models": [{"key": name, "text": name, "enabled": True} for name in installed],
+            # Under llama.cpp's Server block while another backend is used meanwhile: whose model the row shows.
+            "model_of": tr("prefs.ai.model.of", backend=backend, picked=picked)
+            if running and preferred and preferred != AI.backend.name
+            else "",
+            # A llama.cpp server serves the one model it was started with: nothing to choose.
+            "models": []
+            if llama and len(installed) == 1
+            else [{"key": name, "text": model_name(name), "enabled": True} for name in installed],
             "empty": tr("prefs.ai.model.empty", backend=backend) if running and not installed else "",
         }
 
@@ -233,7 +284,8 @@ class Settings(QObject):
 
     @Slot(str)
     def set_ai_backend(self, name: str) -> None:
-        """The backend used while more than one answers; the status bar and the plans follow it at once."""
+        """The backend used whenever it answers; while it does not, one that answers is used meanwhile. The status bar
+        and the plans follow it at once."""
         self._remember(ai_backend=name)
         AI.choose()
         self._window.found.ai_changed.emit()
@@ -243,6 +295,21 @@ class Settings(QObject):
     @Slot()
     def check_ai(self) -> None:
         self._window.found.check_ai(now=True)
+
+    def _download_model(self, model: AppModel) -> None:
+        """The model ticked in llama.cpp's download question, now that the program is in: downloaded without a second
+        question, and nothing starts by itself."""
+        self.server_view.download(model, then_start=False)
+
+    def _follow_servers(self) -> None:
+        self.programs_view.follow_servers(AI.answering())
+
+    def _take_llama_status(self) -> None:
+        """Programs checked llama.cpp: whether its program is found, for the Server block and the Start offers."""
+        status = self.programs_view.statuses.get(LLAMA_CPP)
+        if status is not None:
+            found = status.path is not None and status.state in (State.FOUND, State.OUTDATED, State.STOPPED)
+            self.server_view.take_status(found)
 
     # Profiles
 

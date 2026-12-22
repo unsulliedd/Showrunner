@@ -334,8 +334,8 @@ SIZES: dict[str, int] = {
     "matrix_column": 82,  # a track chip's least width in an Overview row
     "matrix_header": 166,  # the matrix's column headers with their toggles and where their choice comes from
     "track_card": 64,  # a movie's track card
-    "settings_width": 920,  # the Settings dialog
-    "settings_height": 660,
+    "settings_width": 1120,  # the Settings dialog
+    "settings_height": 800,
     "settings_rail_below": 1200,  # a window narrower than this shows the section list as a rail of icons
     "toggle_width": 34,  # an on/off switch
     "palette_width": 560,  # the command palette

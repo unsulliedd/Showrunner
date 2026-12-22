@@ -429,13 +429,31 @@ Item {
                             }
 
                             UiText {
+                                readonly property bool start: row.modelData.server === true
+                                                              && app.settings.server.offer !== ""
+
                                 objectName: "subtitleNote_" + row.modelData.key
                                 Layout.fillWidth: true
                                 Layout.leftMargin: Theme.matrix_label + Theme.space_md
                                 visible: text !== ""
-                                text: row.modelData.note ?? ""
+                                // A note that the llama.cpp server is not running carries its Start as a link, or says
+                                // its model is downloading; other notes stay plain text.
+                                textFormat: start ? Text.StyledText : Text.PlainText
+                                text: start
+                                      ? Strings.f("subtitles.needs.ai_start", {
+                                                      note: row.modelData.note,
+                                                      start: app.settings.server.offer
+                                                  })
+                                      : row.modelData.server === true && app.settings.server.downloading !== ""
+                                        ? Strings.f("subtitles.needs.ai_downloading", {
+                                                        note: row.modelData.note,
+                                                        downloading: app.settings.server.downloading
+                                                    })
+                                        : row.modelData.note ?? ""
                                 color: Theme.change
+                                linkColor: Theme.control
                                 font.pixelSize: Theme.text_sm
+                                onLinkActivated: link => app.settings.server.start()
                                 wrapMode: Text.WordWrap
                                 elide: Text.ElideNone
                             }

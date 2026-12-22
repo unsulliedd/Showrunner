@@ -13,9 +13,10 @@ import html
 from collections import Counter
 from collections.abc import Mapping, Sequence, Set
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from showrunner.app.ai import AI
+from showrunner.app.ai.models import app_model
 from showrunner.app.batches.batch import Media
 from showrunner.app.jobs.blocked import StageBlock, blocked_stages
 from showrunner.app.jobs.counts import file_parts, ruled_flags
@@ -55,6 +56,7 @@ from showrunner.stages.tracks import NO_LANGUAGE, TrackPlan, TracksOptions, is_p
 from showrunner.tools.mkvtoolnix.propedit import Property
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.names import blocked_lines
+from showrunner.ui.quick.server import model_title
 from showrunner.ui.quick.tracks import (
     KINDS,
     BatchView,
@@ -499,7 +501,7 @@ def translation_found(report: TranslateReport) -> str:
     review. Empty while it runs."""
     if not report.finished:
         return ""
-    found = tr("subtitles.translate.found.done", model=report.model)
+    found = tr("subtitles.translate.found.done", model=model_name(report.model))
     return f"{found} {tr('status.separator')} {review_text}" if (review_text := fell_back_text(report)) else found
 
 
@@ -608,7 +610,7 @@ def resplit_found(step: Step, report: ResplitReport | None) -> str:
     """Which way the re-split went: by timing; or with the model, and the windows that went by timing, once it ran."""
     if step.way is not Lines.WITH_AI:
         return tr("subtitles.resplit.found.timing")
-    found = tr("subtitles.resplit.found.ai", model=step.model)
+    found = tr("subtitles.resplit.found.ai", model=model_name(step.model))
     if report is None or not report.finished or not report.by_timing:
         return found
     if len(report.by_timing) == report.windows:
@@ -713,6 +715,16 @@ def backend_name() -> str:
     return tr("common.list_or", list=tr("common.list_separator").join(rest), last=last) if rest else last
 
 
+def model_name(model: str) -> str:
+    """A model as the window names it: a llama.cpp server names its model by the file's path, shown by its name, or by
+    the app model's own name where the file is one the app brought. What the plans are keyed by stays the path."""
+    if not model.lower().endswith(".gguf"):
+        return model
+    if (known := app_model(Path(model))) is not None:
+        return model_title(known)
+    return PureWindowsPath(model).name
+
+
 def left_out(files: Sequence[FilePreview]) -> dict[tuple[str, str], int]:
     """How many finished subtitles the files' plans leave out for work this version cannot do, by the main phase each
     misses and, for a model that is not installed, by the model."""
@@ -735,7 +747,7 @@ def unavailable_text(phase: str, count: int, model: str = "") -> str:
     """ "Sync is not available in this version yet, so 9 subtitles are left out." A phase that needs a program, the AI
     server or a model says which."""
     if phase in NEEDS:
-        return tr_plural(f"preview.subtitles.needs.{phase}", count, backend=backend_name(), model=model)
+        return tr_plural(f"preview.subtitles.needs.{phase}", count, backend=backend_name(), model=model_name(model))
     return tr_plural("preview.subtitles.unavailable", count, step=tr(f"jobs.phase.{phase}"))
 
 
@@ -823,6 +835,8 @@ def _group(
         "note": note,
         "problems": problems,
         "program": given.mkvtoolnix_missing,
+        # Some subtitles are left out because no AI server answers: the view offers the llama.cpp server's Start.
+        "server": group is ChangeGroup.SUBTITLES and any(phase == "ai" for phase, _model in left_out(given.full)),
     }
     if group is ChangeGroup.TRACKS:
         card["original"] = given.mux.original.value
@@ -1064,7 +1078,7 @@ def _subtitle_lines(file: FilePreview | None, out: bool) -> list[dict[str, objec
     for number, finished in enumerate(work.finished if work is not None else ()):
         if work is not None and (model := translate_model(finished)):
             language = finished.language.name if finished.language is not None else tr("tracks.no_language")
-            sentence = tr("preview.subtitle.translate", language=language, model=model)
+            sentence = tr("preview.subtitle.translate", language=language, model=model_name(model))
             if (translated := kept_translation(work, finished)) is not None and (found := fell_back_text(translated)):
                 sentence += f" {tr('status.separator')} {found}"
             rows.append({**_line("file", "", "", out), "label": tr("preview.detail.translate"), "text": sentence})

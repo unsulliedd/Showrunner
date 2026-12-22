@@ -256,6 +256,29 @@ ApplicationWindow {
         onAccepted: app.discard_changes()
     }
 
+    // The download of llama.cpp's model, asked over whichever page asked for it (the AI models page, the Subtitles tab,
+    // Preview); or why it cannot begin. Opened by Python's question, answered back to it.
+    ConfirmPopup {
+        id: modelQuestion
+
+        objectName: "modelQuestion"
+        heading: app.settings.server.question.title || ""
+        text: app.settings.server.question.text || ""
+        yes: app.settings.server.question.yes || ""
+        no: app.settings.server.question.no || Strings.t("common.cancel")
+        onAccepted: app.settings.server.answer(true)
+        onRejected: app.settings.server.answer(false)
+    }
+
+    Connections {
+        target: app.settings.server
+
+        function onChanged() {
+            if (app.settings.server.question.title !== undefined && !modelQuestion.opened)
+                modelQuestion.open()
+        }
+    }
+
     // The profile pill's Revert: the question names the show or Movies group and the profile; the answer is final.
     ConfirmPopup {
         id: revert

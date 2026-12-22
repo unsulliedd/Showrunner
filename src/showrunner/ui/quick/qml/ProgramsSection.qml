@@ -24,185 +24,252 @@ SettingsPage {
         }
     ]
 
+    // The programs by what they serve: each group a heading with how many are found, over its cards, two to a line.
     Repeater {
-        model: page.programs.rows
+        model: page.programs.groups
 
-        delegate: Rectangle {
-            id: card
+        delegate: ColumnLayout {
+            id: group
 
             required property var modelData
 
             Layout.fillWidth: true
-            implicitHeight: body.implicitHeight + 2 * Theme.space_lg
-            radius: Theme.radius_md
-            color: Theme.panel_2
-            border.width: Theme.stroke
-            border.color: modelData.id === page.programs.focus ? Theme.control : Theme.line
+            Layout.topMargin: Theme.space_md
+            spacing: Theme.space_md
             Accessible.role: Accessible.Grouping
             Accessible.name: modelData.name
 
             ColumnLayout {
-                id: body
-
-                anchors.fill: parent
-                anchors.margins: Theme.space_lg
-                spacing: Theme.space_sm
+                Layout.fillWidth: true
+                spacing: Theme.space_xs
 
                 RowLayout {
                     Layout.fillWidth: true
-                    spacing: Theme.space_md
 
                     UiText {
                         Layout.fillWidth: true
-                        text: card.modelData.name
+                        text: group.modelData.name
                         font.weight: Font.DemiBold
-                    }
-
-                    Rectangle {
-                        width: Theme.dot
-                        height: Theme.dot
-                        radius: Theme.dot / 2
-                        color: card.modelData.tone === "add" ? Theme.add
-                             : card.modelData.tone === "change" ? Theme.change
-                             : card.modelData.tone === "drop" ? Theme.drop : Theme.faint
+                        Accessible.role: Accessible.Heading
                     }
 
                     UiText {
-                        text: card.modelData.state
-                        color: Theme.muted
-                    }
-                }
-
-                Repeater {
-                    model: card.modelData.details
-
-                    delegate: UiText {
-                        required property string modelData
-                        required property int index
-
-                        Layout.fillWidth: true
-                        text: modelData
-                        mono: index > 0
-                        color: Theme.muted
+                        text: group.modelData.found
+                        color: Theme.faint
                         font.pixelSize: Theme.text_sm
                     }
                 }
 
-                // Why a bundle does not run, said in the drop tone.
-                UiText {
+                Rectangle {
                     Layout.fillWidth: true
-                    visible: card.modelData.problem !== ""
-                    text: card.modelData.problem
-                    color: Theme.drop
-                    font.pixelSize: Theme.text_sm
+                    implicitHeight: Theme.stroke
+                    color: Theme.line
                 }
+            }
 
-                // While the program is checked, its version and place lines are held by pulsing bars, so the card
-                // keeps its height when they arrive.
+            GridLayout {
+                id: grid
+
+                Layout.fillWidth: true
+                columns: 2
+                columnSpacing: Theme.space_md
+                rowSpacing: Theme.space_md
+
                 Repeater {
-                    model: card.modelData.checking ? 2 : 0
+                    model: group.modelData.rows
 
-                    delegate: UiText {
-                        required property int index
+                    delegate: Rectangle {
+                        id: card
 
-                        // Empty, it still takes one line's height.
+                        required property var modelData
+
+                        // Two cards to a line, as wide as each other: both fill from the same preferred width. The
+                        // taller one sets the line's height.
                         Layout.fillWidth: true
-                        font.pixelSize: Theme.text_sm
+                        Layout.preferredWidth: Theme.stroke
+                        Layout.fillHeight: true
+                        implicitHeight: body.implicitHeight + 2 * Theme.space_lg
+                        radius: Theme.radius_md
+                        color: Theme.panel_2
+                        border.width: Theme.stroke
+                        border.color: modelData.id === page.programs.focus ? Theme.control : Theme.line
+                        Accessible.role: Accessible.Grouping
+                        Accessible.name: modelData.name
 
-                        Rectangle {
-                            anchors.verticalCenter: parent.verticalCenter
-                            width: parent.width * (parent.index === 0 ? 0.25 : 0.55)
-                            height: parent.font.pixelSize
-                            radius: Theme.radius_sm
-                            color: Theme.line
+                        ColumnLayout {
+                            id: body
 
-                            SequentialAnimation on opacity {
-                                loops: Animation.Infinite
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.top: parent.top
+                            anchors.margins: Theme.space_lg
+                            spacing: Theme.space_sm
 
-                                NumberAnimation {
-                                    to: 0.35
-                                    duration: Theme.pulse_ms
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.space_md
+
+                                UiText {
+                                    Layout.fillWidth: true
+                                    text: card.modelData.name
+                                    font.weight: Font.DemiBold
                                 }
 
-                                NumberAnimation {
-                                    to: 1
-                                    duration: Theme.pulse_ms
+                                Rectangle {
+                                    width: Theme.dot
+                                    height: Theme.dot
+                                    radius: Theme.dot / 2
+                                    color: card.modelData.tone === "add" ? Theme.add
+                                         : card.modelData.tone === "change" ? Theme.change
+                                         : card.modelData.tone === "drop" ? Theme.drop : Theme.faint
+                                }
+
+                                UiText {
+                                    text: card.modelData.state
+                                    color: Theme.muted
+                                }
+                            }
+
+                            Repeater {
+                                model: card.modelData.details
+
+                                delegate: UiText {
+                                    required property string modelData
+                                    required property int index
+
+                                    Layout.fillWidth: true
+                                    text: modelData
+                                    mono: index > 0
+                                    color: Theme.muted
+                                    font.pixelSize: Theme.text_sm
+                                }
+                            }
+
+                            // Why a bundle does not run, said in the drop tone.
+                            UiText {
+                                Layout.fillWidth: true
+                                visible: card.modelData.problem !== ""
+                                text: card.modelData.problem
+                                color: Theme.drop
+                                font.pixelSize: Theme.text_sm
+                            }
+
+                            // While the program is checked, its version and place lines are held by pulsing bars, so the card
+                            // keeps its height when they arrive.
+                            Repeater {
+                                model: card.modelData.checking ? 2 : 0
+
+                                delegate: UiText {
+                                    required property int index
+
+                                    // Empty, it still takes one line's height.
+                                    Layout.fillWidth: true
+                                    font.pixelSize: Theme.text_sm
+
+                                    Rectangle {
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: parent.width * (parent.index === 0 ? 0.25 : 0.55)
+                                        height: parent.font.pixelSize
+                                        radius: Theme.radius_sm
+                                        color: Theme.line
+
+                                        SequentialAnimation on opacity {
+                                            loops: Animation.Infinite
+
+                                            NumberAnimation {
+                                                to: 0.35
+                                                duration: Theme.pulse_ms
+                                            }
+
+                                            NumberAnimation {
+                                                to: 1
+                                                duration: Theme.pulse_ms
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            Hint {
+                                text: card.modelData.unlocks
+                            }
+
+                            Flow {
+                                Layout.fillWidth: true
+                                Layout.topMargin: Theme.space_xs
+                                spacing: Theme.space_sm
+
+                                ActionButton {
+                                    visible: card.modelData.locatable
+                                    text: Strings.t("dependencies.locate")
+                                    enabled: !page.programs.busy
+                                    onClicked: page.programs.locate(card.modelData.id)
+                                }
+
+                                ActionButton {
+                                    visible: card.modelData.user_path
+                                    text: Strings.t("dependencies.forget")
+                                    enabled: !page.programs.busy
+                                    onClicked: page.programs.forget(card.modelData.id)
+                                }
+
+                                ActionButton {
+                                    objectName: "download_" + card.modelData.id
+                                    visible: card.modelData.downloadable
+                                    kind: card.modelData.download_kind
+                                    text: card.modelData.download
+                                    iconName: card.modelData.variants.length > 0 ? "down" : ""
+                                    enabled: !page.programs.busy
+                                    onClicked: card.modelData.variants.length > 0 ? variants.open()
+                                                                                   : page.programs.download(card.modelData.id, "")
+
+                                    Menu {
+                                        id: variants
+
+                                        y: parent.height + Theme.space_xs
+                                        padding: Theme.space_sm
+
+                                        background: Rectangle {
+                                            implicitWidth: Theme.menu_width * 1.5
+                                            radius: Theme.radius_md
+                                            color: Theme.panel_2
+                                            border.width: Theme.stroke
+                                            border.color: Theme.line_strong
+                                        }
+
+                                        Instantiator {
+                                            model: card.modelData.variants
+
+                                            delegate: MenuRow {
+                                                required property var modelData
+
+                                                implicitWidth: Theme.menu_width * 1.5
+                                                text: modelData.label
+                                                onTriggered: page.programs.download(card.modelData.id, modelData.id)
+                                            }
+
+                                            onObjectAdded: (index, object) => variants.insertItem(index, object)
+                                            onObjectRemoved: (index, object) => variants.removeItem(object)
+                                        }
+                                    }
+                                }
+
+                                ActionButton {
+                                    kind: "ghost"
+                                    iconName: "link"
+                                    text: Strings.t("dependencies.official_page")
+                                    onClicked: page.programs.open_page(card.modelData.id)
                                 }
                             }
                         }
                     }
                 }
 
-                Hint {
-                    text: card.modelData.unlocks
-                }
-
-                Flow {
+                // Holds the second half of a last line with one card, so that card keeps the width of the others.
+                Item {
+                    visible: group.modelData.rows.length % 2 === 1
                     Layout.fillWidth: true
-                    Layout.topMargin: Theme.space_xs
-                    spacing: Theme.space_sm
-
-                    ActionButton {
-                        visible: card.modelData.locatable
-                        text: Strings.t("dependencies.locate")
-                        enabled: !page.programs.busy
-                        onClicked: page.programs.locate(card.modelData.id)
-                    }
-
-                    ActionButton {
-                        visible: card.modelData.user_path
-                        text: Strings.t("dependencies.forget")
-                        enabled: !page.programs.busy
-                        onClicked: page.programs.forget(card.modelData.id)
-                    }
-
-                    ActionButton {
-                        objectName: "download_" + card.modelData.id
-                        visible: card.modelData.downloadable
-                        kind: card.modelData.download_kind
-                        text: card.modelData.download
-                        iconName: card.modelData.variants.length > 0 ? "down" : ""
-                        enabled: !page.programs.busy
-                        onClicked: card.modelData.variants.length > 0 ? variants.open()
-                                                                       : page.programs.download(card.modelData.id, "")
-
-                        Menu {
-                            id: variants
-
-                            y: parent.height + Theme.space_xs
-                            padding: Theme.space_sm
-
-                            background: Rectangle {
-                                implicitWidth: Theme.menu_width * 1.5
-                                radius: Theme.radius_md
-                                color: Theme.panel_2
-                                border.width: Theme.stroke
-                                border.color: Theme.line_strong
-                            }
-
-                            Instantiator {
-                                model: card.modelData.variants
-
-                                delegate: MenuRow {
-                                    required property var modelData
-
-                                    implicitWidth: Theme.menu_width * 1.5
-                                    text: modelData.label
-                                    onTriggered: page.programs.download(card.modelData.id, modelData.id)
-                                }
-
-                                onObjectAdded: (index, object) => variants.insertItem(index, object)
-                                onObjectRemoved: (index, object) => variants.removeItem(object)
-                            }
-                        }
-                    }
-
-                    ActionButton {
-                        kind: "ghost"
-                        iconName: "link"
-                        text: Strings.t("dependencies.official_page")
-                        onClicked: page.programs.open_page(card.modelData.id)
-                    }
+                    Layout.preferredWidth: Theme.stroke
                 }
             }
         }
@@ -241,6 +308,10 @@ SettingsPage {
         text: page.programs.question.text || ""
         yes: Strings.t("prefs.programs.yes")
         no: Strings.t("prefs.programs.no")
+        // llama.cpp's question also offers its model.
+        tick: page.programs.question.tick || ""
+        ticked: page.programs.question.ticked ?? false
+        onTickFlipped: on => page.programs.set_tick(on)
         onAccepted: page.programs.answer(true)
         onRejected: page.programs.answer(false)
     }

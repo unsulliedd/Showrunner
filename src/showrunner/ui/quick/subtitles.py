@@ -79,6 +79,7 @@ from showrunner.ui.quick.preview import (
     kept_translation,
     left_as_it_was,
     missing_phases,
+    model_name,
     quality_found,
     reference_text,
     resplit_found,
@@ -428,6 +429,8 @@ class SubtitleSettings(QObject):
         for shown in rows:
             lacking = [phase for phase in _ROW_WORK.get(shown["key"], ()) if phase in missing]
             shown["note"] = unavailable(lacking[0], missing[lacking[0]]) if lacking else ""
+            # Where the AI server is not running, the view offers the llama.cpp server's Start beside the note.
+            shown["server"] = bool(lacking) and lacking[0] == "ai"
             if shown["key"] != "reference":
                 continue
             if any(r.starts is not None and r.track is not None for r in references) and shown["found"]:
@@ -543,13 +546,13 @@ class SubtitleSettings(QObject):
         default = default_model()
         if value:
             missing = status is not None and status.running and value not in installed
-            text = tr("subtitles.model.not_installed", model=value) if missing else value
+            text = tr("subtitles.model.not_installed", model=model_name(value)) if missing else model_name(value)
         elif default:
-            text = tr("subtitles.model.settings", model=default, backend=backend_name())
+            text = tr("subtitles.model.settings", model=model_name(default), backend=backend_name())
         else:
             text = tr("subtitles.model.unset")
         pick = [{"key": "", "text": tr("subtitles.model.follow_settings"), "enabled": True}]
-        pick += [{"key": name, "text": name, "enabled": True} for name in installed]
+        pick += [{"key": name, "text": model_name(name), "enabled": True} for name in installed]
         return {"text": text, "pick": pick}
 
     def _runnable(self) -> set[str] | None:
@@ -967,10 +970,10 @@ class SubtitleSettings(QObject):
                     if step.kind is StepKind.TRANSLATE and step.sets:
                         steps.append(tr("subtitles.step.clean_reference"))
                     if step.kind is StepKind.TRANSLATE and step.model:
-                        steps.append(tr("subtitles.step.translate_with", model=step.model))
+                        steps.append(tr("subtitles.step.translate_with", model=model_name(step.model)))
                     elif step.kind is StepKind.RESPLIT and step.uses_ai:
                         steps.append(
-                            tr("subtitles.step.resplit_with", model=step.model)
+                            tr("subtitles.step.resplit_with", model=model_name(step.model))
                             if step.model
                             else tr("subtitles.step.resplit_ai")
                         )
@@ -1069,5 +1072,5 @@ def unavailable(phase: str, model: str = "") -> str:
     """ "Sync is not available in this version yet." A phase that needs a program, the AI server or a model says
     which."""
     if phase in NEEDS:
-        return tr(f"subtitles.needs.{phase}", backend=backend_name(), model=model)
+        return tr(f"subtitles.needs.{phase}", backend=backend_name(), model=model_name(model))
     return tr("subtitles.unavailable", step=tr(f"jobs.phase.{phase}"))

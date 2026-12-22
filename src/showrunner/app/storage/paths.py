@@ -28,6 +28,11 @@ def settings_path() -> Path:
     return data_dir() / "settings.json"
 
 
+def llama_log_path() -> Path:
+    """What the llama.cpp server the app started printed, replaced at each start."""
+    return data_dir() / "llama-server.log"
+
+
 def results_dir() -> Path:
     """Where the results of slow subtitle work are kept for a resume."""
     return data_dir() / "subtitles"
@@ -60,3 +65,9 @@ def jobs_path() -> Path:
 def tools_dir() -> Path:
     """Where downloaded programs go, one folder per program."""
     return data_dir() / "tools"
+
+
+def models_dir() -> Path:
+    """Where the llama.cpp models the app downloads go; apart from the tools, so updating or removing llama.cpp
+    leaves them."""
+    return data_dir() / "models"

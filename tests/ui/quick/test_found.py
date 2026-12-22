@@ -148,6 +148,35 @@ def test_a_change_of_the_ai_server_plans_the_places_again(
     assert replans
 
 
+def test_an_ask_now_during_a_check_asks_once_more_when_that_check_lands(
+    controller: WindowController, server: Server, qtbot: QtBot
+) -> None:
+    """A server that just started may answer after the check on its way asked: that check's answer would be old."""
+    held, release = threading.Event(), threading.Event()
+    models = server.models
+
+    def slow() -> Sequence[str]:
+        held.set()
+        release.wait(5)
+        return models()
+
+    server.models = slow  # type: ignore[method-assign]
+    found_programs = controller.found
+    found_programs.check_ai(now=True)
+    assert held.wait(5)
+    asked = server.asked
+    found_programs.check_ai()  # an ask that is not `now` waits for the answer on its way
+    assert not found_programs._ai_again
+    found_programs.check_ai(now=True)
+    server.running = True
+    release.set()
+    qtbot.waitUntil(lambda: server.asked == asked + 2 and not found_programs._asking_ai)
+    status = found.AI.status()
+    assert status is not None
+    assert status.running
+    assert not found_programs._ai_again
+
+
 def test_answers_that_change_no_plan_plan_nothing_again(
     controller: WindowController, server: Server, qtbot: QtBot, monkeypatch: pytest.MonkeyPatch
 ) -> None:

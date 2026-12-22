@@ -53,6 +53,8 @@ def main() -> int:
     controller.found.watch_ai()
     QTimer.singleShot(0, controller.restore_workspace)
     code = app.exec()
+    # Jobs first: a translation running when the window closes is cancelled before its server goes.
     controller.stop_jobs()
+    controller.stop_server()
     controller.save_workspace()
     return code

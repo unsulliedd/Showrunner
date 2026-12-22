@@ -151,6 +151,25 @@ Item {
                 onClicked: app.get_program("mkvtoolnix")
             }
 
+            // Where subtitles are left out because the llama.cpp server is not running.
+            ActionButton {
+                objectName: "startServer"
+                visible: group.card.server === true && app.settings.server.offer !== ""
+                kind: "outline"
+                size: Theme.row_sm
+                text: app.settings.server.offer
+                onClicked: app.settings.server.start()
+            }
+
+            // In its place while the server's model downloads.
+            UiText {
+                objectName: "serverDownloading"
+                visible: group.card.server === true && app.settings.server.downloading !== ""
+                text: app.settings.server.downloading
+                color: Theme.muted
+                font.pixelSize: Theme.text_sm
+            }
+
             ActionButton {
                 id: originals
 

@@ -18,15 +18,17 @@ from typing import Any
 from PySide6.QtCore import QObject, Qt, QTimer, Signal
 from PySide6.QtGui import QGuiApplication
 
-from showrunner.app.ai import AI, AiStatus, default_model
+from showrunner.app.ai import AI, AiStatus, ServerState, ServerStatus, default_model
 from showrunner.app.dependencies.service import check, programs_from
 from showrunner.app.languages import read_languages, use_languages
 from showrunner.app.library.loader import BackgroundJob
 from showrunner.app.rules import RULES
+from showrunner.tools.ai import LlamaCppBackend
 from showrunner.tools.dependencies.detect import State
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS
 from showrunner.ui.i18n.catalog import tr
 from showrunner.ui.quick.jobs import Jobs
+from showrunner.ui.quick.preview import backend_name, model_name
 from showrunner.ui.quick.workspace import Statuses, Workspace
 
 _log = logging.getLogger(__name__)
@@ -56,6 +58,7 @@ class FoundPrograms(QObject):
     programs_changed = Signal()
     languages_read = Signal()  # MKVToolNix's list of languages arrived, or its absence is known
     ai_changed = Signal()  # the AI server started or stopped answering, or its models changed
+    ai_answered = Signal()  # an ask of the AI servers came back, changed or not
     rules_read = Signal()  # the cleanup rule book was read the first time
 
     def __init__(
@@ -73,8 +76,13 @@ class FoundPrograms(QObject):
         self.known_codes: frozenset[str] | None = None  # the codes MKVToolNix accepts; None without it
         self._languages_from: Path | None = None  # the mkvmerge whose list of languages was asked for
         self._asking_ai = False
+        self._ai_again = False  # asked `now` while a check was on its way: ask once more when it lands
         self._asking_rules = False
         self._ai_before: AiStatus | None = None  # the answer the plans had when the server was last asked
+        # The llama.cpp server the app started, as Settings shows it, for the status bar while it loads.
+        self.own_server: Callable[[], ServerStatus] = lambda: ServerStatus(ServerState.STOPPED)
+        # What the app's model download says while it runs ("Qwen3.5 9B is downloading, …"); empty while none does.
+        self.own_download: Callable[[], str] = lambda: ""
         # Each new plan asks the AI server again once its last answer is old, so the plans follow it within moments.
         workspace.rebuilt.connect(self.check_ai)
         self._ai_retry = QTimer(self)
@@ -102,7 +110,11 @@ class FoundPrograms(QObject):
     def check_ai(self, now: bool = False) -> None:
         """Ask the AI server in the background when its last answer is old, or `now`. Plans read the last answer
         meanwhile; a different answer plans the place again."""
-        if self._asking_ai or not (now or AI.stale()):
+        if self._asking_ai:
+            # The answer on its way may predate what made this ask, such as a server that just started.
+            self._ai_again = self._ai_again or now
+            return
+        if not (now or AI.stale()):
             return
         self._asking_ai = True
         self._ai_before = AI.status()
@@ -114,6 +126,7 @@ class FoundPrograms(QObject):
 
     def _on_ai(self, status: AiStatus) -> None:
         self._asking_ai = False
+        self.ai_answered.emit()
         if status != self._ai_before:
             if not status.running:
                 _log.info("The AI server does not answer: %s", status.detail)
@@ -124,10 +137,31 @@ class FoundPrograms(QObject):
             if _planned_with(status) != _planned_with(self._ai_before):
                 self._workspace.replan()
                 self._workspace.sweep_soon()
+        self._ask_again()
+
+    def server_ended(self, name: str) -> None:
+        """The app's own server `name` ended: its last answer goes at once, so the status bar, Settings and the plans
+        stop counting on it now rather than at the next answer; the servers are then asked again."""
+        before = AI.status()
+        status = AI.ended(name)
+        if status is not None and status != before:
+            self.ai_answered.emit()
+            self.ai_changed.emit()
+            self.programs_changed.emit()
+            if _planned_with(status) != _planned_with(before):
+                self._workspace.replan()
+                self._workspace.sweep_soon()
+        self.check_ai(now=True)
 
     def _on_ai_failed(self, error: Exception) -> None:
         self._asking_ai = False
         _log.error("Asking the AI server failed: %s", error)
+        self._ask_again()
+
+    def _ask_again(self) -> None:
+        if self._ai_again:
+            self._ai_again = False
+            self.check_ai(now=True)
 
     def refresh(self) -> None:
         self.check_ai(now=True)
@@ -232,9 +266,20 @@ class FoundPrograms(QObject):
         the server's own app."""
         status = AI.status()
         backend = AI.backend.name
-        name = tr(SPEC_BY_ID[backend].name_key)
+        # Named as everywhere else: while none answers and none is picked, every backend that would do.
+        name = backend_name()
         model = default_model()
-        if status is None:
+        own = self.own_server()
+        downloading = self.own_download()
+        if downloading and (status is None or not status.running):
+            # Nothing else answers: the server that will be used waits for its model.
+            backend, state = LlamaCppBackend.name, "downloading"
+            name = tr(SPEC_BY_ID[backend].name_key)
+        elif own.state is ServerState.STARTING and (status is None or not status.running):
+            # Nothing else answers: the server that will be used is the one loading.
+            backend, state = LlamaCppBackend.name, "starting"
+            name = tr(SPEC_BY_ID[backend].name_key)
+        elif status is None:
             state = "checking"
         elif not status.running:
             state = State.STOPPED.value
@@ -251,6 +296,8 @@ class FoundPrograms(QObject):
             "state": state,
             "found": state == "running",
             "version": "",
-            "status": tr(f"program.state.{state}", name=name, version="", model=model),
+            "status": downloading
+            if state == "downloading"
+            else tr(f"program.state.{state}", name=name, version="", model=model_name(model)),
             "tip": tr(f"program.about.{backend}"),
         }

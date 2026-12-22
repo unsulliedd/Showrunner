@@ -18,7 +18,7 @@ from showrunner.tools.dependencies.detect import DependencyStatus, Location, Sta
 from showrunner.tools.dependencies.install import Asset, DownloadPlan, InstallCancelledError
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive
 from showrunner.ui.quick import programs as programs_module
-from showrunner.ui.quick.programs import Programs, row
+from showrunner.ui.quick.programs import GROUPS, Programs, group, row
 from showrunner.ui.quick.window import WindowController
 
 
@@ -57,6 +57,49 @@ def test_the_first_show_checks_every_program_once(
     assert [r["id"] for r in programs.rows] == [spec.id for spec in SPECS]
     programs.show()
     assert not programs.busy
+
+
+def test_every_program_sits_in_exactly_one_group_in_the_order_of_the_page() -> None:
+    ids = [spec_id for _key, members in GROUPS for spec_id in members]
+    assert sorted(ids) == sorted(spec.id for spec in SPECS)
+    assert len(ids) == len(set(ids))
+    assert dict(GROUPS) == {
+        "video": ("mkvtoolnix", "ffmpeg", "libmpv"),
+        "ocr": ("tesseract",),
+        "sync": ("alass", "lapse"),
+        "speech": ("silero", "meaning", "speech"),
+        "ai": ("ollama", "llama_cpp"),
+    }
+
+
+def test_a_group_counts_its_found_programs_once_every_one_was_checked() -> None:
+    rows = [{"id": "alass"}, {"id": "lapse"}]
+    found = DependencyStatus("alass", State.FOUND)
+    assert group("sync", rows, [found, None])["found"] == ""
+    shown = group("sync", rows, [found, DependencyStatus("lapse", State.MISSING)])
+    assert (shown["name"], shown["found"], shown["rows"]) == ("Sync", "1 of 2 found", rows)
+    # A server that is installed but not running counts as found: the program is there.
+    servers = [DependencyStatus("ollama", State.STOPPED), DependencyStatus("llama_cpp", State.BROKEN)]
+    assert group("ai", rows, servers)["found"] == "1 of 2 found"
+
+
+def test_the_groups_carry_the_rows_by_their_programs(
+    qapp: QApplication, qtbot: QtBot, statuses: dict[str, DependencyStatus]
+) -> None:
+    programs = Programs()
+    with qtbot.waitSignal(programs.statuses_changed):
+        programs.show()
+    qtbot.waitUntil(lambda: not programs.busy)
+    shown = programs.groups
+    assert [g["name"] for g in shown] == [
+        "Video and muxing",
+        "Reading picture subtitles",
+        "Sync",
+        "Speech and meaning",
+        "AI servers",
+    ]
+    assert [[r["id"] for r in g["rows"]] for g in shown] == [list(members) for _key, members in GROUPS]
+    assert shown[0]["found"] == "0 of 3 found"
 
 
 def test_the_silero_row_is_a_bundle_with_no_locate_and_says_why_it_does_not_run(

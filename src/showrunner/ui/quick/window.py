@@ -220,6 +220,7 @@ class WindowController(QObject):
     def start(self) -> None:
         """Check the programs in the background; `restore_workspace` reads the last folders again."""
         self.found.refresh()
+        self._settings.server_view.check()
 
     def restore_workspace(self) -> None:
         self.folders.restore_workspace()
@@ -235,6 +236,11 @@ class WindowController(QObject):
         if self.run.jobs.busy:
             self.run.jobs.cancel()
             QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
+
+    def stop_server(self) -> None:
+        """Stop the llama.cpp server the app started, as the window closes, unasked; one anyone else started keeps
+        running."""
+        self._settings.server_view.close()
 
     def add_paths(self, paths: list[Path], *, restoring: bool = False) -> None:
         self.folders.add_paths(paths, restoring=restoring)

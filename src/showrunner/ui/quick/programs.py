@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import threading
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -17,13 +18,17 @@ from PySide6.QtCore import Property, QObject, QThreadPool, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import QFileDialog
 
+from showrunner.app.ai import models as app_models
 from showrunner.app.dependencies import service
+from showrunner.app.settings.app_settings import load_settings
+from showrunner.tools.ai.models import AppModel
 from showrunner.tools.dependencies.detect import DependencyStatus, State, file_name
 from showrunner.tools.dependencies.install import OTHER_SYSTEM, DownloadPlan, InstallCancelledError, system_tag
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive, DependencySpec, PinnedFiles
 from showrunner.tools.meaning.model import TOKENIZERS_VERSION
 from showrunner.tools.process import ProcessError
 from showrunner.ui.i18n.catalog import tr
+from showrunner.ui.quick.server import LLAMA_CPP, gigabytes, model_title
 
 _TONE = {
     State.FOUND: "add",
@@ -32,6 +37,19 @@ _TONE = {
     State.MISSING: "drop",
     State.STOPPED: "change",
 }
+# The groups the section shows, in their order, each with its programs in order. Grouping is how the page reads, not
+# what a program is, so it lives here rather than in the specs.
+GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("video", ("mkvtoolnix", "ffmpeg", "libmpv")),
+    ("ocr", ("tesseract",)),
+    ("sync", ("alass", "lapse")),
+    ("speech", ("silero", "meaning", "speech")),
+    ("ai", ("ollama", "llama_cpp")),
+)
+# Counted as found in a group's heading: installed, whether or not its server runs.
+_PRESENT = frozenset({State.FOUND, State.STOPPED})
+# The programs whose state is whether their server answers.
+SERVERS = ("ollama", "llama_cpp")
 
 
 def _megabytes(size: int) -> str:
@@ -143,6 +161,17 @@ def _program_row(spec: DependencySpec, status: DependencyStatus | None, has_user
     }
 
 
+def group(key: str, rows: list[dict[str, Any]], statuses: list[DependencyStatus | None]) -> dict[str, Any]:
+    """A group's heading, with how many of its programs are found once every one was checked, over its rows."""
+    found = sum(1 for status in statuses if status is not None and status.state in _PRESENT)
+    checked = all(status is not None for status in statuses)
+    return {
+        "name": tr(f"prefs.programs.group.{key}"),
+        "found": tr("prefs.programs.group.found", found=found, total=len(rows)) if checked else "",
+        "rows": rows,
+    }
+
+
 class _Bridge(QObject):
     """Carries a job's results to the GUI thread. It has no parent: the job keeps it alive, so a job that ends after
     the window closed emits into an object that still exists, and Qt drops signals whose receiver is gone."""
@@ -159,6 +188,7 @@ class Programs(QObject):
     changed = Signal()
     status_changed = Signal()  # the message line and the progress, which move on every downloaded block
     statuses_changed = Signal()
+    model_asked = Signal(object)  # llama.cpp was installed with its model ticked: download that model now
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
@@ -175,12 +205,22 @@ class Programs(QObject):
         self._question: dict[str, Any] = {}
         self._answer: Callable[[], None] = lambda: None
         self._focus = ""
+        # The model ticked in llama.cpp's download question, downloaded once the program is installed.
+        self._with_model: AppModel | None = None
 
     # What the section reads
 
     @Property(list, notify=changed)
     def rows(self) -> list[dict[str, Any]]:
         return [row(spec, self._statuses.get(spec.id), service.user_path(spec.id) is not None) for spec in SPECS]
+
+    @Property(list, notify=changed)
+    def groups(self) -> list[dict[str, Any]]:
+        rows = {found["id"]: found for found in self.rows}
+        return [
+            group(key, [rows[spec_id] for spec_id in ids], [self._statuses.get(spec_id) for spec_id in ids])
+            for key, ids in GROUPS
+        ]
 
     @Property(bool, notify=changed)
     def busy(self) -> bool:
@@ -215,6 +255,22 @@ class Programs(QObject):
     @property
     def statuses(self) -> dict[str, DependencyStatus]:
         return dict(self._statuses)
+
+    def follow_servers(self, answering: tuple[str, ...]) -> None:
+        """The AI servers' cards follow the servers' last answers, so a server started or stopped since the section
+        checked them reads as it is. No program is run for it: asking Ollama's command may start its app."""
+        moved: dict[str, DependencyStatus] = {}
+        for spec_id in SERVERS:
+            status = self._statuses.get(spec_id)
+            if status is None:
+                continue
+            if spec_id in answering and status.state in (State.STOPPED, State.MISSING):
+                moved[spec_id] = replace(status, state=State.FOUND)
+            elif spec_id not in answering and status.state in (State.FOUND, State.OUTDATED):
+                moved[spec_id] = replace(status, state=State.STOPPED if status.path is not None else State.MISSING)
+        if moved:
+            self._statuses.update(moved)
+            self.changed.emit()
 
     # Opening and closing
 
@@ -302,6 +358,8 @@ class Programs(QObject):
         """The answer to `question`: a yes goes ahead, a no leaves things as they are."""
         if not self._question:
             return
+        if not yes or not self._question.get("ticked", False):
+            self._with_model = None
         go, no = self._answer, self._question.get("no", "")
         self._question = {}
         self._answer = lambda: None
@@ -368,6 +426,7 @@ class Programs(QObject):
 
     def _on_failed(self, error: Exception) -> None:
         self._idle()
+        self._with_model = None
         if isinstance(error, InstallCancelledError):
             self._say(tr("dependencies.cancelled"))
         else:
@@ -424,6 +483,35 @@ class Programs(QObject):
             text = tr("dependencies.confirm_download", size=_megabytes(size), **values)
         self._message = ""
         self._ask(tr("dependencies.confirm_title", name=name), text, "", lambda: self._fetch(spec, plan))
+        if spec.id == LLAMA_CPP:
+            self._offer_model()
+
+    def _offer_model(self) -> None:
+        """llama.cpp's question also offers the model it needs, ticked: only where no file of the user's own is chosen
+        and the chosen app model is not downloaded yet. With too little space for it, the question says so instead."""
+        self._with_model = None
+        model = app_models.missing(load_settings().value.llama_model_file)
+        if model is None:
+            return
+        needed = app_models.still_needed(model)
+        if app_models.free_space() < needed:
+            extra = tr("dependencies.model_no_space", model=model_title(model), size=gigabytes(needed))
+            self._question = self._question | {"text": f"{self._question['text']} {extra}"}
+            self.changed.emit()
+            return
+        self._with_model = model
+        self._question = self._question | {
+            "tick": tr("dependencies.with_model", model=model_title(model), size=gigabytes(needed)),
+            "ticked": True,
+        }
+        self.changed.emit()
+
+    @Slot(bool)
+    def set_tick(self, on: bool) -> None:
+        """The model's tick in llama.cpp's download question."""
+        if "tick" in self._question:
+            self._question = self._question | {"ticked": on}
+            self.changed.emit()
 
     def _fetch(self, spec: DependencySpec, plan: DownloadPlan) -> None:
         name = tr(spec.name_key)
@@ -457,6 +545,10 @@ class Programs(QObject):
 
     def _on_installed(self, spec: DependencySpec, status: DependencyStatus) -> None:
         self._show({spec.id: status})
+        model, self._with_model = self._with_model, None
+        if spec.id == LLAMA_CPP and model is not None:
+            # Its own download, which a failure leaves llama.cpp installed by; nothing starts by itself here.
+            self.model_asked.emit(model)
         key = "dependencies.installed" if status.version else "dependencies.installed_plain"
         self._say(tr(key, name=tr(spec.name_key), version=status.version or ""), "add")
 

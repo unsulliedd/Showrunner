@@ -51,6 +51,13 @@ def check(spec: DependencySpec, cancel: threading.Event | None = None) -> Depend
     return served(spec, found, server) if server is not None else found
 
 
+def program_file(spec_id: str) -> Path | None:
+    """The program file found for `spec_id`, wherever it lies; None where none is found or it does not run. Its
+    server, if any, is not asked. Call it off the window's thread."""
+    found = detect(SPEC_BY_ID[spec_id], tools_dir(), user_path(spec_id))
+    return found.path if found.state in (State.FOUND, State.OUTDATED) else None
+
+
 def bundle(spec: DependencySpec) -> DependencyStatus:
     """A bundle as installed into the tools folder, never anywhere else: found where its files are the ones its spec
     pins for this system and its check passes (`_check_bundle`)."""

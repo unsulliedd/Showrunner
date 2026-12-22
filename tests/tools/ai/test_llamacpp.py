@@ -9,11 +9,13 @@ import socket
 import threading
 from collections.abc import Callable, Iterator
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from showrunner.tools.ai import AiError, ChatRequest, ErrorKind, LlamaCppBackend, Message, Role
+from showrunner.tools.ai.llamacpp import PORTS, answers, failure_line, ready, server_command
 
 type Answer = Callable[[BaseHTTPRequestHandler], None]
 
@@ -106,6 +108,109 @@ class OtherProgram:
         self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.url = f"http://127.0.0.1:{self.http.server_port}"
         threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+
+class Health:
+    """Answers `/health` as llama-server does: 503 while the model loads, 200 once it has."""
+
+    def __init__(self) -> None:
+        self.loaded = False
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self) -> None:
+                assert self.path == "/health"
+                if outer.loaded:
+                    reply(self, 200, {"status": "ok"})
+                else:
+                    reply(self, 503, {"error": {"code": 503, "message": "Loading model"}})
+
+            def log_message(self, *args: object) -> None:
+                pass
+
+        self.http = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.port = self.http.server_port
+        threading.Thread(target=self.http.serve_forever, daemon=True).start()
+
+
+def test_the_server_command_serves_one_model_on_this_machine_only() -> None:
+    assert server_command(Path("llama-server"), Path("model.gguf"), 9931) == [
+        Path("llama-server"),
+        "-m",
+        Path("model.gguf"),
+        "--host",
+        "127.0.0.1",
+        "--port",
+        "9931",
+    ]
+    assert PORTS == (9931, 8080)
+
+
+def test_ready_waits_for_the_model_and_answers_tell_a_taken_port() -> None:
+    health = Health()
+    try:
+        assert answers(health.port)
+        assert not ready(health.port)
+        health.loaded = True
+        assert ready(health.port)
+    finally:
+        health.http.shutdown()
+        health.http.server_close()
+    free = int(free_url().rsplit(":", 1)[1])
+    assert not answers(free)
+    assert not ready(free)
+
+
+# What llama-server printed when it could not load its model, cut to the lines that matter, with a made-up folder.
+NO_MEMORY_CAUSE = (
+    "ggml_backend_cuda_buffer_type_alloc_buffer: allocating 125000.00 MiB on device 0: cudaMalloc failed: out of memory"
+)
+MISSING = "\n".join(
+    (
+        "0.00.010.089 I srv  llama_server: initializing ...",
+        "0.00.443.488 E gguf_init_from_file: failed to open GGUF file 'D:/m.gguf' (No such file or directory)",
+        "0.00.446.197 W srv  server_setup: security: no API key is set and CORS allows all origins",
+        "0.00.454.000 E llama_model_load: error loading model: llama_model_loader: failed to load model from D:/m.gguf",
+        "0.00.454.266 I srv    operator(): operator(): cleaning up before exit...",
+        "0.00.458.117 E srv  server_run_i: exiting due to model loading error",
+    )
+)
+NOT_GGUF = "\n".join(
+    (
+        "0.00.009.526 I srv  llama_server: initializing ...",
+        "0.00.479.221 E gguf_init_from_reader: invalid magic characters: 'not ', expected 'GGUF'",
+        "0.00.505.888 E llama_model_load: error loading model: llama_model_loader: failed to load model from D:/m.gguf",
+        "0.00.479.834 E srv  server_run_i: exiting due to model loading error",
+    )
+)
+NO_MEMORY = "\n".join(
+    (
+        "0.01.812.498 W common_fit_params: failed to fit params to free device memory: n_gpu_layers already set",
+        f"0.26.026.187 E {NO_MEMORY_CAUSE}",
+        "0.26.026.318 E ggml_backend_buft_alloc_buffer_n_default: failed to allocate CUDA0 buffer of size 131072000000",
+        "0.26.034.142 E llama_init_from_model: failed to initialize the context: failed to allocate kv cache",
+        "0.26.037.008 E srv  server_run_i: exiting due to model loading error",
+    )
+)
+
+
+@pytest.mark.parametrize(
+    ("printed", "cause"),
+    [
+        (MISSING, "gguf_init_from_file: failed to open GGUF file 'D:/m.gguf' (No such file or directory)"),
+        (NOT_GGUF, "gguf_init_from_reader: invalid magic characters: 'not ', expected 'GGUF'"),
+        (NO_MEMORY, NO_MEMORY_CAUSE),
+        ("0.00.001.000 I srv  llama_server: initializing ...\n0.00.002.000 I main: exiting\n", "main: exiting"),
+        ("a build that prints no levels\nlast words\n", "last words"),
+        ("", ""),
+    ],
+    ids=["missing-file", "not-a-gguf", "no-video-memory", "no-error-line", "no-levels", "nothing"],
+)
+def test_the_failure_line_is_the_first_error_without_its_time(tmp_path: Path, printed: str, cause: str) -> None:
+    log = tmp_path / "llama-server.log"
+    log.write_text(printed, encoding="utf-8")
+    assert failure_line(log) == cause
+    assert failure_line(tmp_path / "none.log") == ""
 
 
 def test_the_loaded_models_are_listed_sorted(server: Server) -> None:

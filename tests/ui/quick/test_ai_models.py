@@ -11,7 +11,7 @@ import pytest
 from PySide6.QtWidgets import QApplication
 from pytestqt.qtbot import QtBot
 
-from showrunner.app.ai import AI, AiStatus
+from showrunner.app.ai import AI, AiStatus, default_model
 from showrunner.app.dependencies.service import mkvpropedit_from, programs_from
 from showrunner.app.jobs.stages import Stage, pipeline
 from showrunner.stages.subtitles import AiModels, StepKind, SubtitlePlan, Wanted
@@ -31,6 +31,7 @@ class Server:
     """Answers every check, the window's own background ones included, as `status` says."""
 
     name = "ollama"
+    port = 9931
 
     def __init__(self, status: AiStatus) -> None:
         self.status = status
@@ -163,6 +164,11 @@ def test_review_and_the_row_say_why_a_translation_is_left_out(
     problems = [line for group in controller.preview["groups"] for line in group["problems"]]
     assert any(line.startswith(said) for line in problems), problems
     assert model_row(controller)["note"] == said.split(",")[0]
+    # Only where no server runs do the row and Preview's Subtitles card offer the llama.cpp server's Start.
+    no_server = ai is None
+    assert model_row(controller)["server"] is no_server
+    subtitles = next(group for group in controller.preview["groups"] if group["key"] == "subtitles")
+    assert subtitles["server"] is no_server
 
 
 def test_the_plans_follow_the_server_and_the_settings_model(
@@ -216,15 +222,43 @@ def test_with_both_servers_answering_the_backend_is_picked_and_each_keeps_its_ow
     settings.set_ai_model("sample:9b")
     settings.set_ai_backend("llama_cpp")
     shown = settings.ai
-    assert (shown["backend"], shown["model"]) == ("llama.cpp server", "No model chosen")
-    assert [m["key"] for m in shown["models"]] == ["model.gguf"]
-    settings.set_ai_model("model.gguf")
+    # llama.cpp serves the one model it was started with: that one is used, with nothing to choose.
+    assert (shown["backend"], shown["model"], shown["models"]) == ("llama.cpp server", "model.gguf", [])
     settings.set_ai_backend("ollama")
     assert settings.ai["model"] == "sample:9b"
-    # A check with only one server answering uses that one without asking.
+    # Ollama picked but not running: llama.cpp is used meanwhile, and the page says which is which.
     monkeypatch.setattr(AI, "backends", (Server(AiStatus("ollama", False)), AI.backends[1]))
     AI.check()
-    assert (settings.ai["backend"], settings.ai["backends"]) == (
-        "llama.cpp server",
-        [{"key": "llama_cpp", "text": "llama.cpp server", "enabled": True}],
+    shown = settings.ai
+    assert (shown["backend"], shown["state"]) == (
+        "Ollama",
+        "Ollama is not running, so llama.cpp server translates and re-splits meanwhile.",
     )
+    assert [b["key"] for b in shown["backends"]] == ["ollama", "llama_cpp"]
+
+
+def test_the_picker_lists_every_backend_even_while_none_answers(controller: WindowController) -> None:
+    """Without this, a stopped llama.cpp could never be picked, since only servers that answer were listed."""
+    assert [b["key"] for b in controller.settings.ai["backends"]] == ["ollama"]  # the tests' one stand-in backend
+
+
+def test_the_llama_cpp_model_is_the_one_its_server_serves_named_by_its_file(
+    controller: WindowController, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    served = "D:/Models/sample-4b-q8_0.gguf"
+    monkeypatch.setattr(
+        AI, "backends", (Server(AiStatus("ollama", False)), LlamaServer(AiStatus("llama_cpp", True, (served,))))
+    )
+    AI.check()
+    assert default_model() == served  # what the plans ask for, with nothing picked by hand
+    assert controller.settings.ai["model"] == "sample-4b-q8_0.gguf"
+    row = next(r for r in controller.status_programs if r["id"] == "llama_cpp")
+    assert row["status"] == "llama.cpp server · sample-4b-q8_0.gguf"
+    # Another model file served next time: no choice from before is left to read as not installed.
+    controller.settings.set_ai_model(served)
+    monkeypatch.setattr(
+        AI, "backends", (AI.backends[0], LlamaServer(AiStatus("llama_cpp", True, ("D:/Models/other.gguf",))))
+    )
+    AI.check()
+    assert default_model() == "D:/Models/other.gguf"
+    assert controller.settings.ai["model"] == "other.gguf"

@@ -17,6 +17,7 @@ import sys
 import sysconfig
 import tempfile
 import threading
+import time
 import zipfile
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -24,7 +25,7 @@ from http.client import HTTPException
 from pathlib import Path
 from typing import Any
 
-from showrunner.tools.dependencies.http import Http, InsecureUrlError, require_https
+from showrunner.tools.dependencies.http import Http, InsecureUrlError, require_https, worth_retrying
 from showrunner.tools.dependencies.specs import (
     Archive,
     DependencySpec,
@@ -46,6 +47,15 @@ OTHER_SYSTEM = "other-system"
 
 # Bytes done so far and the total, when the source announces sizes.
 type Progress = Callable[[int, int | None], None]
+# Beside a file `download_file` is still fetching: the part so far, which the next download goes on from.
+PART_SUFFIX = ".part"
+# A server that sent the asked range answers 206.
+_PARTIAL = 206
+# The waits between tries of `download_file` after a dropped connection, growing; it gives up after one more try than
+# there are waits in a row that brought no new bytes.
+RETRY_WAITS = (2.0, 5.0, 15.0, 30.0, 60.0)
+# How often a wait between tries looks whether the download was stopped.
+_STOP_POLL_SECONDS = 0.1
 
 
 class InstallError(Exception):
@@ -54,6 +64,10 @@ class InstallError(Exception):
 
 class InstallCancelledError(InstallError):
     pass
+
+
+class ConnectionDroppedError(InstallError):
+    """The connection failed, broke off or ended early, or the server was busy: a later try may get the rest."""
 
 
 class DigestMismatchError(InstallError):
@@ -307,36 +321,170 @@ def _download_all(
 def _download(
     asset: Asset, folder: Path, client: Http, advance: Callable[[int], None], cancel: threading.Event
 ) -> Path:
+    target = folder / asset.name
+    done = 0
+
+    def reached(received: int) -> None:
+        nonlocal done
+        advance(received - done)
+        done = received
+
+    _fetch(asset, target, client, reached, cancel, resume=False)
+    return target
+
+
+def download_file(
+    asset: Asset,
+    target: Path,
+    client: Http,
+    progress: Progress,
+    cancel: threading.Event,
+    pause: threading.Event,
+    waits: tuple[float, ...] = RETRY_WAITS,
+) -> Path:
+    """Download one file to `target`, going on from the part an earlier download left beside it.
+
+    The file takes its name only once its size and SHA-256 match. `cancel` deletes the part; `pause` (the window
+    closing) and a broken connection keep it for the next download. A part that turns out wrong is deleted.
+
+    A dropped connection is tried again from the part after each of `waits` in turn; a try that brought new bytes
+    starts the waits over, so a long download on a weak line is not given up after a fixed number of drops."""
+    part = target.with_name(target.name + PART_SUFFIX)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    stop = _Either(cancel, pause)
+    misses = 0
+    try:
+        while True:
+            held = part_size(target)
+            try:
+                _fetch(asset, part, client, lambda received: progress(received, asset.size), stop, resume=True)
+                break
+            except ConnectionDroppedError:
+                misses = (misses if part_size(target) <= held else 0) + 1
+                if misses > len(waits):
+                    raise
+                if stop.wait(waits[misses - 1]):
+                    raise InstallCancelledError("cancelled") from None
+    except InstallCancelledError:
+        if cancel.is_set():
+            part.unlink(missing_ok=True)
+        raise
+    except DigestMismatchError:
+        part.unlink(missing_ok=True)
+        raise
+    os.replace(part, target)
+    return target
+
+
+def part_size(target: Path) -> int:
+    """The bytes an earlier download of `target` left to go on from."""
+    try:
+        return target.with_name(target.name + PART_SUFFIX).stat().st_size
+    except OSError:
+        return 0
+
+
+class _Either:
+    """Set while either event is: a stop for any reason, read where a download looks for one."""
+
+    def __init__(self, *events: threading.Event) -> None:
+        self._events = events
+
+    def is_set(self) -> bool:
+        return any(event.is_set() for event in self._events)
+
+    def wait(self, seconds: float) -> bool:
+        """Until either event is set or `seconds` have passed; whether one is set."""
+        deadline = time.monotonic() + seconds
+        while not self.is_set() and (left := deadline - time.monotonic()) > 0:
+            self._events[0].wait(min(left, _STOP_POLL_SECONDS))
+        return self.is_set()
+
+
+def _fetch(
+    asset: Asset,
+    target: Path,
+    client: Http,
+    reached: Callable[[int], None],
+    cancel: threading.Event | _Either,
+    *,
+    resume: bool,
+) -> None:
+    """`asset` into `target`, checked against its size and SHA-256; `reached` gets the bytes held so far. With
+    `resume`, the bytes already in `target` are read into the digest and the rest is asked for as a range; a server
+    that sends the whole file instead starts it over. Connection trouble raises `ConnectionDroppedError`; a local disk
+    error does not, since trying again would not help."""
     if not _SAFE_NAME.fullmatch(asset.name):
         raise InstallError(f"unexpected file name {asset.name!r}")
-    target = folder / asset.name
     digest = hashlib.sha256()
-    received = 0
+    start = target.stat().st_size if resume and target.is_file() else 0
+    if asset.size is not None and start > asset.size:
+        start = 0  # more than the whole file: not a part of this one
+    if start:
+        _hash_into(digest, target, start, cancel)
+    received = start
+    reached(received)
+    if asset.size is not None and start == asset.size:
+        # Whole already (the window closed between the last byte and the rename): only the check is left.
+        if asset.sha256 is not None and digest.hexdigest() != asset.sha256.lower():
+            raise DigestMismatchError(f"{asset.name} does not match its published SHA-256")
+        return
     try:
         require_https(asset.url)
-        with client.stream(asset.url) as response, target.open("wb") as out:
+        with client.stream(asset.url, start) if start else client.stream(asset.url) as response:
             require_https(response.url)
-            expected = asset.size if asset.size is not None else response.length
-            while chunk := response.read(_CHUNK):
-                if cancel.is_set():
-                    raise InstallCancelledError("cancelled")
-                received += len(chunk)
-                if expected is not None and received > expected:
-                    raise InstallError(f"{asset.name} is larger than the announced {expected} bytes")
-                out.write(chunk)
-                digest.update(chunk)
-                advance(len(chunk))
+            if start and response.status != _PARTIAL:
+                digest, received = hashlib.sha256(), 0
+                reached(received)
+            whole = None if response.length is None else received + response.length
+            expected = asset.size if asset.size is not None else whole
+            try:
+                out = target.open("ab" if received else "wb")
+            except OSError as error:
+                raise _disk_error(target, error) from error
+            with out:
+                while chunk := response.read(_CHUNK):
+                    if cancel.is_set():
+                        raise InstallCancelledError("cancelled")
+                    received += len(chunk)
+                    if expected is not None and received > expected:
+                        raise InstallError(f"{asset.name} is larger than the announced {expected} bytes")
+                    try:
+                        out.write(chunk)
+                        out.flush()  # with each block, so a full drive shows here and not as the file closes
+                    except OSError as error:
+                        raise _disk_error(target, error) from error
+                    digest.update(chunk)
+                    reached(received)
     except InsecureUrlError as error:
         raise InstallError(f"refused a download that is not HTTPS: {error}") from error
-    except (OSError, HTTPException) as error:
-        raise InstallError(f"download of {asset.name} failed: {error}") from error
+    except HTTPException as error:
+        raise ConnectionDroppedError(f"download of {asset.name} failed: {error}") from error
+    except OSError as error:
+        kind = ConnectionDroppedError if worth_retrying(error) else InstallError
+        raise kind(f"download of {asset.name} failed: {error}") from error
     if cancel.is_set():
         raise InstallCancelledError("cancelled")
     if expected is not None and received != expected:
-        raise InstallError(f"download of {asset.name} stopped after {received} of {expected} bytes")
+        raise ConnectionDroppedError(f"download of {asset.name} stopped after {received} of {expected} bytes")
     if asset.sha256 is not None and digest.hexdigest() != asset.sha256.lower():
         raise DigestMismatchError(f"{asset.name} does not match its published SHA-256")
-    return target
+
+
+def _disk_error(target: Path, error: OSError) -> InstallError:
+    """A disk error (a full drive, no permission), told apart from the network's: trying again would not help."""
+    return InstallError(f"could not write {target.name}: {error}")
+
+
+def _hash_into(digest: Any, path: Path, size: int, cancel: threading.Event | _Either) -> None:
+    """The first `size` bytes of `path` into `digest`, so the finished file is checked whole."""
+    with path.open("rb") as part:
+        left = size
+        while left and (chunk := part.read(min(_CHUNK, left))):
+            if cancel.is_set():
+                raise InstallCancelledError("cancelled")
+            digest.update(chunk)
+            left -= len(chunk)
 
 
 def _checked_target(dest: Path, name: str) -> Path:

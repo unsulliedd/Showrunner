@@ -10,6 +10,7 @@ from PySide6.QtCore import QCoreApplication, QEvent, QThreadPool
 from showrunner.app.ai import AI
 from showrunner.app.storage.paths import HOME_ENV_VAR
 from showrunner.tools.ai import AiError, ChatAnswer, ChatRequest, ErrorKind
+from showrunner.ui.quick import server as server_view
 from showrunner.ui.quick.collector import collect_on_gui_thread
 
 POOL_WAIT_MS = 10_000
@@ -30,6 +31,7 @@ class NoServer:
     """Stands in for the AI server: none answers, so no test reaches a server running on the machine."""
 
     name = "ollama"
+    port = 11434
 
     def models(self) -> list[str]:
         raise AiError(ErrorKind.UNREACHABLE, "no server in tests")
@@ -48,6 +50,12 @@ def no_ai_server(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(AI, "backend", server)
     monkeypatch.setattr(AI, "_answers", {})
     monkeypatch.setattr(AI, "_status", None)
+
+
+@pytest.fixture(autouse=True)
+def no_llama_program(monkeypatch: pytest.MonkeyPatch) -> None:
+    """llama.cpp's program is not found, so no test runs one installed on the machine."""
+    monkeypatch.setattr(server_view, "program_file", lambda spec_id: None)
 
 
 @pytest.fixture(autouse=True)

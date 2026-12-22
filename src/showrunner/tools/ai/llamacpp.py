@@ -2,17 +2,25 @@
 
 from __future__ import annotations
 
+import http.client
 import re
+import socket
 import threading
 from collections.abc import Sequence
+from pathlib import Path
 from typing import Any, ClassVar
 
 from showrunner.tools.ai.base import AiError, ChatAnswer, ChatRequest, ErrorKind
-from showrunner.tools.ai.server import HttpServer, error_text, json_of
+from showrunner.tools.ai.server import CONNECT_SECONDS, LIST_SECONDS, HttpServer, error_text, json_of
 
+HOST = "127.0.0.1"
 # The current default port first, then the one older builds and most guides use.
-DEFAULT_URLS = ("http://127.0.0.1:9931", "http://127.0.0.1:8080")
+PORTS = (9931, 8080)
+DEFAULT_URLS = tuple(f"http://{HOST}:{port}" for port in PORTS)
 _DATA = b"data:"
+# A line of llama-server's output: its time since start ("0.00.475.517"), its level (Info, Warning, Error, Debug) and
+# its text.
+_LOG_LINE = re.compile(r"^\d+(?:\.\d+)+\s+(?P<level>[A-Z])\s+(?P<text>.*)$")
 
 
 class LlamaCppBackend(HttpServer):
@@ -45,6 +53,53 @@ class LlamaCppBackend(HttpServer):
         if request.temperature is not None:
             body["temperature"] = request.temperature
         return self._stream("/v1/chat/completions", body, request, cancel, _read_line)
+
+
+def server_command(executable: Path, model: Path, port: int) -> list[str | Path]:
+    """The command line that serves `model` on `port` of this machine only; llama-server picks the GPU layers and the
+    context from its build and the model."""
+    return [executable, "-m", model, "--host", HOST, "--port", str(port)]
+
+
+def failure_line(output: Path) -> str:
+    """Why the server ended before it answered, from what it printed: its first error line, which names the cause (a
+    file that cannot be opened, one that is not a GGUF, too little video memory), without its time and level; the
+    lines after it only say that loading failed. Else the last line it printed; "" where it printed nothing."""
+    try:
+        text = output.read_bytes().decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for line in lines:
+        found = _LOG_LINE.match(line)
+        if found and found["level"] == "E":
+            return found["text"]
+    if not lines:
+        return ""
+    last = _LOG_LINE.match(lines[-1])
+    return last["text"] if last else lines[-1]
+
+
+def answers(port: int) -> bool:
+    """Whether anything takes a connection on `port` of this machine: a server of any kind, loaded or not."""
+    try:
+        socket.create_connection((HOST, port), timeout=CONNECT_SECONDS).close()
+    except OSError:
+        return False
+    return True
+
+
+def ready(port: int) -> bool:
+    """Whether the llama.cpp server on `port` has loaded its model: `/health` answers 200 then, and 503 while it
+    loads. Only this port is asked, so another server on the other port never answers for this one."""
+    connection = http.client.HTTPConnection(HOST, port, timeout=LIST_SECONDS)
+    try:
+        connection.request("GET", "/health")
+        return connection.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
 
 
 def _model_ids(data: Any) -> list[str]:

@@ -84,6 +84,21 @@ def test_tool_paths_round_trip(tmp_path: Path) -> None:
     assert load_settings(path).value == settings
 
 
+def test_the_llama_model_file_is_empty_by_default_and_round_trips(tmp_path: Path) -> None:
+    path = tmp_path / "settings.json"
+    assert AppSettings().llama_model_file == ""
+    # A file from before the field loads with the default and no warning.
+    path.write_text(json.dumps({"format": 1, "ai_backend": "llama_cpp"}), encoding="utf-8")
+    assert (load_settings(path).value.llama_model_file, load_settings(path).warnings) == ("", [])
+    settings = replace(AppSettings(), llama_model_file="D:/Models/sample-7b-q4.gguf")
+    save_settings(settings, path)
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "format": 1,
+        "llama_model_file": "D:/Models/sample-7b-q4.gguf",
+    }
+    assert load_settings(path).value == settings
+
+
 def test_bad_tool_paths_fall_back_with_a_warning(tmp_path: Path) -> None:
     path = tmp_path / "settings.json"
     path.write_text(json.dumps({"format": 1, "tool_paths": {"tesseract": 3}}), encoding="utf-8")

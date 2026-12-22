@@ -9,6 +9,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 # How often a waiting run checks for cancellation; short enough that Cancel feels immediate.
 _POLL_SECONDS = 0.1
@@ -187,6 +188,131 @@ def _run_streaming(
     if check and result.returncode != 0:
         raise ProcessFailedError(result)
     return result
+
+
+class Spawned:
+    """A program left running, as `spawn` started it. It belongs to whoever holds this object: nothing else here can
+    find or stop it."""
+
+    def __init__(self, process: subprocess.Popen[bytes], job: int | None) -> None:
+        self._process = process
+        self._job = job
+
+    def running(self) -> bool:
+        return self._process.poll() is None
+
+    def wait(self) -> None:
+        """Until the program has ended, by itself or stopped."""
+        self._process.wait()
+
+    def stop(self, grace: float) -> None:
+        """Ask the program to end, and end it after `grace` seconds. On Windows the ask already ends it: a program
+        started without a console has no gentler signal to receive."""
+        if self.running():
+            self._process.terminate()
+            try:
+                self._process.wait(grace)
+            except subprocess.TimeoutExpired:
+                self._process.kill()
+                self._process.wait()
+        if self._job is not None:
+            _kernel32().CloseHandle(self._job)
+            self._job = None
+
+
+def spawn(args: Sequence[str | Path], output: Path) -> Spawned:
+    """Start a program without waiting for it, its standard output and error written to `output` (replaced).
+
+    On Windows the program runs inside a job object that ends it when the app's process ends, however that happens:
+    a crash or a killed app leaves no program behind. Elsewhere it ends with the app only through `Spawned.stop`.
+    """
+    command = tuple(str(a) for a in args)
+    try:
+        with output.open("wb") as log:
+            process = subprocess.Popen(
+                command,
+                stdin=subprocess.DEVNULL,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                creationflags=_CREATION_FLAGS,
+            )
+    except OSError as error:
+        raise ProgramNotFoundError(str(error), command) from error
+    return Spawned(process, _end_with_app(process.pid) if os.name == "nt" else None)
+
+
+_JOB_OBJECT_EXTENDED_LIMIT_INFORMATION = 9
+_JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+_PROCESS_SET_QUOTA = 0x0100
+_PROCESS_TERMINATE = 0x0001
+
+
+def _kernel32() -> Any:
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]  # Windows only
+    # Handles are pointer-sized; the default int result would cut them on 64-bit Windows.
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = (ctypes.c_void_p, wintypes.LPCWSTR)
+    kernel32.OpenProcess.restype = wintypes.HANDLE
+    kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    kernel32.SetInformationJobObject.argtypes = (wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD)
+    kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    return kernel32
+
+
+def _end_with_app(pid: int) -> int | None:
+    """A job object holding the process, set to end it when the job's last handle closes. The app holds that handle
+    for as long as it wants the program, and the system closes it when the app's process ends. None where the system
+    refuses; the program then ends only when stopped."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BasicLimits(ctypes.Structure):
+        _fields_ = (
+            ("PerProcessUserTimeLimit", ctypes.c_int64),
+            ("PerJobUserTimeLimit", ctypes.c_int64),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        )
+
+    class ExtendedLimits(ctypes.Structure):
+        _fields_ = (
+            ("BasicLimitInformation", BasicLimits),
+            ("IoInfo", ctypes.c_uint64 * 6),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        )
+
+    kernel32 = _kernel32()
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    limits = ExtendedLimits()
+    limits.BasicLimitInformation.LimitFlags = _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    process = kernel32.OpenProcess(_PROCESS_SET_QUOTA | _PROCESS_TERMINATE, False, pid)
+    held = bool(
+        process
+        and kernel32.SetInformationJobObject(
+            job, _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION, ctypes.byref(limits), ctypes.sizeof(limits)
+        )
+        and kernel32.AssignProcessToJobObject(job, process)
+    )
+    if process:
+        kernel32.CloseHandle(process)
+    if not held:
+        kernel32.CloseHandle(job)
+        return None
+    return int(job)
 
 
 def _stop(process: subprocess.Popen[bytes]) -> None:

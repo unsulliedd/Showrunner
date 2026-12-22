@@ -61,6 +61,11 @@ class Backend(Protocol):
 
     name: ClassVar[str]  # the backend's id, as its dependency entry names it
 
+    @property
+    def port(self) -> int:
+        """The port on this machine where the server last answered."""
+        ...
+
     def models(self) -> Sequence[str]:
         """The installed models, sorted. Answers fast: a server that does not answer at once raises
         `AiError(UNREACHABLE)`, so this is also the check that the server is up."""

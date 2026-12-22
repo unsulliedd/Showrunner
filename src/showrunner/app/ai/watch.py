@@ -42,6 +42,10 @@ class AiWatch:
         self._answers: dict[str, AiStatus] = {}
         self._status: AiStatus | None = None
         self._checked = 0.0
+        self._asked = 0  # checks begun, numbered in the order they began
+        # A server known to have ended, with the number of the last check begun before it ended: an answer of such a
+        # check, still on its way, is from before the end and is not taken.
+        self._ended: dict[str, int] = {}
 
     def status(self) -> AiStatus | None:
         """The last answer of the backend in use, however old; None before the first check has ended."""
@@ -52,6 +56,23 @@ class AiWatch:
         """The backends that answered the last check, in the order they are tried."""
         with self._lock:
             return tuple(name for name, status in self._answers.items() if status.running)
+
+    def preferred(self) -> str:
+        """The backend picked in Settings, or "" while none of the known ones is."""
+        preferred = self._preferred()
+        return preferred if preferred in (backend.name for backend in self.backends) else ""
+
+    def ended(self, name: str) -> AiStatus | None:
+        """The server `name` is known to have ended (the app stopped its own, or saw it die): its last answer is
+        dropped now, so the plans and every view follow at once, and an answer asked before this is not taken for it.
+        A check begun after this asks it again, so a server someone else runs there answers as before. Returns the
+        answer of the backend in use now; None before the first check."""
+        with self._lock:
+            self._ended[name] = self._asked
+            if name not in self._answers:
+                return self._status
+            self._answers[name] = AiStatus(name, False, detail="ended")
+            return self._pick(self._preferred())
 
     def to_start(self) -> tuple[str, ...]:
         """The backends to name while none answers: the one picked in Settings, else every one, as any would do."""
@@ -65,9 +86,15 @@ class AiWatch:
 
     def check(self) -> AiStatus:
         """Ask every server now; takes a second or so for each one that is stopped. Call it off the window's thread."""
+        with self._lock:
+            self._asked += 1
+            number = self._asked
         answers = {backend.name: _ask(backend) for backend in self.backends}
         preferred = self._preferred()
         with self._lock:
+            for name, before in self._ended.items():
+                if number <= before and name in answers:
+                    answers[name] = AiStatus(name, False, detail="ended")
             self._answers, self._checked = answers, time.monotonic()
             return self._pick(preferred)
 

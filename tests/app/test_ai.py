@@ -48,6 +48,37 @@ def test_the_last_answer_is_kept_until_a_check_replaces_it(monkeypatch: pytest.M
     assert "refused" in stopped.detail
 
 
+def test_a_server_that_ended_is_dropped_at_once_and_an_answer_from_before_does_not_bring_it_back() -> None:
+    ollama, llama = Server(), Server()
+    llama.name = "llama_cpp"  # type: ignore[misc]
+    llama.installed = ["model.gguf"]
+    watch = AiWatch((ollama, llama), lambda: "llama_cpp")
+    assert watch.check().backend == "llama_cpp"
+    # A check asked while the server still ran, landing after it ended.
+    held, release = threading.Event(), threading.Event()
+    models = llama.models
+
+    def slow() -> list[str]:
+        held.set()
+        release.wait(5)
+        return models()
+
+    llama.models = slow  # type: ignore[method-assign]
+    on_its_way = threading.Thread(target=watch.check)
+    on_its_way.start()
+    assert held.wait(5)
+    status = watch.ended("llama_cpp")
+    # At once, with no check: the plans and every view use Ollama now.
+    assert status is not None
+    assert (status.backend, watch.answering()) == ("ollama", ("ollama",))
+    release.set()
+    on_its_way.join(5)
+    assert watch.answering() == ("ollama",)  # the old answer did not bring the ended server back
+    llama.models = models  # type: ignore[method-assign]
+    # A check begun after the end asks again: a server someone else runs there answers as before.
+    assert watch.check().backend == "llama_cpp"
+
+
 def test_the_plans_get_the_models_only_while_the_server_answers() -> None:
     assert ai_models(None, "sample:9b") is None
     assert ai_models(AiStatus("ollama", False), "sample:9b") is None

@@ -38,6 +38,11 @@ class HttpServer:
             self._addresses.append((parts.hostname or "127.0.0.1", parts.port or 80))
         self._address = self._addresses[0]
 
+    @property
+    def port(self) -> int:
+        """The port of the address that last answered, or of the first before any has."""
+        return self._address[1]
+
     def _ask[T](self, path: str, read: Callable[[Any], T]) -> T:
         """`read` applied to a small JSON document from the server. An address whose answer `read` cannot take is
         passed over like one that does not answer: another program may listen there."""
