@@ -11,15 +11,18 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import shutil
 import time
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from showrunner.app.jobs.hashing import stamp
+from showrunner.app.jobs.hashing import FileStamp, stamp
+from showrunner.app.jobs.written import WrittenRecord, record_at
 from showrunner.app.storage.files import write_json_atomic
+from showrunner.app.storage.paths import written_path
 from showrunner.core.cue import read_cues, write_cues
 from showrunner.stages.subtitles import (
     FinishedSubtitle,
@@ -31,7 +34,7 @@ from showrunner.stages.subtitles import (
     reads_words,
 )
 from showrunner.stages.subtitles.anchors import Anchors, read_anchors
-from showrunner.stages.subtitles.beside import reads_as_cues, reads_as_original
+from showrunner.stages.subtitles.beside import numbered_of, reads_as_cues, reads_as_original
 from showrunner.stages.subtitles.captions import REVISION as CAPTIONS_REVISION
 from showrunner.stages.subtitles.edits import Edit, Layered, lay
 from showrunner.stages.subtitles.heard import read_report as read_heard_report
@@ -53,6 +56,8 @@ from showrunner.stages.subtitles.translate import read_report as read_translatio
 from showrunner.stages.subtitles.words import REVISION as WORDS_REVISION
 from showrunner.tools.dependencies.specs import SILERO_MODEL, SPEECH_MODEL
 
+_log = logging.getLogger(__name__)
+
 KEEP_DAYS = 14
 _RECORD = ".json"
 
@@ -60,6 +65,8 @@ _RECORD = ".json"
 @dataclass(frozen=True, slots=True)
 class ResultStore:
     root: Path
+    # What the app wrote beside the videos. It changes as jobs run, so it is no part of what a plan was made with.
+    written: WrittenRecord = field(default_factory=lambda: record_at(written_path()), repr=False, compare=False)
 
     def output(self, plan: SubtitlePlan, finished: FinishedSubtitle, index: int) -> Path:
         """Where step `index` of the finished subtitle keeps its result."""
@@ -105,20 +112,67 @@ class ResultStore:
         return target
 
     def reads_as(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
-        """Whether the finished subtitle's kept result, with its edits laid over it, reads as the file at `path`;
-        False before it ran or after it was pruned."""
+        """Whether the finished subtitle's kept result, with its edits laid over it, reads as the file at `path`; once
+        it was pruned, whether the file is still as the app wrote it from that result. False before it ran. A file that
+        reads as its kept result and has no entry in the record gets one, for when the result is gone; a numbered one
+        gets none, as it may be a copy the user made."""
+        made = self._made(plan, finished, finished.edits)
+        if not self.final(plan, finished).is_file():
+            entry = self.written.own(path)
+            return entry is not None and entry.made == made and not entry.again
+        # Taken before the file is read, so a change made meanwhile no longer matches it.
+        enters = self.written.get(path) is None and numbered_of(path, plan.video) is None
+        before = _stamp_of(path) if enters else None
         if finished.edits:
             layered = self.laid(plan, finished, finished.edits)
-            return layered is not None and reads_as_cues(path, layered.cues, finished.language)
-        result = self.final(plan, finished)
-        return result.is_file() and reads_as_original(result, path, finished.language)
+            same = layered is not None and reads_as_cues(path, layered.cues, finished.language)
+        else:
+            same = reads_as_original(self.final(plan, finished), path, finished.language)
+        if same and before is not None:
+            self.written.add(path, before, made)
+        return same
 
     def own_earlier(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
-        """Whether the file at `path` still reads as one of the app's own results of these steps: the kept result,
-        or the subtitle as laid with earlier edits, so the subtitle as now laid may take its place."""
+        """Whether the file at `path` is the app's own, so the subtitle as now laid may take its place: still as the
+        app wrote it from this subtitle, by any steps, or reading as one of the kept results of these steps, with
+        earlier edits or none. A numbered file is known by its entry alone: one without may be a copy the user made."""
+        if self._own(plan, finished, path):
+            return True
+        if numbered_of(path, plan.video) is not None:
+            return False
         final = self.final(plan, finished)
         earlier = [final, *final.parent.glob(f"{final.stem}.*{final.suffix}")] if final.parent.is_dir() else []
         return any(p.is_file() and reads_as_original(p, path, finished.language) for p in earlier)
+
+    def marked_again(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
+        """Whether the file at `path` is still as the app wrote it from this subtitle, and marked to be written
+        again."""
+        entry = self.written.get(path)
+        # The mark first: a file with none is never read here.
+        return entry is not None and entry.again and self._own(plan, finished, path)
+
+    def enter(self, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit], path: Path) -> None:
+        """Record that the file at `path` holds the finished subtitle with `edits` laid over it, as just written."""
+        if (found := _stamp_of(path)) is not None:
+            self.written.add(path, found, self._made(plan, finished, edits))
+
+    def enter_found(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> None:
+        """Record that the file at `path` was found to hold the finished subtitle already, though not written now. One
+        the app wrote from another subtitle keeps its entry, so this subtitle never takes its place, and a numbered one
+        is left as it is, with an entry or none: it may be a copy the user made."""
+        if numbered_of(path, plan.video) is not None:
+            return
+        if self.written.own(path) is None or self._own(plan, finished, path):
+            self.enter(plan, finished, finished.edits, path)
+
+    def _made(self, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> str:
+        return self.edited(plan, finished, edits).relative_to(self.root).as_posix()
+
+    def _own(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
+        """Whether the file is as the app wrote it and was made of what `finished` is made of. A user's subtitle
+        cleaned in place is made of itself, so no other subtitle ever takes its place."""
+        entry = self.written.own(path)
+        return entry is not None and entry.made.partition("/")[0] == _digest(_made_of(plan.video, finished))
 
     def sync_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> SyncReport | None:
         """What the finished subtitle's sync step found, once it has run; None before, or for one with no sync."""
@@ -273,7 +327,9 @@ class ResultStore:
         write_json_atomic(output.parent / (output.name + _RECORD), _stamps(inputs))
 
     def prune(self, now: float | None = None) -> None:
-        """Remove the folders no run has written or reused for `KEEP_DAYS`."""
+        """Remove the folders no run has written or reused for `KEEP_DAYS`, and the entries of the written subtitles
+        gone or changed since."""
+        self.written.prune()
         limit = (time.time() if now is None else now) - KEEP_DAYS * 86400
         try:
             folders = [entry for entry in self.root.iterdir() if entry.is_dir()]
@@ -338,6 +394,14 @@ def _cleaning(plan: SubtitlePlan) -> tuple[str, ...]:
     reference no set cleans, so the results made before it could be cleaned stay reused."""
     clean = plan.reference.clean if plan.reference is not None else None
     return (repr(clean),) if clean is not None else ()
+
+
+def _stamp_of(path: Path) -> FileStamp | None:
+    try:
+        return stamp(path)
+    except OSError:
+        _log.warning("The subtitle %s cannot be read, so it is not recorded as written", path)
+        return None
 
 
 def _stamps(inputs: Sequence[Path]) -> list[dict[str, object]]:

@@ -22,7 +22,14 @@ from showrunner.core.cue import FORMATS
 from showrunner.core.language import Language
 from showrunner.core.media import MediaItem, Movie, SubtitleFile
 from showrunner.core.track import ObjectAudio, Track, TrackFlags, TrackKind, flags_with_name
-from showrunner.stages.subtitles.beside import is_result, language_name, new_file_name, numbered_name, numbered_of
+from showrunner.stages.subtitles.beside import (
+    is_result,
+    language_name,
+    new_file_name,
+    numbered_copies,
+    numbered_name,
+    numbered_of,
+)
 from showrunner.stages.subtitles.edits import Anchor, Decline, Edit
 from showrunner.stages.subtitles.options import (
     AS_THEY_ARE,
@@ -368,6 +375,7 @@ def plan_subtitles(
     kept_as: KeptAs | None = None,
     edits_of: EditsOf | None = None,
     own_earlier: KeptAs | None = None,
+    again: KeptAs | None = None,
 ) -> SubtitlePlan:
     """The finished subtitles the place's options ask for in this file. Into the video, the paired files are the ones
     the track plan adds, so a run that leaves the track choices out leaves their subtitle work out too; beside the
@@ -386,8 +394,10 @@ def plan_subtitles(
     that unchecked. `ai` gives a place that chooses no model the Settings one, and the work of a model that is not
     installed is left out; None leaves both as the place has them. `edits_of` gives each finished subtitle the user's
     edits and declines, and `kept_as` then compares the result with the edits laid over it; a new file beside the video
-    that no file holds yet takes the place of its earlier file where `own_earlier` finds that file still reads as one of
-    the app's own results of the same steps (edited earlier or not), and is numbered otherwise."""
+    that no file holds yet takes the place of its earlier file, or else of the first of that file's numbered copies,
+    that `own_earlier` finds is still the app's own, by any steps and edits; where none is, it takes the next free
+    number. `again` finds the files beside the video the app wrote and is asked to write again: none counts as written,
+    and each is replaced."""
     rule_sets = rule_sets or {}
     video = item.file.path
     timing = Timing.of(options.timing_values)
@@ -402,6 +412,11 @@ def plan_subtitles(
         if options.timing is TimingFix.FIX and timing.fixes_something
         else ()
     )
+    beside = options.output is not Output.VIDEO
+    # Compared without case, as Windows names files.
+    scanned = {str(subtitle.path).casefold() for subtitle in item.subtitles}
+    if beside and again is not None:
+        item = _without_marked(item, options, again, tracks.flags_from_names)
     chosen = options.rule_sets()
     # Keeping the reference's sound descriptions changes what each step that works against it sees.
     sounds = ((SOUNDS, KEEP),) if options.reference_settings.get(SOUNDS) == KEEP else ()
@@ -431,7 +446,6 @@ def plan_subtitles(
         # No model, so a model chosen elsewhere does not run it again.
         resplit = (Step(StepKind.RESPLIT, settings=tuple(sorted((*resplit_timing, *sounds))), way=Lines.BY_TIMING),)
     every = options.approval is Approval.EVERY
-    beside = options.output is not Output.VIDEO
 
     found: list[FinishedSubtitle] = []
 
@@ -522,8 +536,6 @@ def plan_subtitles(
                 found.append(translation)
 
     ready, cannot, left_out = [], [], []
-    # Compared without case, as Windows names files.
-    scanned = {str(subtitle.path).casefold() for subtitle in item.subtitles}
     taken = set(scanned)
     if reference is not None and reference.paired is not None:
         to_audio = sync_step(True) if sync else None
@@ -548,28 +560,26 @@ def plan_subtitles(
             # result of an earlier run.
             named = options.output is Output.NEW_FILE and finished.paired is not None
             result = key in scanned and (named or (always and finished.source is Source.TRANSLATION))
-            if result and named and kept_as is not None:
+            if again is not None and again(SubtitlePlan(video), finished, finished.target):
+                finished = replace(finished, overwrites=True)
+                result = False
+            elif result and named and kept_as is not None:
                 # The reference as it stands here, not as the plan ends: the kept result was made with it.
                 # shortcut: where no subtitle of the plan uses the reference in the end, a subtitle that does not use
                 # it is looked up under another key than Apply's and planned again; Apply then finds the copy and
                 # writes nothing.
                 made = SubtitlePlan(video, reference=reference)
-                copies = sorted(
-                    (of[1], s.path)
-                    for s in item.subtitles
-                    if (of := numbered_of(s.path, video)) is not None and str(of[0]).casefold() == key
-                )
-                same = next((p for p in (finished.target, *(p for _, p in copies)) if kept_as(made, finished, p)), None)
-                if same is None and own_earlier is not None and own_earlier(made, finished, finished.target):
-                    finished = replace(finished, overwrites=True)
-                    result = False
-                elif same is None:
-                    names = (finished.target.with_name(numbered_name(finished.target.name, n)) for n in count(2))
-                    finished = replace(finished, target=next(p for p in names if str(p).casefold() not in taken))
-                    key = str(finished.target).casefold()
-                    result = False
-                else:
+                there = (finished.target, *numbered_copies(finished.target, (s.path for s in item.subtitles), video))
+                same = next((p for p in there if kept_as(made, finished, p)), None)
+                if same is not None:
                     finished = replace(finished, target=same)
+                else:
+                    own = next((p for p in there if own_earlier is not None and own_earlier(made, finished, p)), None)
+                    names = (finished.target.with_name(numbered_name(finished.target.name, n)) for n in count(2))
+                    target = own or next(p for p in names if str(p).casefold() not in taken)
+                    finished = replace(finished, target=target, overwrites=own is not None)
+                    key = str(target).casefold()
+                    result = False
             if result:
                 earlier.append(finished)
                 taken.add(key)
@@ -799,6 +809,24 @@ def _target(finished: FinishedSubtitle, video: Path, options: SubtitlesOptions, 
     if options.output is Output.REPLACE:
         return path
     return path.with_name(new_file_name(path.name, options.new_file_text))
+
+
+def _without_marked(
+    item: MediaItem, options: SubtitlesOptions, again: KeptAs, flags_from_names: bool = True
+) -> MediaItem:
+    """The file without the marked subtitles the app made of no file beside the video, its translations and kept
+    references, so each is planned as before it was written: once there, it is what says there is nothing to make."""
+    video = item.file.path
+    made: list[FinishedSubtitle] = []
+    if options.translate is not Translate.NEVER:
+        languages = (Language.parse(tag) for tag in options.wanted())
+        made += [FinishedSubtitle(Source.TRANSLATION, language, (), "srt") for language in languages if language]
+    if options.reference_settings.get(TEXT) == KEEP:
+        pictures = (track for track in item.file.subtitle_tracks if track.codec == PGS)
+        made += [FinishedSubtitle(Source.REFERENCE, t.language, (), "srt", track=t) for t in pictures]
+    targets = [(finished, _target(finished, video, options, flags_from_names)) for finished in made]
+    marked = {str(path).casefold() for finished, path in targets if again(SubtitlePlan(video), finished, path)}
+    return replace(item, subtitles=tuple(s for s in item.subtitles if str(s.path).casefold() not in marked))
 
 
 def _reasons(finished: FinishedSubtitle, reference: ReferenceTrack | None) -> tuple[Cannot, ...]:

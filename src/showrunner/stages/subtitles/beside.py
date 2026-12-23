@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import re
 import shutil
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from enum import StrEnum
 from pathlib import Path
 
@@ -61,6 +61,13 @@ def numbered_of(path: Path, video: Path) -> tuple[Path, int] | None:
     return path.with_name(f"{match[1]}{path.name[len(name.base) :]}"), int(match[2])
 
 
+def numbered_copies(plain: Path, paths: Iterable[Path], video: Path) -> list[Path]:
+    """Those of `paths` that are numbered files of `plain`, by number; compared without case, as Windows names files."""
+    key = str(plain).casefold()
+    numbered = ((numbered_of(path, video), path) for path in paths)
+    return [path for _, path in sorted((of[1], path) for of, path in numbered if of and str(of[0]).casefold() == key)]
+
+
 def language_name(
     stem: str, language: Language | None, format_: str, *, forced: bool = False, sdh: bool = False
 ) -> str:
@@ -101,16 +108,16 @@ def finish_replace(target: Path) -> bool:
 
 def write_beside(
     result: Path, target: Path, language: Language | None, *, replaces: bool, recycle: Recycle = shell_recycle
-) -> None:
-    """Write the kept `result` to `target`. A file already at `target` is replaced only with `replaces`, after the copy
-    is checked; one that already reads as the result is left as it is (a run that stopped before it was recorded, or a
-    cleanup that changed nothing). Raises `BesideError`; the file at `target` is untouched unless it went to the Recycle
-    Bin."""
+) -> bool:
+    """Write the kept `result` to `target`; False where it held the result already and nothing was written. A file
+    already at `target` is replaced only with `replaces`, after the copy is checked; one that already reads as the
+    result is left as it is (a run that stopped before it was recorded, or a cleanup that changed nothing). Raises
+    `BesideError`; the file at `target` is untouched unless it went to the Recycle Bin."""
     wanted = read_cues(result, language)
     if target.exists():
         if _reads_as(target, wanted, language):
             partial_path(target).unlink(missing_ok=True)
-            return
+            return False
         if not replaces:
             raise BesideError(BesideFailure.EXISTS, target.name)
     partial = partial_path(target)
@@ -140,6 +147,7 @@ def write_beside(
         if not recycled:
             partial.unlink(missing_ok=True)
         raise
+    return True
 
 
 def written_before(result: Path, target: Path, video: Path, language: Language | None) -> Path | None:

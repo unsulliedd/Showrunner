@@ -158,7 +158,7 @@ def test_a_new_sync_revision_plans_a_file_written_earlier_again(tmp_path: Path, 
     assert isinstance(raised, SubtitlePlan)
     (finished,) = raised.finished
     assert [step.kind for step in finished.steps] == [StepKind.SYNC, StepKind.RESPLIT]
-    assert finished.target == tmp_path / "Show Name - S01E01_cleaned (2).tr.srt"
+    assert (finished.target, finished.overwrites) == (written.path, True)
 
 
 def test_the_meaning_model_is_among_a_resplit_s_inputs(tmp_path: Path) -> None:

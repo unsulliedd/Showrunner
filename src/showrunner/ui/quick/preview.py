@@ -684,8 +684,11 @@ def held_before(plan: SubtitlePlan, finished: FinishedSubtitle, store: ResultSto
 
 
 def taken_note(plan: SubtitlePlan, finished: FinishedSubtitle) -> str:
-    """Why a new file is written under a number: the name it would have had is taken by an earlier run's file."""
-    if finished.target is None or finished.replaces or (numbered := numbered_of(finished.target, plan.video)) is None:
+    """Why a new file is written under a number: the name it would have had is taken by an earlier run's file. Empty for
+    one that takes the place of the app's own file, numbered or not."""
+    if finished.target is None or finished.replaces or finished.overwrites:
+        return ""
+    if (numbered := numbered_of(finished.target, plan.video)) is None:
         return ""
     return tr("subtitles.list.numbered", taken=numbered[0].name, file=finished.target.name)
 

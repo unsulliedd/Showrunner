@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -34,6 +35,14 @@ def test_the_file_list_and_review_say_the_name_is_taken_and_which_number_is_writ
     assert preview.taken_note(plan, finished) == "a_cleaned.tr.srt exists: written as a_cleaned (2).tr.srt"
     sentences = [r["text"] for r in preview._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
     assert sentences == ["Turkish: a_cleaned.tr.srt exists: written as a_cleaned (2).tr.srt."]
+
+
+def test_the_apps_numbered_copy_is_shown_replaced_as_its_plain_file_is() -> None:
+    plan = numbered_plan()
+    plan = replace(plan, finished=tuple(replace(finished, overwrites=True) for finished in plan.finished))
+    assert preview.taken_note(plan, plan.finished[0]) == ""
+    sentences = [r["text"] for r in preview._subtitle_lines(_Preview(plan), False) if r["label"] == "Subtitle files"]
+    assert sentences == ["Turkish: written beside the video as a_cleaned (2).tr.srt."]
 
 
 def test_jobs_and_review_say_nothing_was_written_where_an_earlier_file_holds_the_result(

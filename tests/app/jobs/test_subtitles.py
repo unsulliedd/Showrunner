@@ -30,6 +30,7 @@ from showrunner.app.jobs.stages import (
     subtitle_phases,
 )
 from showrunner.app.jobs.store import JobStore, StepState
+from showrunner.app.jobs.written import WrittenRecord
 from showrunner.app.profiles import registered  # noqa: F401
 from showrunner.app.profiles.profile import Profile
 from showrunner.core.cue import Cue, read_cues, write_cues
@@ -625,6 +626,8 @@ def test_a_pruned_result_that_comes_out_the_same_writes_nothing(setup, tmp_path:
     assert run(JobStore(tmp_path / "jobs.sqlite3"), item, profile, given) == (StepState.DONE, "")
     written = tmp_path / "Show Name - S01E01_cleaned.tr.srt"
     shutil.rmtree(results.root)
+    results = ResultStore(results.root, WrittenRecord(tmp_path / "none.json"))  # written before the record existed
+    given = beside_stages(engines, results, Bin(tmp_path / "bin"))
     again = replace(item, subtitles=(*item.subtitles, SubtitleFile(written, Language("tur"))))
     stage = given[1]
     plan = stage.plan(again, profile)

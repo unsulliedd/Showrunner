@@ -390,6 +390,7 @@ def subtitle_plan(
         kept_as=results.reads_as if results is not None else None,
         edits_of=edits,
         own_earlier=results.own_earlier if results is not None else None,
+        again=results.marked_again if results is not None else None,
     )
 
 
@@ -657,6 +658,16 @@ class SubtitlesStage:
         if not isinstance(work, SubtitlePlan):
             raise TypeError(f"not a subtitle plan: {type(work).__name__}")
         store = self.results
+        # The app's own files to be replaced, as they are now: one the user changes from here on stays. Asked before
+        # the results that tell them are pruned or made again.
+        own = {
+            finished.target: stamp(finished.target)
+            for finished in work.finished
+            if finished.overwrites
+            and finished.target is not None
+            and finished.target.is_file()
+            and store.own_earlier(work, finished, finished.target)
+        }
         store.prune()
         phases = subtitle_phases(work)
         # The steps of each phase, so a phase reports how far through its own steps it is.
@@ -788,6 +799,7 @@ class SubtitlesStage:
             # Its original is in the Recycle Bin, so the steps made of it cannot run again; the checked copy is the
             # result.
             if finished.replaces and finished.target is not None and finish_replace(finished.target):
+                store.enter(work, finished, finished.edits, finished.target)
                 settled.add(number)
                 continue
             source = finished.paired.path if finished.paired is not None else None
@@ -857,15 +869,27 @@ class SubtitlesStage:
             try:
                 # The kept result the plan compared with can be pruned, so a rerun of the same work comes here with a
                 # numbered target; the file that already holds it stays the only one.
-                if not finished.replaces and written_before(result, finished.target, work.video, finished.language):
+                if not finished.replaces and (
+                    held := written_before(result, finished.target, work.video, finished.language)
+                ):
+                    store.enter_found(work, finished, held)
                     continue
-                write_beside(
+                unchanged = (
+                    finished.target in own
+                    and finished.target.is_file()
+                    and stamp(finished.target) == own[finished.target]
+                )
+                wrote = write_beside(
                     result,
                     finished.target,
                     finished.language,
-                    replaces=finished.replaces or finished.overwrites,
+                    replaces=finished.replaces or unchanged,
                     recycle=self.recycle,
                 )
+                if wrote or unchanged:
+                    store.enter(work, finished, finished.edits, finished.target)
+                else:
+                    store.enter_found(work, finished, finished.target)
             except BesideError as error:
                 return StepResult(False, str(error))
             except OSError as error:

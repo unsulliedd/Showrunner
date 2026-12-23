@@ -23,6 +23,7 @@ from showrunner.stages.subtitles.beside import (
     BesideFailure,
     Recycle,
     language_name,
+    numbered_copies,
     numbered_name,
     numbered_of,
     reads_as_cues,
@@ -230,7 +231,8 @@ def _with_end(end: float, start: float, text: str) -> Change:
 
 def save_new_file(results: ResultStore, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> Path:
     """Write the subtitle as laid beside the video at once, as the next free `name (n)` of its file there (or of the
-    name a subtitle of its language would have), without Apply. Raises `BesideError` or OSError."""
+    name a subtitle of its language would have), without Apply. The copy is the user's: it is not recorded as written
+    by the app, so nothing later takes its place. Raises `BesideError` or OSError."""
     edited = results.write_edited(plan, finished, edits)
     if edited is None:
         raise BesideError(BesideFailure.WRITE, results.final(plan, finished).name)
@@ -254,10 +256,11 @@ def save(
     edits: Sequence[Edit],
     recycle: Recycle = shell_recycle,
 ) -> Path:
-    """Write the subtitle as laid to its own file beside the video, without Apply, and give the file that now holds it.
-    The file there is replaced only while it still reads as one of the app's results; one changed since stays, and the
-    subtitle takes the next free number. Decided from the disk as it is now, not from the plan, which can be a step
-    behind the last edit. Raises `BesideError` or OSError."""
+    """Write the subtitle as laid to its own file beside the video, without Apply, and give the file that now holds
+    it. The file there, or else the first of its numbered copies, is replaced only while it is still the app's own;
+    one changed since stays, and with none left to replace the subtitle takes the next free number. Decided from the
+    disk as it is now, not from the plan, which can be a step behind the last edit. Raises `BesideError` or
+    OSError."""
     edited = results.write_edited(plan, finished, edits)
     if edited is None or finished.target is None:
         raise BesideError(BesideFailure.WRITE, results.final(plan, finished).name)
@@ -270,22 +273,25 @@ def save(
     plain = numbered[0] if numbered is not None else finished.target
     if not plain.exists():
         write_beside(edited, plain, language, replaces=False)
+        results.enter(plan, finished, edits, plain)
         return plain
     wanted = read_cues(edited, language)
     if reads_as_cues(plain, wanted, language):
         return plain
-    if results.own_earlier(plan, finished, plain):
-        write_beside(edited, plain, language, replaces=True, recycle=recycle)
-        return plain
-    beside = sorted(video.parent.iterdir())
-    for path in beside:
-        of = numbered_of(path, video)
-        if of is not None and of[0].name.casefold() == plain.name.casefold() and reads_as_cues(path, wanted, language):
-            return path
+    beside = list(video.parent.iterdir())
+    copies = numbered_copies(plain, beside, video)
+    own = next((p for p in (plain, *copies) if results.own_earlier(plan, finished, p)), None)
+    if own != plain and (held := next((p for p in copies if reads_as_cues(p, wanted, language)), None)) is not None:
+        return held
+    if own is not None:
+        write_beside(edited, own, language, replaces=True, recycle=recycle)
+        results.enter(plan, finished, edits, own)
+        return own
     taken = {p.name.casefold() for p in beside}
     free = next(n for n in count(2) if numbered_name(plain.name, n).casefold() not in taken)
     target = plain.with_name(numbered_name(plain.name, free))
     write_beside(edited, target, language, replaces=False)
+    results.enter(plan, finished, edits, target)
     return target
 
 

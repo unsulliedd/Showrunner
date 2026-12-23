@@ -38,6 +38,11 @@ def results_dir() -> Path:
     return data_dir() / "subtitles"
 
 
+def written_path() -> Path:
+    """The record of the subtitles the app wrote beside the videos; apart from the kept results, so it outlives them."""
+    return data_dir() / "written.json"
+
+
 def rules_dir() -> Path:
     """The user's cleanup rule sets, one cleanit YAML file each."""
     return data_dir() / "rules"
