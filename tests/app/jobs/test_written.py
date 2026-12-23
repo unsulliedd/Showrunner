@@ -602,6 +602,7 @@ def test_a_record_that_cannot_be_saved_fails_no_apply(setup, tmp_path: Path, mon
     assert done.results.written.own(done.written) is not None
 
 
+@pytest.mark.skipif(os.name != "nt", reason="a drive letter is a folder name off Windows")
 def test_entries_on_a_drive_that_is_not_there_are_kept(done: Setup, monkeypatch: pytest.MonkeyPatch) -> None:
     record = done.results.written
     away = Path("Q:/Show Name/Show Name - S01E01.tr.srt")
