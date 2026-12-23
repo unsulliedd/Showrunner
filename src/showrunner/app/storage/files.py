@@ -5,9 +5,13 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import tempfile
 from pathlib import Path
 from typing import Any
+
+# The name of the file `write_text_atomic` writes first: left behind only where a write was cut short.
+TEMP_NAME = re.compile(r"\..+\.[a-z0-9_]{8}\.tmp")
 
 
 def write_text_atomic(path: Path, text: str) -> None:

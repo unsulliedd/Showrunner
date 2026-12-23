@@ -563,6 +563,7 @@ class Jobs(QObject):
         self._names = names
         self._now = now
         self._runner: JobRunner | None = None
+        self.clearing = False  # Storage is deleting the app's files: no job starts meanwhile
         self._progress: JobProgress | None = None
         # What `view` gives until the next change: every progress tick of a remux is a change, and the drawer, the top
         # bar, the status bar and the queue each read the view, which holds a row per file.
@@ -581,11 +582,12 @@ class Jobs(QObject):
 
     @property
     def busy(self) -> bool:
-        return self._runner is not None
+        """Whether no job can start: one runs, or files are being cleared."""
+        return self._runner is not None or self.clearing
 
     def paths(self) -> set[Path]:
         """The files of the running job, whose batch is locked while it runs."""
-        return self.files() if self.busy else set()
+        return self.files() if self._runner is not None else set()
 
     def files(self) -> set[Path]:
         """The files of the last job, running or ended."""
@@ -604,8 +606,8 @@ class Jobs(QObject):
     def start(self, job_id: int, name: str, *, queued: bool = False) -> None:
         """Run a stored job, new or interrupted, `queued` when the queue runs it. Raises `UnresumableJobError` for one
         that cannot be read back."""
-        if self._runner is not None:
-            raise RuntimeError("a job is already running")
+        if self.busy:
+            raise RuntimeError("a job is already running, or files are being cleared")
         job = self.store.load(job_id)
         stages, read = self._pipeline()
         self._progress = JobProgress(job, name, datetime.now(), self._names, queued=queued)
@@ -791,7 +793,7 @@ class Jobs(QObject):
 
     @Slot()
     def resume_offer(self) -> None:
-        if self._runner is not None or not self._offers or not self._offers[0][1]:
+        if self.busy or not self._offers or not self._offers[0][1]:
             return
         job, _ = self._next_offer()  # type: ignore[misc]
         try:

@@ -150,23 +150,6 @@ def test_a_file_that_cannot_be_read_is_missing(tmp_path: Path, profile: Profile)
     assert file.error
 
 
-def test_a_finished_file_is_still_planned(tmp_path: Path, profile: Profile) -> None:
-    item = movie(tmp_path)
-    seen: list[tuple[str, str]] = []
-
-    def finished(content_hash: str, key: str) -> bool:
-        seen.append((content_hash, key))
-        return True
-
-    result = preview([item], profile, STAGES, finished=finished)
-    (file,) = result.files
-    assert file.finished_before
-    # The title comes from the file name, so a finished file that was renamed has changes again.
-    assert file.outcome is FileOutcome.CHANGES
-    assert seen == [(file.stamp.content_hash, result.options_key)]  # type: ignore[union-attr]
-    assert not preview([item], profile, STAGES).files[0].finished_before
-
-
 def test_the_options_key_follows_options_stages_and_blocks(profile: Profile) -> None:
     key = preview([], profile, STAGES).options_key
     assert preview([], profile, STAGES).options_key == key
@@ -192,8 +175,8 @@ def test_the_pipeline_leaves_out_a_stage_without_its_program() -> None:
 def test_an_unstamped_preview_reads_no_file(tmp_path: Path, profile: Profile) -> None:
     item = movie(tmp_path)
     item.file.path.unlink()
-    result = preview([item], with_rule(profile, KindTest.SUBTITLE), STAGES, finished=lambda *_: True, stamped=False)
+    result = preview([item], with_rule(profile, KindTest.SUBTITLE), STAGES, stamped=False)
     (file,) = result.files
-    assert (file.stamp, file.finished_before) == (None, False)
+    assert file.stamp is None
     assert file.outcome is FileOutcome.NEEDS_REMUX
     assert result.options_key == preview([], with_rule(profile, KindTest.SUBTITLE), STAGES).options_key

@@ -14,7 +14,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Self
 
-from showrunner.tools.process import ProgramNotFoundError, RunResult, run
+from showrunner.tools.process import TEMP_PREFIX, ProgramNotFoundError, RunResult, run
 from showrunner.tools.sync.base import (
     IN_SYNC_BELOW,
     Setting,
@@ -64,7 +64,7 @@ class AlassAdapter:
         if self._ffmpeg is not None:
             env["ALASS_FFMPEG_PATH"] = str(self._ffmpeg)
             env["ALASS_FFPROBE_PATH"] = str(self._ffmpeg.with_name("ffprobe" + self._ffmpeg.suffix))
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as folder:
             source = utf8_copy(request.subtitle, request.language, Path(folder))
             arguments = [
                 self._program,

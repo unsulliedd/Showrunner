@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+# Starts the name of every folder the app makes in the system's temp folder, so one left behind can be told apart.
+TEMP_PREFIX = "showrunner-"
 # How often a waiting run checks for cancellation; short enough that Cancel feels immediate.
 _POLL_SECONDS = 0.1
 # Without this flag every console program started from the GUI flashes its own console window.

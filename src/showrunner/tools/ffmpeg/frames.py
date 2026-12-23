@@ -6,7 +6,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-from showrunner.tools.process import ProgramNotFoundError, run
+from showrunner.tools.process import TEMP_PREFIX, ProgramNotFoundError, run
 
 
 class FramesError(Exception):
@@ -34,7 +34,7 @@ def read_frames(
     shortcut: a stretch is held in memory whole (at 1920 by 378 and 4 a second, about 2.9 MB a second of video); read it
     in pieces if a hole of many minutes turns up."""
     picture = f"fps={rate},crop=iw:ih*{bottom}:0:ih*{1 - bottom},scale={width}:{height},format=gray"
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as folder:
         output = Path(folder) / "frames.raw"
         arguments = [
             ffmpeg,

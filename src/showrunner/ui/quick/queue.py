@@ -134,6 +134,16 @@ class Queue(QObject):
         self._going = False
         self._closing = True
 
+    def resume(self) -> None:
+        """Start what waited while files were cleared."""
+        self._run_approved()
+        self._next()
+
+    def forget_gone(self) -> None:
+        """Items whose records Storage cleared leave the list."""
+        self._reload()
+        self._reload_waiting()
+
     # Approval
 
     @property

@@ -38,7 +38,8 @@ from showrunner.tools.process import ProcessError, run
 
 _CHUNK = 1 << 20
 _INDEX_LIMIT = 8 << 20
-_INSTALLERS = ".installers"
+INSTALLERS = ".installers"  # in the tools folder
+STAGING_PREFIX = ".install-"  # of the folder a download is unpacked in, beside the programs
 _SAFE_NAME = re.compile(r"[\w.\-]+")
 # What a bundle was installed for and from, written last into its folder.
 BUNDLE_RECORD = "bundle.json"
@@ -272,7 +273,7 @@ def download_installer(
     """Download and verify an installer. Starting it is left to the caller, after the user agrees."""
     if plan.variant.archive is not Archive.INSTALLER or len(plan.assets) != 1:
         raise InstallError(f"{spec.id} does not ship as a single installer")
-    folder = tools_dir / _INSTALLERS
+    folder = tools_dir / INSTALLERS
     folder.mkdir(parents=True, exist_ok=True)
     # Earlier installers are of no further use; one still running cannot be deleted and is skipped.
     for old in folder.iterdir():
@@ -291,7 +292,7 @@ def download_installer(
 def _staging(tools_dir: Path, spec_id: str) -> Iterator[Path]:
     """A fresh folder beside the target, removed with everything in it on the way out."""
     tools_dir.mkdir(parents=True, exist_ok=True)
-    prefix = f".install-{spec_id}-"
+    prefix = f"{STAGING_PREFIX}{spec_id}-"
     # A staging folder left by a crash or a power cut is cleared before the next attempt.
     for leftover in tools_dir.glob(prefix + "*"):
         shutil.rmtree(leftover, ignore_errors=True)

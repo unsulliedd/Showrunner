@@ -13,14 +13,11 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 
 from showrunner.app.jobs.results import ResultStore, subtitle_key
-from showrunner.app.jobs.store import JobStore, StepState, StoredJob, StoredStep, UnresumableJobError
+from showrunner.app.jobs.store import SENT_BACK, JobStore, StepState, StoredJob, StoredStep, UnresumableJobError
 from showrunner.stages.mux import MuxPlan
 from showrunner.stages.subtitles import FinishedSubtitle, Source, SubtitlePlan
 from showrunner.stages.subtitles.plan import EditsOf, with_edits
 
-# The message of a waiting file's subtitle step made again while it is still to end: "sent-back: <lines>", the lines
-# sent back to be translated again; 0 where the file's cleanup changed (a decline) and its steps run again.
-SENT_BACK = "sent-back"
 _SUBTITLES = "subtitles"
 
 

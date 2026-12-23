@@ -17,9 +17,6 @@ from showrunner.app.jobs.stages import PlanState, Stage, StagePlan
 from showrunner.app.profiles.profile import Profile, profile_to_json
 from showrunner.core.media import MediaItem
 
-# (content hash, options key) -> True when a file with that content was finished with those options.
-Finished = Callable[[str, str], bool]
-
 # A blocked stage's options are planned as if they asked for nothing, so that no other stage reads them either.
 _BLOCKED_GROUP = {"tracks": ChangeGroup.TRACKS, "metadata": ChangeGroup.NAMES, "subtitles": ChangeGroup.SUBTITLES}
 
@@ -45,9 +42,6 @@ class FilePreview:
     plans: tuple[StagePlan, ...]  # in pipeline order
     outcome: FileOutcome
     error: str = ""  # why the stamp could not be taken
-    # This content was finished before with the same options, under this name or another. The plans are made
-    # all the same: a plan can depend on the file's name or pairing, which the content does not show.
-    finished_before: bool = False
     options_key: str = ""  # of the options this file was planned with; see `options_key`
 
     def plan_for(self, stage_id: str) -> StagePlan | None:
@@ -110,15 +104,14 @@ def preview(
     *,
     blocked: Collection[str] = (),
     left_out: Collection[ChangeGroup] = (),
-    finished: Finished | None = None,
     stamped: bool = True,
 ) -> Preview:
     """Plan every stage for each item. `blocked` holds the ids of stages whose options have a problem: such a
     stage is planned for no file, and the stages that read its options see them asking for nothing, so a broken
     rule cannot drive another stage's plan. `left_out` holds the groups this run leaves out, planned as if their
     options were empty; Preview shows what a left-out group would do from a second preview with every group in.
-    Without `stamped` no file is read: the plans are pure, every stamp is None and no file counts as missing or
-    finished before, which suits a plan that follows each choice; Apply needs a stamped preview."""
+    Without `stamped` no file is read: the plans are pure, every stamp is None and no file counts as missing,
+    which suits a plan that follows each choice; Apply needs a stamped preview."""
     key = options_key(profile, stages, blocked, left_out)
     # A problem in a group the run leaves out decides nothing, so it blocks nothing.
     blocked = {s for s in blocked if s not in _BLOCKED_GROUP or _BLOCKED_GROUP[s] not in left_out}
@@ -126,7 +119,7 @@ def preview(
     for group in {*left_out, *(_BLOCKED_GROUP[s] for s in blocked if s in _BLOCKED_GROUP)}:
         planning = without(planning, group)
     can_remux = any(s.remuxes for s in stages if s.id not in blocked)
-    files = tuple(_preview_file(item, planning, stages, blocked, can_remux, key, finished, stamped) for item in items)
+    files = tuple(_preview_file(item, planning, stages, blocked, can_remux, key, stamped) for item in items)
     return Preview(key, {key: planning}, files)
 
 
@@ -136,7 +129,6 @@ def preview_each(
     stages: Sequence[Stage],
     *,
     left_out: Collection[ChangeGroup] = (),
-    finished: Finished | None = None,
     stamped: bool = True,
 ) -> Preview:
     """`preview` with each file's own options, `profiles` by path. The stages a file's options block are blocked for
@@ -154,7 +146,6 @@ def preview_each(
             stages,
             blocked=set(blocked_stages(profile)) & ids,
             left_out=left_out,
-            finished=finished,
             stamped=stamped,
         )
         for profile, group in groups.values()
@@ -188,7 +179,6 @@ def _preview_file(
     blocked: Collection[str],
     can_remux: bool,
     key: str,
-    finished: Finished | None,
     stamped: bool,
 ) -> FilePreview:
     current = None
@@ -197,9 +187,8 @@ def _preview_file(
             current = stamp(item.file.path)
         except OSError as error:
             return FilePreview(item, None, (), FileOutcome.MISSING, str(error), options_key=key)
-    before = current is not None and finished is not None and finished(current.content_hash, key)
     plans = tuple(StagePlan(s.id, PlanState.BLOCKED) if s.id in blocked else s.plan(item, profile) for s in stages)
-    return FilePreview(item, current, plans, _outcome(plans, can_remux), finished_before=before, options_key=key)
+    return FilePreview(item, current, plans, _outcome(plans, can_remux), options_key=key)
 
 
 def _outcome(plans: Sequence[StagePlan], can_remux: bool) -> FileOutcome:

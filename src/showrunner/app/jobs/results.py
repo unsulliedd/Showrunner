@@ -4,7 +4,7 @@ Each finished subtitle has a folder named after what it is made of (the video, w
 and each of its steps a result named after the steps up to it, so a later step's settings changing keeps the earlier
 results. Beside each result lies the stamp of every file it was made from: the video, the subtitle it worked on, the
 reference. A result is reused only while those stamps hold, so a file changed on disk, or a step before it run again,
-runs it again. Folders untouched for `KEEP_DAYS` are removed.
+runs it again. Folders untouched for the keep time of the settings are removed.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from pathlib import Path
 
 from showrunner.app.jobs.hashing import FileStamp, stamp
 from showrunner.app.jobs.written import WrittenRecord, record_at
+from showrunner.app.settings.app_settings import load_settings
 from showrunner.app.storage.files import write_json_atomic
 from showrunner.app.storage.paths import written_path
 from showrunner.core.cue import read_cues, write_cues
@@ -58,7 +59,6 @@ from showrunner.tools.dependencies.specs import SILERO_MODEL, SPEECH_MODEL
 
 _log = logging.getLogger(__name__)
 
-KEEP_DAYS = 14
 _RECORD = ".json"
 
 
@@ -327,10 +327,13 @@ class ResultStore:
         write_json_atomic(output.parent / (output.name + _RECORD), _stamps(inputs))
 
     def prune(self, now: float | None = None) -> None:
-        """Remove the folders no run has written or reused for `KEEP_DAYS`, and the entries of the written subtitles
-        gone or changed since."""
+        """Remove the folders no run has written or reused for the keep time (0: none), and the entries of the written
+        subtitles gone or changed since."""
         self.written.prune()
-        limit = (time.time() if now is None else now) - KEEP_DAYS * 86400
+        days = load_settings().value.keep_days
+        if days == 0:
+            return
+        limit = (time.time() if now is None else now) - days * 86400
         try:
             folders = [entry for entry in self.root.iterdir() if entry.is_dir()]
         except OSError:

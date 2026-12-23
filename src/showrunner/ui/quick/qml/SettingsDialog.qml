@@ -17,6 +17,7 @@ Popup {
         "profiles": "ProfilesSection.qml",
         "programs": "ProgramsSection.qml",
         "ai": "AiSection.qml",
+        "storage": "StorageSection.qml",
         "appearance": "AppearanceSection.qml",
         "shortcuts": "ShortcutsSection.qml",
         "about": "AboutSection.qml"

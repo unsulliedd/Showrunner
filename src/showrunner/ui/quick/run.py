@@ -203,10 +203,9 @@ class Run(QObject):
             if key.season or key.kind in (BatchKind.EXTRAS, BatchKind.EXTRA)
             else head.title,
         )
-        store = self.jobs.store
 
         def work() -> Preview:
-            return preview_each(items, profiles, stages, finished=store.is_finished)
+            return preview_each(items, profiles, stages)
 
         job = BackgroundJob(work)
         job.finished.connect(self._on_stamped)

@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 
 from showrunner.core.language import Language
-from showrunner.tools.process import ProcessError, ProcessTimeoutError, ProgramNotFoundError, run
+from showrunner.tools.process import TEMP_PREFIX, ProcessError, ProcessTimeoutError, ProgramNotFoundError, run
 
 # The model Tesseract reads with when a track names no language.
 DEFAULT_CODE = "eng"
@@ -74,7 +74,7 @@ def read_words(
     """The words Tesseract reads in `image` (a grey picture as PGM bytes, dark text on light) with the model `code`, as
     one block of text, each with its confidence from 0 to 100, in reading order. Raises `ReadError` where Tesseract
     fails; Cancel ends it with `ProcessCancelledError`."""
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as folder:
         picture = Path(folder) / "text.pgm"
         picture.write_bytes(image)
         # One thread each, since the caller reads several pictures at once.

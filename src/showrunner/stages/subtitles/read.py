@@ -18,6 +18,7 @@ from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.tools.cleanit import RuleBook
 from showrunner.tools.mkvtoolnix.extract import extract_track
 from showrunner.tools.ocr import read_pgs
+from showrunner.tools.process import TEMP_PREFIX
 
 # The share of an OCR step that taking the stream out of the video is.
 _EXTRACT_SHARE = 0.1
@@ -82,7 +83,7 @@ def track_cues(
 ) -> list[Cue]:
     """The lines of a text track of the video, to look at: read once taken out, nothing kept. Raises `ExtractError`
     when the track cannot be taken out and `ValueError` when it is no subtitle."""
-    with tempfile.TemporaryDirectory(prefix="showrunner-", ignore_cleanup_errors=True) as scratch:
+    with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX, ignore_cleanup_errors=True) as scratch:
         extracted = Path(scratch) / f"track.{track_format(track)}"
         extract_track(mkvextract, video, track.id, extracted, cancel=cancel)
         return read_cues(extracted, language)

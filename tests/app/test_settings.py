@@ -52,7 +52,7 @@ def test_unreadable_file_gives_defaults_and_a_warning(tmp_path: Path, content: s
     path = tmp_path / "settings.json"
     path.write_text(content, encoding="utf-8")
     loaded = load_settings(path)
-    assert loaded.value == AppSettings()
+    assert loaded.value == AppSettings(keep_days=0)  # the keep time it held is unknown
     assert [w.kind for w in loaded.warnings] == [WarningKind.UNREADABLE]
 
 

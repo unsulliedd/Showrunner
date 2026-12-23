@@ -29,6 +29,7 @@ from showrunner.ui.quick.look import Look
 from showrunner.ui.quick.preview import backend_name, model_name
 from showrunner.ui.quick.programs import Programs
 from showrunner.ui.quick.server import LLAMA_CPP, LlamaServerView, model_title
+from showrunner.ui.quick.storage import Storage
 
 if TYPE_CHECKING:
     from showrunner.ui.quick.window import WindowController
@@ -41,6 +42,7 @@ SECTIONS: tuple[tuple[str, str], ...] = (
     ("profiles", "list"),
     ("programs", "terminal"),
     ("ai", "subs"),
+    ("storage", "folder"),
     ("appearance", "image"),
     ("shortcuts", "brace"),
     ("about", "sparkle"),
@@ -113,6 +115,7 @@ class Settings(QObject):
             lambda: window.found.server_ended(LLAMA_CPP),
             parent=self,
         )
+        self.storage_view = Storage(window, self.server_view, parent=self)
         window.found.own_server = self.server_view.status
         window.found.own_download = lambda: self.server_view.downloading
         self.server_view.changed.connect(window.found.programs_changed)  # the status bar while it loads
@@ -161,6 +164,10 @@ class Settings(QObject):
     def server(self) -> LlamaServerView:
         return self.server_view
 
+    @Property(QObject, constant=True)
+    def storage(self) -> Storage:
+        return self.storage_view
+
     @Property("QVariantMap", constant=True)
     def keys(self) -> dict[str, str]:
         """The window's key sequences, for QML's `Shortcut` items."""
@@ -182,6 +189,8 @@ class Settings(QObject):
         elif section == "ai":
             self.check_ai()
             self.server_view.check()
+        elif section == "storage":
+            self.storage_view.open()
 
     def get_program(self, spec_id: str) -> None:
         """A "Get it" somewhere in the window: open Programs on that program's row."""

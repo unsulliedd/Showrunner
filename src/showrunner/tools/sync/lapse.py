@@ -15,7 +15,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import ClassVar, Self
 
-from showrunner.tools.process import ProgramNotFoundError, run
+from showrunner.tools.process import TEMP_PREFIX, ProgramNotFoundError, run
 from showrunner.tools.sync.base import (
     IN_SYNC_BELOW,
     UNSURE_BELOW,
@@ -61,7 +61,7 @@ class LapseAdapter:
     def sync(self, request: SyncRequest) -> SyncOutcome:
         """Raises `SyncError` where lapse fails or writes no result; Cancel ends it with `ProcessCancelledError`."""
         length = subtitle_length(request.subtitle, request.language)
-        with tempfile.TemporaryDirectory() as folder:
+        with tempfile.TemporaryDirectory(prefix=TEMP_PREFIX) as folder:
             source = utf8_copy(request.subtitle, request.language, Path(folder))
             arguments = [
                 self._program,

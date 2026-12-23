@@ -337,6 +337,9 @@ SIZES: dict[str, int] = {
     "settings_width": 1120,  # the Settings dialog
     "settings_height": 800,
     "settings_rail_below": 1200,  # a window narrower than this shows the section list as a rail of icons
+    "storage_size": 80,  # the size column of Settings, Storage
+    "storage_action": 96,  # its column of buttons
+    "storage_days": 56,  # its keep-time field
     "toggle_width": 34,  # an on/off switch
     "palette_width": 560,  # the command palette
     "names_width": 420,  # the list of each file's name for a track, under a chip's ▾

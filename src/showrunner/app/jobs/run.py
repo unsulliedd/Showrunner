@@ -179,9 +179,6 @@ def run_job(
         if step_changed is not None:
             ended = (details.get(step.position), written.get(step.position))
             step_changed(StepRecord(step.position, step.path, step.plan.stage, state, message, *ended))
-        if all(states[s.position][0] is StepState.DONE for s in job.steps if s.path == step.path):
-            moved = [written[s.position] for s in job.steps if s.path == step.path and s.position in written]
-            _mark_finished(store, step.options_key, moved[-1] if moved else step.path)
         if progress is not None:
             progress(sum(state in FINAL for state, _ in states.values()), len(job.steps))
 
@@ -213,11 +210,3 @@ def _recheck(step: StoredStep, stage: Stage, profile: Profile, read: Read) -> tu
     if fresh.state is PlanState.UNCHANGED:
         return StepState.DONE, ""
     return (None, "") if fresh == step.plan else (StepState.STALE, "")
-
-
-def _mark_finished(store: JobStore, options_key: str, path: Path) -> None:
-    try:
-        after = stamp(path)
-    except OSError:
-        return  # moved away already; it is only not recognized later
-    store.mark_finished(after.content_hash, options_key)

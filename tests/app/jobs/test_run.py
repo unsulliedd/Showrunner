@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import pytest
 from PySide6.QtWidgets import QApplication
 
-from showrunner.app.jobs.hashing import stamp
 from showrunner.app.jobs.preview import FileOutcome, preview, preview_each
 from showrunner.app.jobs.run import JobResult, StalePreviewError, create_job, run_job
 from showrunner.app.jobs.stages import MetadataStage, Stage, StagePlan, StepResult, TracksStage
@@ -49,22 +48,6 @@ def test_apply_writes_each_file_and_records_it(files: SimpleNamespace, store: Jo
     assert progress == [(1, 2), (2, 2)]
     assert not result.cancelled
     assert store.unfinished() == []
-
-
-def test_a_renamed_finished_file_is_recognized(
-    files: SimpleNamespace, store: JobStore, profile: Profile, tmp_path: Path
-) -> None:
-    stage = files.FakeStage()
-    item = files.item("a.mkv")
-    run_job(store, start(store, profile, (stage,), [item]), (stage,), read=files.read)
-    moved = tmp_path / "elsewhere" / "renamed.mkv"
-    moved.parent.mkdir()
-    item.file.path.rename(moved)
-    again = preview([MediaItem(item.identity, files.read(moved))], profile, (stage,), finished=store.is_finished)
-    assert again.files[0].finished_before
-    assert again.files[0].outcome is FileOutcome.UNCHANGED
-    other = preview([MediaItem(item.identity, files.read(moved))], profile, (), finished=store.is_finished)
-    assert not other.files[0].finished_before  # other stages: another options key
 
 
 def test_a_file_changed_after_the_preview_is_not_written(
@@ -150,8 +133,6 @@ def test_each_file_keeps_its_own_options_in_the_job(files: SimpleNamespace, stor
     job = store.load(create_job(store, made, profiles, (stage,)))
     assert [job.profile_of(s).for_stage("tracks").flags_from_names for s in job.steps] == [True, False]
     run_job(store, job.id, (stage,), read=files.read)
-    for file in made.files:
-        assert store.is_finished(stamp(file.item.file.path).content_hash, file.options_key)
 
 
 def test_a_needs_remux_or_missing_file_gets_no_step(files: SimpleNamespace, store: JobStore, profile: Profile) -> None:

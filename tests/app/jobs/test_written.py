@@ -15,11 +15,12 @@ import pytest
 
 from showrunner.app.jobs import written as written_module
 from showrunner.app.jobs.hashing import stamp
-from showrunner.app.jobs.results import KEEP_DAYS, ResultStore
+from showrunner.app.jobs.results import ResultStore
 from showrunner.app.jobs.stages import RUNNERS, CleanupSets, PlanState, SubtitlesStage
 from showrunner.app.jobs.written import WrittenRecord, record_at
 from showrunner.app.profiles.profile import Profile
 from showrunner.app.review.actions import save, save_new_file
+from showrunner.app.settings.app_settings import AppSettings
 from showrunner.app.storage.paths import written_path
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
@@ -102,7 +103,7 @@ def entries() -> dict[str, Any]:
 
 def age(results: ResultStore) -> None:
     for folder in results.root.iterdir():
-        then = folder.stat().st_mtime - (KEEP_DAYS + 1) * 86400
+        then = folder.stat().st_mtime - (AppSettings.keep_days + 1) * 86400
         os.utime(folder, (then, then))
 
 

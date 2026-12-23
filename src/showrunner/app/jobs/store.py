@@ -20,6 +20,10 @@ from showrunner.app.profiles import registered  # noqa: F401  # a stored profile
 from showrunner.app.profiles.profile import Profile, profile_from_json, profile_to_json
 from showrunner.core.media import MediaItem
 
+# The message of a waiting file's subtitle step made again while it is still to end: "sent-back: <lines>", the lines
+# sent back to be translated again; 0 where the file's cleanup changed (a decline) and its steps run again.
+SENT_BACK = "sent-back"
+
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
     id INTEGER PRIMARY KEY,
@@ -40,11 +44,6 @@ CREATE TABLE IF NOT EXISTS steps (
     state TEXT NOT NULL,
     message TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (job, position)
-);
-CREATE TABLE IF NOT EXISTS finished (
-    content_hash TEXT NOT NULL,
-    options_key TEXT NOT NULL,
-    PRIMARY KEY (content_hash, options_key)
 );
 CREATE TABLE IF NOT EXISTS queue (
     job INTEGER PRIMARY KEY REFERENCES jobs (id),
@@ -152,6 +151,7 @@ class JobStore:
             # Write-ahead logging keeps a reader from blocking the writer; the setting stays with the file.
             connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript(_SCHEMA)
+            connection.execute("DROP TABLE IF EXISTS finished")  # an earlier version's, which nothing reads
 
     @contextlib.contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
@@ -344,16 +344,45 @@ class JobStore:
                 "UPDATE queue SET mark = ?, message = '' WHERE job = ?", (QueueMark.QUEUED.value, job_id)
             )
 
-    def mark_finished(self, content_hash: str, options_key: str) -> None:
-        """Remember a file's content after its last step, so a renamed or moved copy is recognized as done."""
-        with self._connect() as connection:
-            connection.execute(
-                "INSERT OR IGNORE INTO finished (content_hash, options_key) VALUES (?, ?)", (content_hash, options_key)
-            )
+    # Records of ended jobs
 
-    def is_finished(self, content_hash: str, options_key: str) -> bool:
+    def ended_size(self) -> int:
+        """The bytes the records of the ended jobs hold; 0 where there are none."""
         with self._connect() as connection:
-            row = connection.execute(
-                "SELECT 1 FROM finished WHERE content_hash = ? AND options_key = ?", (content_hash, options_key)
-            ).fetchone()
-        return row is not None
+            return sum(self._bytes(connection, job) for job in self._ended(connection))
+
+    def clear_finished(self) -> int:
+        """Forget the jobs that ended, with their queue items, and shrink the file; the bytes their records held."""
+        with self._connect() as connection:
+            jobs = self._ended(connection)
+            freed = sum(self._bytes(connection, job) for job in jobs)
+            for table, column in (("queue", "job"), ("steps", "job"), ("jobs", "id")):
+                connection.executemany(f"DELETE FROM {table} WHERE {column} = ?", [(job,) for job in jobs])
+        if jobs:
+            # Outside a transaction, which VACUUM refuses; the checkpoint empties the log it was written to.
+            with contextlib.closing(sqlite3.connect(self._path, isolation_level=None)) as connection:
+                connection.execute("VACUUM")
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        return freed
+
+    def _ended(self, connection: sqlite3.Connection) -> list[int]:
+        """The jobs with every step in a final state, and the queue items cancelled or failed as a whole; never one
+        with a file that waits for approval or is being translated again."""
+        waiting = set(self.holding(SENT_BACK))
+        marks = dict(connection.execute("SELECT job, mark FROM queue").fetchall())
+        states: dict[int, list[str]] = {}
+        for job, state in connection.execute("SELECT job, state FROM steps").fetchall():
+            states.setdefault(job, []).append(state)
+        return [
+            job
+            for job, of_job in states.items()
+            if job not in waiting
+            and (marks.get(job) in (QueueMark.CANCELLED, QueueMark.FAILED) or all(s in FINAL for s in of_job))
+        ]
+
+    def _bytes(self, connection: sqlite3.Connection, job: int) -> int:
+        steps = connection.execute(
+            "SELECT COALESCE(SUM(LENGTH(item) + LENGTH(plan) + LENGTH(message)), 0) FROM steps WHERE job = ?", (job,)
+        ).fetchone()[0]
+        options = connection.execute("SELECT LENGTH(profile) FROM jobs WHERE id = ?", (job,)).fetchone()
+        return steps + (options[0] if options else 0)

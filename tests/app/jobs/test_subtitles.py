@@ -16,7 +16,7 @@ import pytest
 
 from showrunner.app.jobs import stages as stages_module
 from showrunner.app.jobs.preview import preview
-from showrunner.app.jobs.results import KEEP_DAYS, ResultStore
+from showrunner.app.jobs.results import ResultStore
 from showrunner.app.jobs.run import create_job, run_job
 from showrunner.app.jobs.stages import (
     CleanupSets,
@@ -33,6 +33,7 @@ from showrunner.app.jobs.store import JobStore, StepState
 from showrunner.app.jobs.written import WrittenRecord
 from showrunner.app.profiles import registered  # noqa: F401
 from showrunner.app.profiles.profile import Profile
+from showrunner.app.settings.app_settings import AppSettings
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.core.media import Episode, MediaFile, MediaItem, SubtitleFile
@@ -253,7 +254,7 @@ def test_folders_unused_for_long_are_pruned(tmp_path: Path) -> None:
         folder.mkdir(parents=True)
         (folder / "result.srt").write_text("", encoding="utf-8")
     now = os.stat(recent).st_mtime
-    os.utime(old, (now - (KEEP_DAYS + 1) * 86400,) * 2)
+    os.utime(old, (now - (AppSettings.keep_days + 1) * 86400,) * 2)
     results.prune(now)
     assert sorted(p.name for p in (tmp_path / "results").iterdir()) == ["recent"]
 

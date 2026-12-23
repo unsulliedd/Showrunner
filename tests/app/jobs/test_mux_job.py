@@ -10,7 +10,6 @@ from typing import Any
 
 import pytest
 
-from showrunner.app.jobs.hashing import stamp
 from showrunner.app.jobs.preview import FileOutcome, preview
 from showrunner.app.jobs.run import create_job, run_job
 from showrunner.app.jobs.stages import MetadataStage, MuxStage, TracksStage
@@ -112,7 +111,7 @@ def test_resume_after_an_interrupted_mux_removes_its_partial_file_and_runs_again
     assert sorted(p.name for p in setup.ep.video.parent.iterdir()) == ["Show Name - S01E01.mkv"]
 
 
-def test_a_new_name_is_reported_and_marked_finished(setup: Any, tmp_path: Path) -> None:
+def test_a_new_name_is_reported(setup: Any, tmp_path: Path) -> None:
     store = JobStore(tmp_path / "jobs.sqlite3")
     profile = setup.profile.with_options("mux", MuxOptions(suffix=" [remux]"))
     planned = preview([setup.item], profile, setup.stages)
@@ -120,7 +119,6 @@ def test_a_new_name_is_reported_and_marked_finished(setup: Any, tmp_path: Path) 
     written = result.steps[0].written
     assert written is not None
     assert written.name == "Show Name - S01E01 [remux].mkv"
-    assert store.is_finished(stamp(written).content_hash, planned.options_key)
 
 
 def test_a_run_that_finds_the_remux_finished_still_reports_the_new_name(setup: Any, tmp_path: Path) -> None:
@@ -162,7 +160,6 @@ def test_resume_finishes_a_remux_stopped_after_the_original_moved(setup: Any, tm
     detail = result.steps[0].detail
     assert isinstance(detail, MuxResult)
     assert detail.resumed
-    assert store.is_finished(stamp(setup.ep.video).content_hash, planned.options_key)
 
 
 def test_resume_touches_nothing_when_the_file_changed_by_hand(setup: Any, tmp_path: Path) -> None:

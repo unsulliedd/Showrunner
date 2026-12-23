@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from enum import StrEnum
 from pathlib import Path
@@ -73,6 +73,8 @@ class AppSettings:
     ai_models: dict[str, str] = field(default_factory=dict)
     # The GGUF model file the llama.cpp server the app starts serves; empty means the first of the app's own models.
     llama_model_file: str = ""
+    # The days a kept subtitle result may go unused before it is removed; 0 keeps results for good.
+    keep_days: int = 14
     # The cues a translation asks the model for at a time, and the cues before and after them sent as context. Larger
     # windows save little time and cost more when one falls back.
     translate_window: int = 40
@@ -101,9 +103,9 @@ def load_settings(path: Path | None = None) -> Loaded[AppSettings]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return Loaded(AppSettings(), [LoadWarning(WarningKind.UNREADABLE, str(path))])
+        return _unreadable(path)
     if not isinstance(data, dict):
-        return Loaded(AppSettings(), [LoadWarning(WarningKind.UNREADABLE, str(path))])
+        return _unreadable(path)
     warnings: list[LoadWarning] = []
     version = data.pop("format", None)
     for key in _RETIRED_KEYS:
@@ -114,7 +116,17 @@ def load_settings(path: Path | None = None) -> Loaded[AppSettings]:
         data["ai_models"] = {"ollama": model}
     if isinstance(version, int) and not isinstance(version, bool) and version > FORMAT_VERSION:
         warnings.append(LoadWarning(WarningKind.NEWER_FORMAT, "format"))
-    return Loaded(from_sparse(AppSettings, data, "settings", warnings), warnings)
+    settings = from_sparse(AppSettings, data, "settings", warnings)
+    # A keep time that cannot be read deletes nothing: it becomes 0, which the next save writes down.
+    raw = data.get("keep_days", AppSettings.keep_days)
+    if not isinstance(raw, int) or isinstance(raw, bool) or raw < 0:
+        settings = replace(settings, keep_days=0)
+    return Loaded(settings, warnings)
+
+
+def _unreadable(path: Path) -> Loaded[AppSettings]:
+    # The keep time the file held is unknown, so no result is removed for its age.
+    return Loaded(AppSettings(keep_days=0), [LoadWarning(WarningKind.UNREADABLE, str(path))])
 
 
 def save_settings(settings: AppSettings, path: Path | None = None) -> None:
