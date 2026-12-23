@@ -41,13 +41,13 @@ class Download:
     def __call__(self, model: AppModel, progress: Any, cancel: threading.Event, pause: threading.Event) -> Path:
         self.models.append(model)
         self.pause = pause
+        path = app_models.model_path(model)  # now, as the real one: later the data folder may be another test's
         self.started.set()
         while not self.release.wait(0.02):
-            if cancel.is_set():
+            if cancel.is_set() or pause.is_set():
                 raise InstallCancelledError("cancelled")
         if isinstance(self.result, Exception):
             raise self.result
-        path = app_models.model_path(model)
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"GGUF")
         return path
@@ -59,8 +59,11 @@ def servers(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
 
 
 @pytest.fixture
-def view(controller: WindowController, servers: Callable[..., None]) -> LlamaServerView:
+def view(
+    controller: WindowController, servers: Callable[..., None], monkeypatch: pytest.MonkeyPatch
+) -> LlamaServerView:
     servers(preferred="llama_cpp")
+    monkeypatch.setattr(app_models, "free_space", lambda: 100 * GB)  # whatever this machine has
     shown = controller.settings.server_view
     shown.server = FakeServer()  # type: ignore[assignment]
     shown._find = lambda: Path("llama") / "llama-server.exe"
@@ -253,7 +256,6 @@ def test_closing_the_window_pauses_the_download(view: LlamaServerView, download:
     view.close()
     assert download.pause is not None
     assert download.pause.is_set()  # it stops at the next block and keeps its part
-    download.release.set()
 
 
 def question_for_llama(controller: WindowController) -> dict[str, Any]:
