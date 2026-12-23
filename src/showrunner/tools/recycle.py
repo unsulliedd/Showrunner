@@ -27,6 +27,11 @@ class RecycleError(OSError):
     """The files cannot go to the Recycle Bin; nothing was deleted."""
 
 
+class RecycleRefusedError(RecycleError):
+    """The Recycle Bin cannot take the files at all (no bin on the drive, one set to delete at once, or too small); the
+    shell was not asked."""
+
+
 class _FileOperation(ctypes.Structure):
     """SHFILEOPSTRUCTW."""
 
@@ -49,7 +54,7 @@ def recycle(paths: Sequence[Path]) -> None:
     if not paths:
         return
     if os.name != "nt":
-        raise RecycleError("the Recycle Bin is available on Windows only")
+        raise RecycleRefusedError("the Recycle Bin is available on Windows only")
     full = [path.resolve() for path in paths]
     for path in full:
         _check(path)
@@ -73,16 +78,29 @@ def _check(path: Path) -> None:
     if not kernel.GetVolumePathNameW(str(path), root, len(root)):
         raise RecycleError(f"the drive of {path.name} cannot be read")
     if kernel.GetDriveTypeW(root.value) != _DRIVE_FIXED:
-        raise RecycleError(f"{root.value} has no Recycle Bin")
+        raise RecycleRefusedError(f"{root.value} has no Recycle Bin")
     volume = ctypes.create_unicode_buffer(1024)
     if not kernel.GetVolumeNameForVolumeMountPointW(root.value, volume, len(volume)):
         return  # a folder mounted from elsewhere; the shell's own warning still guards it
     settings = _bin_settings(volume.value)
     if settings.get("NukeOnDelete"):
-        raise RecycleError(f"the Recycle Bin of {root.value} is set to delete files at once")
+        raise RecycleRefusedError(f"the Recycle Bin of {root.value} is set to delete files at once")
     capacity = settings.get("MaxCapacity")
-    if capacity is not None and path.stat().st_size > capacity * _MEGABYTE:
-        raise RecycleError(f"{path.name} is larger than the Recycle Bin of {root.value} holds")
+    if capacity is not None and size_of(path) > capacity * _MEGABYTE:
+        raise RecycleRefusedError(f"{path.name} is larger than the Recycle Bin of {root.value} holds")
+
+
+def size_of(path: Path) -> int:
+    """A file's size, or the sum of every file in a folder; links and junctions inside are not followed or counted."""
+    if not path.is_dir() or path.is_symlink() or path.is_junction():
+        return path.stat().st_size
+    total = 0
+    with os.scandir(path) as entries:
+        for entry in entries:
+            if entry.is_symlink() or entry.is_junction():
+                continue
+            total += size_of(Path(entry.path)) if entry.is_dir() else entry.stat().st_size
+    return total
 
 
 def _bin_settings(volume: str) -> dict[str, int]:

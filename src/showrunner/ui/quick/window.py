@@ -17,6 +17,7 @@ and repeats the part's own signal of the same name.
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Callable, Sequence
 from datetime import datetime
 from pathlib import Path
@@ -26,9 +27,10 @@ from PySide6.QtCore import Property, QByteArray, QModelIndex, QObject, QThreadPo
 
 from showrunner.app.batches.batch import Batches
 from showrunner.app.batches.leave_out import LeftOut
+from showrunner.app.dependencies import service
 from showrunner.app.jobs.run import Read
 from showrunner.app.jobs.store import JobStore
-from showrunner.app.library.loader import LibraryLoader
+from showrunner.app.library.loader import BackgroundJob, LibraryLoader
 from showrunner.app.profiles.store import ProfileStore
 from showrunner.app.storage.paths import jobs_path
 from showrunner.ui.library.model import LibraryModel
@@ -52,6 +54,8 @@ from showrunner.ui.quick.subtitles import SubtitleSettings
 from showrunner.ui.quick.templates import Templates
 from showrunner.ui.quick.window_state import Rect
 from showrunner.ui.quick.workspace import SAVE_DELAY_MS, MakePipeline, Statuses, Workspace, default_pipeline
+
+_log = logging.getLogger(__name__)
 
 # How long closing the window waits for a cancelled job to stop its program and leave the files in a known place.
 STOP_WAIT_MS = 10_000
@@ -218,9 +222,18 @@ class WindowController(QObject):
         return self.workspace.store
 
     def start(self) -> None:
-        """Check the programs in the background; `restore_workspace` reads the last folders again."""
+        """Check the programs in the background; `restore_workspace` reads the last folders again. Removals left for
+        this start go first, off the window's thread too, and every check waits for them."""
+        if service.begin_removals():
+            job = BackgroundJob(service.finish_removals)
+            job.finished.connect(self._settings.programs_view.take_refused)
+            job.failed.connect(self._on_removals_failed)
+            job.start()
         self.found.refresh()
         self._settings.server_view.check()
+
+    def _on_removals_failed(self, error: Exception) -> None:
+        _log.error("Removing the programs left for this start failed: %s", error)
 
     def restore_workspace(self) -> None:
         self.folders.restore_workspace()

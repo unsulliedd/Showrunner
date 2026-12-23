@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import threading
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from showrunner.app.ai import AI
@@ -12,7 +13,8 @@ from showrunner.app.storage.paths import tools_dir
 from showrunner.core.media import MediaFile
 from showrunner.tools.ai import AiError, Backend
 from showrunner.tools.dependencies import install as installer
-from showrunner.tools.dependencies.detect import DependencyStatus, Location, State, detect, version_key
+from showrunner.tools.dependencies import remove as removing
+from showrunner.tools.dependencies.detect import DependencyStatus, Location, State, detect, locate, version_key
 from showrunner.tools.dependencies.http import Http, UrllibHttp
 from showrunner.tools.dependencies.install import DownloadPlan, Progress
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, DependencySpec, PinnedFiles
@@ -20,10 +22,18 @@ from showrunner.tools.meaning import MeaningError
 from showrunner.tools.meaning import libraries as meaning_libraries
 from showrunner.tools.probe import Programs, probe
 from showrunner.tools.process import open_with_shell
+from showrunner.tools.recycle import RecycleRefusedError, recycle
 from showrunner.tools.silero import SileroError, SileroVad
 from showrunner.tools.silero import load as load_silero
 from showrunner.tools.speech import SpeechError
 from showrunner.tools.speech import libraries as speech_libraries
+
+_log = logging.getLogger(__name__)
+
+# Clear while the removals left for this start run: every search for a program waits, since checking a bundle opens
+# its files and would keep its folder from being moved.
+_settled = threading.Event()
+_settled.set()
 
 
 def user_path(spec_id: str) -> Path | None:
@@ -44,6 +54,7 @@ def set_user_path(spec_id: str, path: Path | None) -> None:
 
 def check(spec: DependencySpec, cancel: threading.Event | None = None) -> DependencyStatus:
     """The program as found on this machine; an AI backend's as its server says. Call it off the window's thread."""
+    _settled.wait()
     if isinstance(spec.source, PinnedFiles):
         return bundle(spec)
     found = detect(spec, tools_dir(), user_path(spec.id), cancel)
@@ -54,6 +65,7 @@ def check(spec: DependencySpec, cancel: threading.Event | None = None) -> Depend
 def program_file(spec_id: str) -> Path | None:
     """The program file found for `spec_id`, wherever it lies; None where none is found or it does not run. Its
     server, if any, is not asked. Call it off the window's thread."""
+    _settled.wait()
     found = detect(SPEC_BY_ID[spec_id], tools_dir(), user_path(spec_id))
     return found.path if found.state in (State.FOUND, State.OUTDATED) else None
 
@@ -121,6 +133,8 @@ def install(
     """Install into the tools folder and check the result. A path the user set still wins over the
     fresh copy, so it is cleared: installing is the user choosing the app's own copy."""
     spec = SPEC_BY_ID[plan.spec_id]
+    # Before the fresh copy is in, so no removal left for the next start can ever take it.
+    keep(spec.id)
     installer.install(spec, plan, tools_dir(), http or UrllibHttp(), progress, cancel)
     if user_path(spec.id) is not None:
         set_user_path(spec.id, None)
@@ -214,3 +228,128 @@ def tesseract_from(statuses: dict[str, DependencyStatus]) -> Path | None:
 def probe_file(path: Path, programs: Programs | None = None, cancel: threading.Event | None = None) -> MediaFile:
     """Read one file. Callers that read many files pass `programs` once instead of detecting for each."""
     return probe(path, programs or media_programs(cancel), cancel=cancel)
+
+
+# Removing a program the app installed: only ever its folder in the tools folder, `<tools>/<id>`.
+
+
+@dataclass(frozen=True, slots=True)
+class RemovalFacts:
+    """What the Remove question says: the folder's size, and where the copy used afterwards is (None: none is)."""
+
+    size: int
+    then: Location | None
+
+
+def removable(spec_id: str) -> bool:
+    """Whether the app's own folder of the program is there, whatever copy is in use."""
+    return removing.own_folder(tools_dir(), spec_id) is not None
+
+
+def removal_facts(spec_id: str) -> RemovalFacts:
+    """Call it off the window's thread: sizing a folder of hundreds of MB takes a moment."""
+    spec, size = SPEC_BY_ID[spec_id], removing.size(tools_dir(), spec_id)
+    if isinstance(spec.source, PinnedFiles):
+        return RemovalFacts(size, None)
+    path = user_path(spec_id)
+    if path is not None and _inside(path, tools_dir() / spec_id):
+        path = None  # cleared by the removal: it leads nowhere afterwards
+    other = locate(spec, tools_dir(), path, own_folder=False)
+    if other is not None and _inside(other[1], tools_dir() / spec_id):
+        other = None  # the app's own folder is on PATH
+    return RemovalFacts(size, other[0] if other is not None else None)
+
+
+def pending_removals() -> list[str]:
+    """The programs whose folders go at the next start."""
+    return removing.pending(tools_dir(), SPEC_BY_ID)
+
+
+def held(spec_id: str) -> bool:
+    """Whether the program's folder is held aside: the Recycle Bin refused it at this start."""
+    return removing.held(tools_dir(), spec_id) is not None
+
+
+def begin_removals() -> bool:
+    """At the start: whether removals were left for it. Every check then waits until `finish_removals` has run."""
+    if not removing.waiting(tools_dir()):
+        return False
+    _settled.clear()
+    return True
+
+
+def hold(spec_id: str) -> bool:
+    """Move the program's folder aside at once, so nothing starts it from here on; where it is in use, put it on the
+    list for the next start instead. Whether it was moved. Raises OSError where the list cannot be written."""
+    if removing.hold(tools_dir(), spec_id) is not None:
+        return True
+    if removable(spec_id):
+        removing.add_pending(tools_dir(), spec_id, SPEC_BY_ID)
+    return False
+
+
+def recycle_held(spec_id: str) -> str:
+    """The held folder to the Recycle Bin; "" once it went, else the bin's reason for not taking it (the folder stays
+    held, for a question). Any other failure puts the folder back and is raised. Call it off the window's thread."""
+    try:
+        removing.recycle_held(tools_dir(), spec_id, recycle)
+    except RecycleRefusedError as error:
+        return str(error)
+    except OSError:
+        removing.put_back(tools_dir(), spec_id)
+        raise
+    _removed(spec_id)
+    return ""
+
+
+def delete_held(spec_id: str) -> None:
+    """The held folder deleted for good, after the user said so. Where it fails part way, what is left is back at the
+    program's place, for a download to replace, and the error is raised. Call it off the window's thread."""
+    try:
+        removing.delete_held(tools_dir(), spec_id)
+    finally:
+        _removed(spec_id)
+
+
+def put_back(spec_id: str) -> bool:
+    """A held folder back at its place: the user did not want it deleted for good. Where that fails, the next start
+    does it."""
+    return removing.put_back(tools_dir(), spec_id)
+
+
+def keep(spec_id: str) -> None:
+    """Keep it: off the list for the next start, and back at its place where it was held."""
+    removing.drop_pending(tools_dir(), spec_id, SPEC_BY_ID)
+    removing.put_back(tools_dir(), spec_id)
+
+
+def finish_removals() -> dict[str, removing.Refused]:
+    """At the start, before the first check, off the window's thread: the removals left for it. A list or folder that
+    cannot be read never stops the start."""
+    try:
+        before = pending_removals()
+        refused = removing.finish(tools_dir(), SPEC_BY_ID, recycle)
+        for spec_id in set(before) - set(pending_removals()):
+            _forget_inside(spec_id)
+        return refused
+    except OSError as error:
+        _log.warning("The programs left to remove could not be removed: %s", error)
+        return {}
+    finally:
+        _settled.set()
+
+
+def _removed(spec_id: str) -> None:
+    removing.drop_pending(tools_dir(), spec_id, SPEC_BY_ID)
+    _forget_inside(spec_id)
+
+
+def _forget_inside(spec_id: str) -> None:
+    """A path the user chose inside the removed folder leads nowhere now; one elsewhere stays."""
+    path = user_path(spec_id)
+    if path is not None and _inside(path, tools_dir() / spec_id):
+        set_user_path(spec_id, None)
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return path.absolute().is_relative_to(folder.absolute())

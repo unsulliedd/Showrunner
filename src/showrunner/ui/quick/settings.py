@@ -130,6 +130,13 @@ class Settings(QObject):
         window.batch_changed.connect(self.changed)
         window.jobs.started.connect(self.changed)
         window.jobs.ended.connect(self.changed)
+        # Remove is held back while a job or the app's llama.cpp server runs; the cards follow both.
+        self.programs_view.job_running = lambda: window.jobs.busy
+        self.programs_view.server_running = self._server_running
+        self._server_was = False
+        window.jobs.started.connect(self.programs_view.changed)
+        window.jobs.ended.connect(self.programs_view.changed)
+        self.server_view.changed.connect(self._follow_own_server)
         window.found.ai_changed.connect(self.changed)
 
     # The dialog
@@ -300,6 +307,16 @@ class Settings(QObject):
         """The model ticked in llama.cpp's download question, now that the program is in: downloaded without a second
         question, and nothing starts by itself."""
         self.server_view.download(model, then_start=False)
+
+    def _server_running(self) -> bool:
+        return self.server_view.status().state in (ServerState.STARTING, ServerState.RUNNING)
+
+    def _follow_own_server(self) -> None:
+        """The cards drawn again only where the app's server started or ended, not on every move of a download."""
+        running = self._server_running()
+        if running != self._server_was:
+            self._server_was = running
+            self.programs_view.changed.emit()
 
     def _follow_servers(self) -> None:
         self.programs_view.follow_servers(AI.answering())

@@ -372,6 +372,7 @@ SIZES: dict[str, int] = {
     "strip_built_step": 8,  # not a size: the strip builds its cells in groups of this many files
     "window_min_width": 1024,
     "window_min_height": 640,
+    "slide_ms": 160,  # not a size: how long a bar takes to open or close, in milliseconds
     "pulse_ms": 700,  # not a size: one half of a loading placeholder's pulse, in milliseconds
 }
 

@@ -71,7 +71,7 @@ class AppSettings:
     # The AI model that translates and re-splits where a place chooses none, by backend id, since each server names
     # its own models; a backend without one has none chosen. Kept with the machine: it names models installed here.
     ai_models: dict[str, str] = field(default_factory=dict)
-    # The GGUF model file the llama.cpp server the app starts serves; empty until one is chosen in Settings.
+    # The GGUF model file the llama.cpp server the app starts serves; empty means the first of the app's own models.
     llama_model_file: str = ""
     # The cues a translation asks the model for at a time, and the cues before and after them sent as context. Larger
     # windows save little time and cost more when one falls back.

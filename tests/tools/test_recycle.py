@@ -71,3 +71,24 @@ def test_a_shell_failure_is_reported_and_the_file_stays(
         recycle([video])
     assert video.exists()
     assert len(no_shell) == 1
+
+
+def test_a_folder_is_sized_by_its_files_and_larger_than_the_bin_is_refused(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, no_shell: list[object]
+) -> None:
+    folder = tmp_path / "llama_cpp"
+    (folder / "bin").mkdir(parents=True)
+    (folder / "llama-server.exe").write_bytes(b"x" * (1024 * 1024))
+    (folder / "bin" / "ggml.dll").write_bytes(b"x" * (1024 * 1024 + 1))
+    assert module.size_of(folder) == 2 * 1024 * 1024 + 1
+    monkeypatch.setattr(module, "_bin_settings", lambda _volume: {"MaxCapacity": 2})
+    with pytest.raises(module.RecycleRefusedError, match="larger"):
+        recycle([folder])
+    assert folder.is_dir()
+    assert not no_shell
+
+
+def test_a_file_is_still_sized_by_itself(tmp_path: Path) -> None:
+    video = tmp_path / "Episode One.mkv"
+    video.write_bytes(b"x" * 300)
+    assert module.size_of(video) == 300

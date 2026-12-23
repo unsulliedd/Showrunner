@@ -72,13 +72,15 @@ def _expand(folder: str) -> Path | None:
     return None if "%" in expanded or "$" in expanded else Path(expanded)
 
 
-def _candidates(spec: DependencySpec, tools_dir: Path, user_path: Path | None) -> Iterator[tuple[Location, Path]]:
-    """Folders that may hold the program, in search order."""
+def _candidates(
+    spec: DependencySpec, tools_dir: Path, user_path: Path | None, own_folder: bool = True
+) -> Iterator[tuple[Location, Path]]:
+    """Folders that may hold the program, in search order; without the app's own folder where `own_folder` is off."""
     if user_path is not None:
         # The user may pick the program itself or the folder it is in.
         yield Location.USER, user_path.parent if user_path.is_file() else user_path
     own = tools_dir / spec.id
-    if own.is_dir():
+    if own_folder and own.is_dir():
         # Archives keep their own layout (`bin/` and the like), so the program may sit below the top folder.
         first = file_name(spec.executables[0])
         yield Location.TOOLS, own
@@ -93,10 +95,13 @@ def _candidates(spec: DependencySpec, tools_dir: Path, user_path: Path | None) -
             yield Location.INSTALL_DIR, expanded
 
 
-def locate(spec: DependencySpec, tools_dir: Path, user_path: Path | None = None) -> tuple[Location, Path] | None:
-    """The first folder, in search order, that holds every executable of `spec`, and the first executable there."""
+def locate(
+    spec: DependencySpec, tools_dir: Path, user_path: Path | None = None, own_folder: bool = True
+) -> tuple[Location, Path] | None:
+    """The first folder, in search order, that holds every executable of `spec`, and the first executable there;
+    without `own_folder`, the copy that would be used were the app's own folder gone."""
     names = [file_name(name) for name in spec.executables]
-    for location, folder in _candidates(spec, tools_dir, user_path):
+    for location, folder in _candidates(spec, tools_dir, user_path, own_folder):
         if all((folder / name).is_file() for name in names):
             return location, folder / names[0]
     return None

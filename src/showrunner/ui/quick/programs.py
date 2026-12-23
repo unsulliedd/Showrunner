@@ -3,6 +3,10 @@
 Checks and downloads run on a pool thread; their results come back through a bridge's signals, which Qt delivers on
 the GUI thread, so the window keeps painting and Cancel stays live. A download is confirmed first, and an installer
 is started only after a second yes; both questions are QML popups over `question`.
+
+Remove… moves the app's own folder of a program to the Recycle Bin. It is refused while a job runs or the app's
+llama.cpp server runs, checked on the window's thread in the same step that moves the folder aside, so nothing can
+start the program in between; sizing it and recycling it run on a pool thread.
 """
 
 from __future__ import annotations
@@ -22,8 +26,9 @@ from showrunner.app.ai import models as app_models
 from showrunner.app.dependencies import service
 from showrunner.app.settings.app_settings import load_settings
 from showrunner.tools.ai.models import AppModel
-from showrunner.tools.dependencies.detect import DependencyStatus, State, file_name
+from showrunner.tools.dependencies.detect import DependencyStatus, Location, State, file_name
 from showrunner.tools.dependencies.install import OTHER_SYSTEM, DownloadPlan, InstallCancelledError, system_tag
+from showrunner.tools.dependencies.remove import Refused
 from showrunner.tools.dependencies.specs import SPEC_BY_ID, SPECS, Archive, DependencySpec, PinnedFiles
 from showrunner.tools.meaning.model import TOKENIZERS_VERSION
 from showrunner.tools.process import ProcessError
@@ -50,6 +55,8 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
 _PRESENT = frozenset({State.FOUND, State.STOPPED})
 # The programs whose state is whether their server answers.
 SERVERS = ("ollama", "llama_cpp")
+# Windows Settings' list of installed apps, where a program with its own installer is removed.
+INSTALLED_APPS = "ms-settings:appsfeatures"
 
 
 def _megabytes(size: int) -> str:
@@ -141,12 +148,9 @@ def _program_row(spec: DependencySpec, status: DependencyStatus | None, has_user
         "name": tr(spec.name_key),
         "state": state,
         "tone": tone,
-        "checking": status is None,
+        "pulses": 2 if status is None else 0,  # the lines that pulse while the program is checked
         "details": details,
-        "unlocks": tr(
-            "dependencies.unlocks",
-            features=tr("common.list_separator").join(tr(f"feature.{feature.value}") for feature in spec.features),
-        ),
+        "unlocks": tr("dependencies.unlocks", features=_features(spec)),
         "user_path": has_user_path,
         "download": tr(f"dependencies.{download}"),
         "download_kind": "outline" if found else "primary",
@@ -158,6 +162,46 @@ def _program_row(spec: DependencySpec, status: DependencyStatus | None, has_user
         "problem": "",
         "locatable": True,
         "downloadable": True,
+    }
+
+
+def _features(spec: DependencySpec) -> str:
+    return tr("common.list_separator").join(tr(f"feature.{feature.value}") for feature in spec.features)
+
+
+def removal_fields(
+    status: DependencyStatus | None, own: bool, pending: str, refusal: str = "", wait: str = ""
+) -> dict[str, Any]:
+    """What a card adds for Remove: Remove… where the app's own folder is there (`own`), whatever copy is in use, held
+    back by `refusal` (said beside it) or `wait` (said when the pointer is over it); "Removed at the next start" with
+    Keep it where the removal waits for that, for the reason `pending`; and, for a copy found elsewhere, where it came
+    from."""
+    if pending:
+        return {
+            "removable": False,
+            "remove_enabled": False,
+            "remove_refusal": "",
+            "remove_wait": "",
+            "pending": True,
+            "where": pending,
+            "installed_apps": False,
+            "state": tr("dependencies.state.pending"),
+            "tone": "change",
+            "details": [],
+            "problem": "",
+            "locatable": False,
+            "downloadable": False,
+            "user_path": False,
+        }
+    place = status.location if status is not None else None
+    return {
+        "removable": own,
+        "remove_enabled": own and not refusal and not wait,
+        "remove_refusal": refusal if own else "",
+        "remove_wait": wait if own and not refusal else "",
+        "pending": False,
+        "where": tr(f"dependencies.where.{place.value}") if place and place is not Location.TOOLS else "",
+        "installed_apps": place is Location.INSTALL_DIR,
     }
 
 
@@ -186,7 +230,7 @@ class Programs(QObject):
     status bar, home card and plans."""
 
     changed = Signal()
-    status_changed = Signal()  # the message line and the progress, which move on every downloaded block
+    status_changed = Signal()  # the bar: its message and progress, which move on every downloaded block
     statuses_changed = Signal()
     model_asked = Signal(object)  # llama.cpp was installed with its model ticked: download that model now
 
@@ -202,17 +246,51 @@ class Programs(QObject):
         self._tone = ""
         self._progress = -1.0  # a fraction while a download knows its size, else -1
         self._cancellable = False
+        self._under_way = False  # the message is of work still going on; else it stays until Done
+        self._closed = False  # Settings was closed since the section last showed
+        self._checking: frozenset[str] = frozenset()  # the programs being checked, said on their cards
         self._question: dict[str, Any] = {}
         self._answer: Callable[[], None] = lambda: None
         self._focus = ""
         # The model ticked in llama.cpp's download question, downloaded once the program is installed.
         self._with_model: AppModel | None = None
+        self._on_no: Callable[[], None] = lambda: None
+        # What holds Remove back, read when the cards are drawn; the window sets both.
+        self.job_running: Callable[[], bool] = lambda: False
+        self.server_running: Callable[[], bool] = lambda: False
+        self._own: set[str] = set()  # the programs whose own folder is in the tools folder
+        self._pending: dict[str, str] = {}  # removed at the next start, each with why not now
+        self._removing = ""  # the program whose removal is under way, said on its button
+        self._refused: dict[str, Refused] = {}  # the Recycle Bin did not take them at this start: asked once shown
+        self._problems: dict[str, str] = {}  # a delete for good that failed part way, said on the card
 
     # What the section reads
 
     @Property(list, notify=changed)
     def rows(self) -> list[dict[str, Any]]:
-        return [row(spec, self._statuses.get(spec.id), service.user_path(spec.id) is not None) for spec in SPECS]
+        shown = []
+        for spec in SPECS:
+            status = self._statuses.get(spec.id)
+            found = row(spec, status, service.user_path(spec.id) is not None)
+            refusal = tr("dependencies.remove.server") if spec.id == LLAMA_CPP and self.server_running() else ""
+            wait = tr("dependencies.remove.job") if self.job_running() else ""
+            found |= removal_fields(status, spec.id in self._own, self._pending.get(spec.id, ""), refusal, wait)
+            found["remove"] = tr(
+                "dependencies.remove.under_way" if spec.id == self._removing else "dependencies.remove"
+            )
+            if problem := self._problems.get(spec.id):
+                found |= {"problem": problem, "downloadable": True}
+            if spec.id in self._checking and status is not None:
+                # What was known gives way to as many pulsing lines, so the card keeps its height.
+                lines = len(found["details"])
+                found |= {
+                    "state": tr("dependencies.state.checking"),
+                    "tone": "faint",
+                    "details": [],
+                    "pulses": lines,
+                }
+            shown.append(found)
+        return shown
 
     @Property(list, notify=changed)
     def groups(self) -> list[dict[str, Any]]:
@@ -230,8 +308,14 @@ class Programs(QObject):
     def cancellable(self) -> bool:
         return self._cancellable
 
+    @Property(bool, notify=status_changed)
+    def dismissable(self) -> bool:
+        """The bar only waits to be read: Done closes it."""
+        return self._message != "" and not self._under_way
+
     @Property(str, notify=status_changed)
     def message(self) -> str:
+        """What the bar above the list says; empty, the bar is closed. A check says nothing here: its cards do."""
         return self._message
 
     @Property(str, notify=status_changed)
@@ -278,16 +362,21 @@ class Programs(QObject):
     def show(self, spec_id: str = "") -> None:
         """The section opened (on `spec_id`'s row, from a "Get it"): check every program until a check came back."""
         self._focus = spec_id
+        self._closed = False
         self.changed.emit()
         if not self._statuses and not self.busy:
             self.check_all()
+        elif not self.busy:
+            self._ask_refused()
 
     @Slot()
     def stop(self) -> None:
-        """Settings closed: a download stops (its job removes its own staging folder) and a question waiting for an
-        answer is a no. A check goes on, so the rows are there next time."""
-        if self._cancellable:
-            self._cancel.set()
+        """Settings closed: a download stops (its job removes its own staging folder), a bar that was there to read
+        closes and a question waiting for an answer is a no. A check goes on, so the rows are there next time, and so
+        does a removal, whose bar is there again while it lasts."""
+        self._closed = True
+        self.cancel()
+        self.dismiss()
         self.answer(False)
 
     # Actions
@@ -296,12 +385,8 @@ class Programs(QObject):
     def check_all(self) -> None:
         if self.busy:
             return
-        self._start(
-            tr("prefs.programs.title"),
-            tr("dependencies.busy.checking"),
-            lambda _: service.check_all(self._cancel),
-            self._on_checked,
-        )
+        self._checking = frozenset(SPEC_BY_ID)
+        self._start(tr("prefs.programs.title"), "", lambda _: service.check_all(self._cancel), self._on_checked)
 
     @Slot(str)
     def locate(self, spec_id: str) -> None:
@@ -341,7 +426,6 @@ class Programs(QObject):
         if spec is None or self.busy:
             return
         name = tr(spec.name_key)
-        self._say("")
         self._start(
             name,
             tr("dependencies.busy.resolving", name=name),
@@ -351,7 +435,22 @@ class Programs(QObject):
 
     @Slot()
     def cancel(self) -> None:
+        """Cancel: the download stops and the bar closes at once; the job ends on its own a moment later."""
+        if not self._cancellable:
+            return
         self._cancel.set()
+        self._with_model = None
+        self._message = ""
+        self._cancellable = self._under_way = False
+        self._progress = -1.0
+        self.status_changed.emit()
+
+    @Slot()
+    def dismiss(self) -> None:
+        """Done: what the bar said was read."""
+        if self.dismissable:
+            self._message = ""
+            self.status_changed.emit()
 
     @Slot(bool)
     def answer(self, yes: bool) -> None:
@@ -360,13 +459,54 @@ class Programs(QObject):
             return
         if not yes or not self._question.get("ticked", False):
             self._with_model = None
-        go, no = self._answer, self._question.get("no", "")
+        go, no, on_no = self._answer, self._question.get("no", ""), self._on_no
         self._question = {}
-        self._answer = lambda: None
+        self._answer = self._on_no = lambda: None
         if yes:
             go()
         else:
-            self._say(no)
+            if no:
+                self._say(no)
+            self.changed.emit()
+            on_no()
+
+    @Slot(str)
+    def remove(self, spec_id: str) -> None:
+        """Remove…: the folder is sized in the background, then the question asks once."""
+        spec = SPEC_BY_ID.get(spec_id)
+        if spec is None or self.busy or spec_id not in self._own or self._refusal(spec_id):
+            return
+        name = tr(spec.name_key)
+        self._problems.pop(spec_id, None)
+        self._start(
+            name,
+            tr("dependencies.busy.measuring", name=name),
+            lambda _: service.removal_facts(spec_id),
+            lambda facts: self._confirm_remove(spec, facts),
+        )
+
+    @Slot(str)
+    def keep(self, spec_id: str) -> None:
+        """Keep it: the removal left for the next start is taken back."""
+        spec = SPEC_BY_ID.get(spec_id)
+        if spec is None or self.busy:
+            return
+        try:
+            service.keep(spec_id)
+        except OSError as error:
+            self._say(tr("dependencies.failed", name=tr(spec.name_key), error=error), "drop")
+            return
+        self._refused.pop(spec_id, None)
+        self._pending.pop(spec_id, None)
+        self._check_one(spec)
+
+    @Slot()
+    def open_installed_apps(self) -> None:
+        QDesktopServices.openUrl(QUrl(INSTALLED_APPS))
+
+    def take_refused(self, refused: dict[str, Refused]) -> None:
+        """What the Recycle Bin did not take at this start: asked about once Programs shows."""
+        self._refused = dict(refused)
 
     # Jobs
 
@@ -378,7 +518,8 @@ class Programs(QObject):
         on_done: Callable[[Any], None],
         on_progress: Callable[[int, int | None], None] | None = None,
     ) -> None:
-        """Run `work` on a pool thread; `on_done` and `on_progress` are called on the GUI thread."""
+        """Run `work` on a pool thread; `on_done` and `on_progress` are called on the GUI thread. `message` takes the
+        place of what the bar said; without one the bar stays as it is."""
         self._cancel.clear()
         self._job_name = name
         self._on_done = on_done
@@ -389,7 +530,9 @@ class Programs(QObject):
         bridge.finished.connect(self._finish)
         bridge.failed.connect(self._on_failed)
         bridge.progress.connect(self._report_progress)
-        self._message, self._tone = message, "muted"
+        if message:
+            self._message, self._tone = message, "muted"
+        self._under_way = bool(message)
         self._progress = -1.0
         self._cancellable = on_progress is not None
         self.changed.emit()
@@ -410,8 +553,10 @@ class Programs(QObject):
 
     def _idle(self) -> None:
         self._bridge = None
-        self._cancellable = False
+        self._cancellable = self._under_way = False
         self._progress = -1.0
+        self._removing = ""
+        self._checking = frozenset()
 
     def _finish(self, result: Any) -> None:
         self._idle()
@@ -420,50 +565,199 @@ class Programs(QObject):
         self.status_changed.emit()
 
     def _report_progress(self, done: int, total: int | None) -> None:
-        if self._on_progress is not None:
+        if self._on_progress is not None and not self._cancel.is_set():
             self._on_progress(done, total)
             self.status_changed.emit()
 
     def _on_failed(self, error: Exception) -> None:
+        # Closing Settings gave up on whatever ran but a removal, so there is nobody to tell.
+        given_up = isinstance(error, InstallCancelledError) or (self._closed and not self._removing)
         self._idle()
         self._with_model = None
-        if isinstance(error, InstallCancelledError):
-            self._say(tr("dependencies.cancelled"))
-        else:
-            self._say(tr("dependencies.failed", name=self._job_name, error=error), "drop")
+        self._say("" if given_up else tr("dependencies.failed", name=self._job_name, error=error), "drop")
 
     def _say(self, text: str, tone: str = "muted") -> None:
-        self._message, self._tone = text, tone
+        """Said in the bar until Done. What went well after Settings was closed is not: the card says it."""
+        self._message, self._tone = "" if self._closed and tone == "add" else text, tone
         self.changed.emit()
         self.status_changed.emit()
 
     def _show(self, statuses: dict[str, DependencyStatus]) -> None:
         self._statuses.update(statuses)
+        self._own = {spec.id for spec in SPECS if service.removable(spec.id)}
+        self._pending = {
+            spec_id: tr(
+                "dependencies.remove.pending_refused" if service.held(spec_id) else "dependencies.remove.pending"
+            )
+            for spec_id in service.pending_removals()
+        }
         self.statuses_changed.emit()
         self.changed.emit()
 
     def _on_checked(self, statuses: dict[str, DependencyStatus]) -> None:
-        self._message = ""
+        self._problems.clear()
         self._show(statuses)
+        self._ask_refused()
 
     def _check_one(self, spec: DependencySpec) -> None:
+        self._checking = frozenset({spec.id})
         self._start(
             tr(spec.name_key),
-            tr("dependencies.busy.checking"),
+            "",
             lambda _: service.check(spec, self._cancel),
-            lambda status: self._on_one(spec, status),
+            lambda status: self._show({spec.id: status}),
         )
 
-    def _on_one(self, spec: DependencySpec, status: DependencyStatus) -> None:
-        self._message = ""
-        self._show({spec.id: status})
-
-    def _ask(self, title: str, text: str, no: str, go: Callable[[], None]) -> None:
-        self._question = {"title": title, "text": text, "no": no}
+    def _ask(
+        self,
+        title: str,
+        text: str,
+        no: str,
+        go: Callable[[], None],
+        yes_text: str = "",
+        danger: bool = False,
+        on_no: Callable[[], None] | None = None,
+    ) -> None:
+        """`no` is said after a no; `yes_text` names the yes button where the plain one does not fit."""
+        self._question = {"title": title, "text": text, "no": no, "yes_text": yes_text, "danger": danger}
         self._answer = go
+        self._on_no = on_no or (lambda: None)
         self.changed.emit()
 
+    # Removing
+
+    def _refusal(self, spec_id: str) -> str:
+        """Why Remove is held back now: the app's llama.cpp server runs, or a job does."""
+        if spec_id == LLAMA_CPP and self.server_running():
+            return tr("dependencies.remove.server")
+        return tr("dependencies.remove.job") if self.job_running() else ""
+
+    def _confirm_remove(self, spec: DependencySpec, facts: service.RemovalFacts) -> None:
+        self._message = ""
+        if self._closed:
+            return  # closing Settings was a no
+        name = tr(spec.name_key)
+        if facts.then is not None:
+            after = tr(f"dependencies.remove.then.{facts.then.value}")
+        else:
+            after = tr("dependencies.remove.off", features=_features(spec))
+        self._ask(
+            tr("dependencies.remove.title", name=name),
+            tr("dependencies.remove.text", size=_megabytes(facts.size), after=after),
+            "",
+            lambda: self._remove_now(spec, facts.size),
+            tr("dependencies.remove.yes"),
+            danger=True,
+        )
+
+    def _remove_now(self, spec: DependencySpec, size: int) -> None:
+        """The yes: checked again and moved aside in this one step on the window's thread, so no job or server can
+        start the program in between; then to the Recycle Bin in the background. A folder in use waits for the next
+        start."""
+        if refusal := self._refusal(spec.id):
+            self._say(refusal, "drop")
+            return
+        if self.busy:
+            return
+        name = tr(spec.name_key)
+        try:
+            moved = service.hold(spec.id)
+        except OSError as error:
+            self._say(tr("dependencies.failed", name=name, error=error), "drop")
+            return
+        if not moved:
+            self._show({})
+            return
+        self._removing = spec.id
+
+        def work(_: object) -> tuple[str, str, DependencyStatus | None]:
+            try:
+                reason = service.recycle_held(spec.id)
+            except OSError as error:
+                return "", str(error), service.check(spec, self._cancel)
+            return reason, "", None if reason else service.check(spec, self._cancel)
+
+        self._start(
+            name,
+            tr("dependencies.busy.removing", name=name),
+            work,
+            lambda result: self._on_recycled(spec, size, *result),
+        )
+
+    def _on_recycled(
+        self, spec: DependencySpec, size: int, reason: str, error: str, status: DependencyStatus | None
+    ) -> None:
+        if reason:
+            self._message = ""
+            self._ask_delete(spec, size, reason, lambda: self._put_back(spec))
+            return
+        if status is not None:
+            self._show({spec.id: status})
+        name = tr(spec.name_key)
+        if error:
+            self._say(tr("dependencies.failed", name=name, error=error), "drop")
+        else:
+            self._say(tr("dependencies.removed", name=name), "add")
+
+    def _ask_delete(self, spec: DependencySpec, size: int, reason: str, on_no: Callable[[], None]) -> None:
+        """Asked only where the Recycle Bin cannot take the folder; never done without this question."""
+        name = tr(spec.name_key)
+        self._ask(
+            tr("dependencies.delete.title", name=name),
+            tr("dependencies.delete.text", size=_megabytes(size), reason=reason),
+            "",
+            lambda: self._delete(spec),
+            tr("dependencies.delete.yes"),
+            danger=True,
+            on_no=on_no,
+        )
+
+    def _ask_refused(self) -> None:
+        """One removal the Recycle Bin refused at this start, asked about now that Programs shows; a no leaves it for
+        the next start."""
+        if self._question or self.busy or not self._refused:
+            return
+        spec_id, refused = next(iter(self._refused.items()))
+        del self._refused[spec_id]
+        self._ask_delete(SPEC_BY_ID[spec_id], refused.size, refused.reason, lambda: None)
+
+    def _put_back(self, spec: DependencySpec) -> None:
+        if service.put_back(spec.id):
+            self._check_one(spec)
+        else:
+            self._say(tr("dependencies.not_put_back", name=tr(spec.name_key)), "drop")
+
+    def _delete(self, spec: DependencySpec) -> None:
+        if self.busy:
+            return
+        name = tr(spec.name_key)
+        self._removing = spec.id
+
+        def work(_: object) -> tuple[str, DependencyStatus]:
+            try:
+                service.delete_held(spec.id)
+            except OSError as error:
+                return str(error), service.check(spec, self._cancel)
+            return "", service.check(spec, self._cancel)
+
+        self._start(
+            name, tr("dependencies.busy.deleting", name=name), work, lambda result: self._on_deleted(spec, *result)
+        )
+
+    def _on_deleted(self, spec: DependencySpec, error: str, status: DependencyStatus) -> None:
+        self._show({spec.id: status})
+        name = tr(spec.name_key)
+        if error:
+            # What is left is back at its place: a download replaces it.
+            self._problems[spec.id] = tr("dependencies.delete.failed", error=error)
+            self._say(tr("dependencies.failed", name=name, error=error), "drop")
+        else:
+            self._say(tr("dependencies.deleted", name=name), "add")
+
     def _confirm_download(self, spec: DependencySpec, plan: DownloadPlan) -> None:
+        self._message = ""
+        if self._closed:
+            return  # closing Settings was a no
         name = tr(spec.name_key)
         hosts = list(dict.fromkeys(urlsplit(asset.url).hostname or "" for asset in plan.assets))
         host = (
@@ -481,7 +775,6 @@ class Programs(QObject):
             text = tr("dependencies.confirm_download_plain", size=_megabytes(size), **values)
         else:
             text = tr("dependencies.confirm_download", size=_megabytes(size), **values)
-        self._message = ""
         self._ask(tr("dependencies.confirm_title", name=name), text, "", lambda: self._fetch(spec, plan))
         if spec.id == LLAMA_CPP:
             self._offer_model()
@@ -544,6 +837,8 @@ class Programs(QObject):
             )
 
     def _on_installed(self, spec: DependencySpec, status: DependencyStatus) -> None:
+        self._problems.pop(spec.id, None)
+        self._refused.pop(spec.id, None)
         self._show({spec.id: status})
         model, self._with_model = self._with_model, None
         if spec.id == LLAMA_CPP and model is not None:
@@ -555,6 +850,8 @@ class Programs(QObject):
     def _offer_installer(self, spec: DependencySpec, path: Path) -> None:
         name = tr(spec.name_key)
         self._message = ""
+        if self._cancel.is_set():
+            return  # cancelled just as the download ended
 
         def start() -> None:
             try:

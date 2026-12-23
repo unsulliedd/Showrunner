@@ -1,18 +1,25 @@
+import ctypes
 import os
 import re
 import shutil
 import subprocess
+import sys
+import tempfile
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 
+import platformdirs
+import pytest
+
+# The data folder of the whole run, set before anything of the app is imported and never unset: work that outlives its
+# test must not find the user's own folder. Each worker process imports this file, so each has one.
+os.environ["SHOWRUNNER_HOME"] = tempfile.mkdtemp(prefix="showrunner-tests-")
 # Must be set before Qt loads a platform plugin: renders to memory, so tests need no display.
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
-from pathlib import Path
-
-import pytest
 from PySide6.QtWidgets import QApplication
 
 from showrunner.app.library.library import Library
@@ -23,11 +30,85 @@ from showrunner.core.track import AudioProperties, SubtitleProperties, Track, Tr
 from showrunner.stages.scan import Alternatives, ProbeFailure
 from showrunner.tools.ai import AiError, ChatAnswer, ChatRequest, ErrorKind
 
+RUN_HOME = os.environ["SHOWRUNNER_HOME"]
+
+# The user's own data folder, found without the variable above. Nothing in it is moved, renamed or deleted by a test.
+GUARDED = [platformdirs.user_data_dir("Showrunner", appauthor=False)]
+
+
+class RealFolderError(Exception):
+    """A test was about to move, rename or delete something of the user's."""
+
+
+def refuse_real(*targets: object) -> None:
+    """Raises where a target lies in a guarded folder, is one, or holds one; as written, and with links followed."""
+    for target in targets:
+        if not isinstance(target, (str, bytes, os.PathLike)):
+            continue
+        written = os.path.abspath(os.fsdecode(target))
+        for path in {os.path.normcase(written), os.path.normcase(os.path.realpath(written))}:
+            for folder in GUARDED:
+                for real in {os.path.normcase(os.path.abspath(folder)), os.path.normcase(os.path.realpath(folder))}:
+                    if path == real or path.startswith(real + os.sep) or real.startswith(path.rstrip(os.sep) + os.sep):
+                        raise RealFolderError(f"refused in tests: {written}")
+
+
+_REFUSED_EVENTS = {"os.rename", "os.remove", "os.rmdir", "shutil.rmtree", "shutil.move"}
+
+
+def _audit(event: str, args: tuple[object, ...]) -> None:
+    if event in _REFUSED_EVENTS:
+        refuse_real(*args)
+
+
+# Python reports every rename, replace and delete here before it happens, on any thread; a hook cannot be removed.
+sys.addaudithook(_audit)
+
+if os.name == "nt":
+    # The shell's file operation is no Python call, so it is wrapped. A stand-in that monkeypatch undoes ends here.
+    _shell = ctypes.windll.shell32.SHFileOperationW
+
+    def _guarded_shell(reference: object) -> int:
+        operation = reference._obj  # type: ignore[attr-defined]
+        address = ctypes.c_void_p.from_buffer(operation, type(operation).pFrom.offset).value
+        while address and (name := ctypes.wstring_at(address)):
+            refuse_real(name)
+            address += (len(name) + 1) * ctypes.sizeof(ctypes.c_wchar)
+        return int(_shell(reference))
+
+    ctypes.windll.shell32.SHFileOperationW = _guarded_shell
+
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_auto_num_workers(config: pytest.Config) -> int | None:
     """No workers for a run of tests named one by one (`path::name`): starting them takes longer than such a run."""
     return 0 if config.args and all("::" in arg for arg in config.args) else None
+
+
+def pytest_unconfigure() -> None:
+    shutil.rmtree(RUN_HOME, ignore_errors=True)  # the variable stays: a thread still running finds no other folder
+
+
+@pytest.fixture(autouse=True)
+def home_of_its_own(tmp_path_factory: pytest.TempPathFactory) -> Iterator[None]:
+    """Every test has a data folder of its own, and the run's afterwards. Set without monkeypatch, so a test that calls
+    `monkeypatch.undo()` falls back to it."""
+    os.environ["SHOWRUNNER_HOME"] = str(tmp_path_factory.mktemp("home"))
+    yield
+    os.environ["SHOWRUNNER_HOME"] = RUN_HOME
+
+
+@pytest.fixture
+def guard_folder() -> Iterator[Callable[[Path], None]]:
+    """Guards a stand-in the way the user's real data folder is guarded, until the test ends."""
+    before = len(GUARDED)
+    yield lambda folder: GUARDED.append(str(folder))
+    del GUARDED[before:]
+
+
+@pytest.fixture
+def guarded() -> tuple[str, ...]:
+    return tuple(GUARDED)
 
 
 @pytest.fixture(scope="session")

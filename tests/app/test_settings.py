@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -66,14 +67,22 @@ def test_home_override_moves_everything(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 def test_default_location_is_the_platform_user_data_folder(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv(HOME_ENV_VAR, raising=False)
-    assert data_dir().name == "Showrunner"
-    assert data_dir().parent.name != "Showrunner"
+    home = os.environ[HOME_ENV_VAR]
+    with monkeypatch.context() as patch:  # unset only while the path is worked out; nothing is opened there
+        patch.delenv(HOME_ENV_VAR)
+        default = data_dir()
+    assert os.environ[HOME_ENV_VAR] == home
+    assert default.name == "Showrunner"
+    assert default.parent.name != "Showrunner"
 
 
 def test_empty_home_variable_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(HOME_ENV_VAR, "")
-    assert data_dir().name == "Showrunner"
+    home = os.environ[HOME_ENV_VAR]
+    with monkeypatch.context() as patch:
+        patch.setenv(HOME_ENV_VAR, "")
+        default = data_dir()
+    assert os.environ[HOME_ENV_VAR] == home
+    assert default.name == "Showrunner"
 
 
 def test_tool_paths_round_trip(tmp_path: Path) -> None:

@@ -111,7 +111,7 @@ Popup {
 
                 objectName: "confirmYes"
                 visible: popup.yes !== ""
-                kind: popup.danger ? "outline" : "primary"
+                kind: popup.danger ? "danger" : "primary"
                 text: popup.yes
                 onClicked: popup.answer(true)
             }

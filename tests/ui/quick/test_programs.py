@@ -230,10 +230,13 @@ def test_cancel_stops_a_download_and_nothing_changes(
     programs.download("ffmpeg", "")
     qtbot.waitUntil(lambda: bool(programs.question))
     programs.answer(True)
-    assert programs.cancellable
+    assert (programs.message != "", programs.cancellable, programs.dismissable) == (True, True, False)
     programs.cancel()
+    assert (programs.message, programs.cancellable) == ("", False)  # at once, while the job still ends
+    programs._report_progress(1, 2)  # a block that was on its way when Cancel came
+    assert programs.message == ""
     qtbot.waitUntil(lambda: not programs.busy)
-    assert programs.message == "Cancelled. Nothing was changed."
+    assert programs.message == ""
 
 
 def test_get_it_opens_settings_on_the_program(
@@ -261,6 +264,7 @@ def test_closing_during_the_first_check_keeps_it_and_a_question_is_a_no(
     programs.stop()  # Settings closed while the check runs: the check goes on
     qtbot.waitUntil(lambda: not programs.busy)
     assert programs.statuses == statuses
+    programs.show()
     monkeypatch.setattr(service, "plan_download", lambda spec_id, variant=None: _plan(spec_id, Archive.ZIP))
     programs.download("ffmpeg", "")
     qtbot.waitUntil(lambda: bool(programs.question))

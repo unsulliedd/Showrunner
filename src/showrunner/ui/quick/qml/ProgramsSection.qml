@@ -4,23 +4,32 @@ import QtQuick.Layouts
 import Showrunner
 
 // Programs: every external program with its state, version and place, what it turns on, and the ways to locate,
-// download or look it up. A download is confirmed first; an installer starts only after a second yes.
+// download or look it up. A download is confirmed first; an installer starts only after a second yes. Remove… moves
+// the app's own folder of a program to the Recycle Bin, after a question; a copy found elsewhere says where it came
+// from instead.
 SettingsPage {
     id: page
 
     readonly property var programs: app.settings.programs
 
-    title: Strings.t("prefs.programs.title")
-    lead: Strings.t("prefs.programs.lead")
+    pinned: [
+        SettingsTitle {
+            title: Strings.t("prefs.programs.title")
+            lead: Strings.t("prefs.programs.lead")
 
-    actions: [
-        ActionButton {
-            objectName: "recheck"
-            kind: "ghost"
-            iconName: "resume"
-            text: Strings.t("prefs.programs.recheck")
-            enabled: !page.programs.busy
-            onClicked: page.programs.check_all()
+            actions: [
+                ActionButton {
+                    objectName: "recheck"
+                    kind: "ghost"
+                    iconName: "resume"
+                    text: Strings.t("prefs.programs.recheck")
+                    enabled: !page.programs.busy
+                    onClicked: page.programs.check_all()
+                }
+            ]
+        },
+        ProgramsBar {
+            programs: page.programs
         }
     ]
 
@@ -92,7 +101,8 @@ SettingsPage {
                         radius: Theme.radius_md
                         color: Theme.panel_2
                         border.width: Theme.stroke
-                        border.color: modelData.id === page.programs.focus ? Theme.control : Theme.line
+                        border.color: modelData.pending ? Theme.change
+                                    : modelData.id === page.programs.focus ? Theme.control : Theme.line
                         Accessible.role: Accessible.Grouping
                         Accessible.name: modelData.name
 
@@ -145,25 +155,23 @@ SettingsPage {
                                 }
                             }
 
-                            // Why a bundle does not run, said in the drop tone.
-                            UiText {
-                                Layout.fillWidth: true
-                                visible: card.modelData.problem !== ""
+                            // Why a bundle does not run, or what a delete left behind.
+                            Hint {
                                 text: card.modelData.problem
-                                color: Theme.drop
-                                font.pixelSize: Theme.text_sm
+                                tone: "drop"
                             }
 
                             // While the program is checked, its version and place lines are held by pulsing bars, so the card
                             // keeps its height when they arrive.
                             Repeater {
-                                model: card.modelData.checking ? 2 : 0
+                                model: card.modelData.pulses
 
                                 delegate: UiText {
                                     required property int index
 
                                     // Empty, it still takes one line's height.
                                     Layout.fillWidth: true
+                                    mono: index > 0
                                     font.pixelSize: Theme.text_sm
 
                                     Rectangle {
@@ -190,8 +198,10 @@ SettingsPage {
                                 }
                             }
 
+                            // Where a copy found elsewhere came from, or why a removal waits, in place of what it
+                            // turns on.
                             Hint {
-                                text: card.modelData.unlocks
+                                text: card.modelData.where || card.modelData.unlocks
                             }
 
                             Flow {
@@ -255,6 +265,69 @@ SettingsPage {
                                 }
 
                                 ActionButton {
+                                    objectName: "keep_" + card.modelData.id
+                                    visible: card.modelData.pending
+                                    text: Strings.t("dependencies.keep")
+                                    enabled: !page.programs.busy
+                                    onClicked: page.programs.keep(card.modelData.id)
+                                }
+
+                                ActionButton {
+                                    visible: card.modelData.installed_apps
+                                    text: Strings.t("dependencies.installed_apps")
+                                    onClicked: page.programs.open_installed_apps()
+                                }
+
+                                // A disabled button takes no pointer, so the reason a job holds it back is shown from
+                                // the item around it.
+                                Item {
+                                    visible: card.modelData.removable
+                                    implicitWidth: removeButton.implicitWidth
+                                    implicitHeight: removeButton.implicitHeight
+
+                                    ActionButton {
+                                        id: removeButton
+
+                                        objectName: "remove_" + card.modelData.id
+                                        anchors.fill: parent
+                                        kind: "danger"
+                                        text: card.modelData.remove
+                                        enabled: card.modelData.remove_enabled && !page.programs.busy
+                                        onClicked: page.programs.remove(card.modelData.id)
+                                    }
+
+                                    HoverHandler {
+                                        id: removeHover
+                                    }
+
+                                    Tip {
+                                        visible: removeHover.hovered && card.modelData.remove_wait !== ""
+                                        text: card.modelData.remove_wait
+                                    }
+                                }
+
+                                // Why Remove is held back, beside it: the app's llama.cpp server runs.
+                                Rectangle {
+                                    objectName: "removeRefusal_" + card.modelData.id
+                                    visible: card.modelData.remove_refusal !== ""
+                                    implicitWidth: refusal.implicitWidth + 2 * Theme.space_md
+                                    implicitHeight: removeButton.implicitHeight
+                                    radius: Theme.radius_md
+                                    color: Theme.panel_2
+                                    border.width: Theme.stroke
+                                    border.color: Theme.line_strong
+
+                                    UiText {
+                                        id: refusal
+
+                                        anchors.centerIn: parent
+                                        text: card.modelData.remove_refusal
+                                        color: Theme.muted
+                                        font.pixelSize: Theme.text_sm
+                                    }
+                                }
+
+                                ActionButton {
                                     kind: "ghost"
                                     iconName: "link"
                                     text: Strings.t("dependencies.official_page")
@@ -275,39 +348,15 @@ SettingsPage {
         }
     }
 
-    RowLayout {
-        Layout.fillWidth: true
-        visible: page.programs.message !== ""
-        spacing: Theme.space_md
-
-        Hint {
-            objectName: "programsMessage"
-            text: page.programs.message
-            tone: page.programs.tone
-        }
-
-        ProgressLine {
-            Layout.preferredWidth: Theme.progress_width
-            visible: page.programs.progress >= 0
-            value: page.programs.progress
-        }
-
-        ActionButton {
-            visible: page.programs.cancellable
-            kind: "outline"
-            text: Strings.t("prefs.programs.cancel")
-            onClicked: page.programs.cancel()
-        }
-    }
-
     ConfirmPopup {
         id: ask
 
         objectName: "programQuestion"
         heading: page.programs.question.title || ""
         text: page.programs.question.text || ""
-        yes: Strings.t("prefs.programs.yes")
-        no: Strings.t("prefs.programs.no")
+        yes: page.programs.question.yes_text || Strings.t("prefs.programs.yes")
+        no: page.programs.question.yes_text ? Strings.t("common.cancel") : Strings.t("prefs.programs.no")
+        danger: page.programs.question.danger ?? false
         // llama.cpp's question also offers its model.
         tick: page.programs.question.tick || ""
         ticked: page.programs.question.ticked ?? false
@@ -317,11 +366,12 @@ SettingsPage {
     }
 
     function askIfWaiting() {
-        if (page.programs.question.title !== undefined && !ask.opened)
+        if (page.visible && page.programs.question.title !== undefined && !ask.opened)
             ask.open()
     }
 
-    // A question that came while another section showed is asked once Programs shows again.
+    // A question that came while another section showed, or after Settings was closed, is asked once Programs shows
+    // again.
     Component.onCompleted: askIfWaiting()
 
     Connections {
