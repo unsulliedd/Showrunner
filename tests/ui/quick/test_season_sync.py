@@ -3,7 +3,7 @@ to stretch, and the bar above the lines."""
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -260,6 +260,14 @@ def test_a_shifted_subtitle_beside_the_video_is_saved_and_unsaved_again_by_undo(
     controller: WindowController, season: list[Path], qtbot: QtBot
 ) -> None:
     review, syncs = controller.review_screen, controller.review_screen.syncs
+    recycled: list[Path] = []
+
+    def recycle(paths: Sequence[Path]) -> None:
+        for path in paths:
+            path.unlink()
+            recycled.append(path)
+
+    review.recycle = recycle
     review.show_file(str(season[0]), 0)
     assert review.save(False)
     settle(controller, qtbot)
@@ -271,6 +279,7 @@ def test_a_shifted_subtitle_beside_the_video_is_saved_and_unsaved_again_by_undo(
     syncs.pick("lines")
     assert review.view["save"] == "unsaved"
     assert review.save(False)
+    assert len(recycled) == 1
     read(controller, qtbot)
     assert review.view["save"] == "saved"
     review.undo()
