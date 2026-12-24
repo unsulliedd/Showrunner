@@ -71,6 +71,7 @@ class Run(QObject):
         self._reading: set[Path] = set()  # files a job wrote, being read again: they are as they were until then
         self._apply_message = ""
         self.jobs = Jobs(store, self._job_pipeline, self._names_of, parent=self)
+        self.jobs.shifted = workspace.shifted
         self.jobs.started.connect(self._on_lock_changed)
         self.jobs.ended.connect(self._on_job_ended)
         self.jobs.looks_changed.connect(self._on_looks)

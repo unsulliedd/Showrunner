@@ -56,7 +56,7 @@ from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runne
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
 from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
-from showrunner.stages.subtitles.sync import MEANING_FAILED, holes, settle, sync_runner, uses_meaning
+from showrunner.stages.subtitles.sync import MEANING_FAILED, holes, settle, shift_runner, sync_runner, uses_meaning
 from showrunner.stages.subtitles.sync import read_report as read_sync
 from showrunner.stages.subtitles.timing import timing_runner
 from showrunner.stages.subtitles.translate import again_runner, read_report, translate_runner
@@ -169,6 +169,7 @@ APPROVAL = StepKind.APPROVAL.value
 RUNNERS: dict[StepKind, Runner] = {
     StepKind.KEEP: keep_runner,
     StepKind.CLEAN: clean_runner(RULES.book),
+    StepKind.SHIFT: shift_runner,
     StepKind.TRANSLATE: translate_runner(lambda: AI.backend, RULES.book),
     StepKind.RESPLIT: resplit_runner(lambda: AI.backend),
     StepKind.TIMING: timing_runner,
@@ -186,6 +187,7 @@ SUBTITLE_PHASES = (
     "translate",
     "clean",
     "sync",
+    "shift",
     "resplit",
     "timing",
     "again",
@@ -732,7 +734,7 @@ class SubtitlesStage:
         voice: Path | None = None
         language = work.reference.track.language if work.reference and work.reference.track else None
         if work.reference is not None and (step := work.reference.step) is not None:
-            reference = store.reference(work, self._reading_rules(work))
+            reference = store.reference(work, self.reading_rules(work))
             track = work.reference.track
             given = StepWork(step, work.video, None, None, track.language if track else None, track, reference)
             if failed := run(given, [work.video], reference_phase(step)):
@@ -813,12 +815,14 @@ class SubtitlesStage:
             source = finished.paired.path if finished.paired is not None else None
             if finished.source is Source.REFERENCE:
                 source = reference
+            unsynced: Path | None = None
             for index, step in enumerate(finished.steps):
                 output = store.output(work, finished, index)
                 inputs = [work.video, *([source] if source else []), *([reference] if reference else [])]
                 # A sync is made again against another map, as when voice detection is installed or removed, and
-                # where the meaning model comes or goes.
-                if step.kind is StepKind.SYNC and heard is not None:
+                # where the meaning model comes or goes; its shifts are checked on the same map.
+                on_speech = step.kind in (StepKind.SYNC, StepKind.SHIFT)
+                if on_speech and heard is not None:
                     inputs.append(heard)
                 # And with the captions read again, as when Tesseract or its model is installed.
                 if step.kind is StepKind.SYNC and captions is not None:
@@ -848,14 +852,15 @@ class SubtitlesStage:
                     finished.track,
                     output,
                     language,
-                    speech=heard if step.kind is StepKind.SYNC else voice if step.kind is StepKind.RESPLIT else None,
+                    speech=heard if on_speech else voice if step.kind is StepKind.RESPLIT else None,
                     frame_rate=work.frame_rate if step.kind is StepKind.SYNC else None,
                     captions=captions if step.kind is StepKind.SYNC else None,
                     words=words if reads else None,
+                    unsynced=unsynced if step.kind is StepKind.SHIFT else None,
                 )
                 if failed := run(given, inputs, step.kind.value):
                     return StepResult(False, failed)
-                source = output
+                unsynced, source = source, output
             if finished.steps:
                 # The user's edits laid over the steps' result, in a file of its own; the report counts what is written.
                 edited = store.write_edited(work, finished, finished.edits)
@@ -911,13 +916,13 @@ class SubtitlesStage:
         """The folders of the kept results of the plan, with the programs and rules as they are now."""
         track = work.reference.track if work.reference is not None else None
         model = model_stamp(self.tesseract, track.language) if self.tesseract is not None and track is not None else ""
-        return self.results.of_plan(work, self._reading_rules(work), model)
+        return self.results.of_plan(work, self.reading_rules(work), model)
 
     def complete(self, work: SubtitlePlan) -> bool:
         """Whether every result of the plan is still kept."""
-        return self.results.complete(work, self._reading_rules(work))
+        return self.results.complete(work, self.reading_rules(work))
 
-    def _reading_rules(self, work: SubtitlePlan) -> str:
+    def reading_rules(self, work: SubtitlePlan) -> str:
         """`_ocr_rules` for a plan whose reference is read by OCR; empty for one read as text."""
         reference = work.reference
         if reference is None or reference.track is None or reference.step is None:

@@ -274,6 +274,8 @@ class JobProgress:
     result: JobResult | None = None
     failed: str = ""  # the error that stopped the whole job, if one did
     queued: bool = False  # a queue item, which the queue goes on with rather than the next start's offer
+    # A stored plan with the stretches of its syncs shifted as they are now.
+    shifted: Callable[[SubtitlePlan], SubtitlePlan] = lambda plan: plan
 
     def __post_init__(self) -> None:
         by_path: dict[Path, FileRun] = {}
@@ -345,6 +347,7 @@ class JobProgress:
             "summary": self._summary() if not self.running else "",
             "rows": rows,
             "active": active,
+            "review_sync": tr("jobs.review_sync", count=len(syncs)) if (syncs := self.sync_files()) else "",
         }
 
     def _left(self, now: float) -> str:
@@ -420,6 +423,15 @@ class JobProgress:
         work = self.job.steps[position].plan.plan
         return work if isinstance(work, SubtitlePlan) else None
 
+    def synced_work(self, position: int) -> SubtitlePlan | None:
+        """`subtitle_work` with the user's shifts as they are now, for what is said of its syncs."""
+        work = self.subtitle_work(position)
+        return self.shifted(work) if work is not None else None
+
+    def sync_files(self) -> list[Path]:
+        """The files of the ended job with a sync that needs a look."""
+        return [f.path for f in self.files if not self.running and self._file_state(f) == "done" and self._looks(f)]
+
     def looks(self) -> set[Path]:
         """The files whose finished subtitle work needs a look, once the job has ended: a sync to accept, or a quality
         report with findings."""
@@ -437,7 +449,7 @@ class JobProgress:
         for Accept and Open."""
         found = []
         for position in file.steps:
-            work = self.subtitle_work(position)
+            work = self.synced_work(position)
             for number in sync_looks(work) if work is not None else ():
                 language = work.finished[number].language
                 name = language.name if language is not None else tr("tracks.no_language")
@@ -522,7 +534,7 @@ class JobProgress:
                 lines.append(edited_text(record.detail))
             elif record.state is StepState.DONE and isinstance(work := step.plan.plan, SubtitlePlan):
                 lines += beside_text(work) if work.written else [tr("jobs.result.done")]
-                lines += starts_text(work) + sync_text(work) + translate_text(work) + resplit_text(work)
+                lines += starts_text(work) + sync_text(self.shifted(work)) + translate_text(work) + resplit_text(work)
                 lines += quality_text(work)
             elif record.state is StepState.DONE:
                 lines.append(tr("jobs.result.done"))
@@ -536,7 +548,7 @@ class JobProgress:
             record = self.records.get(position)
             work = self.job.steps[position].plan.plan
             if record is not None and record.state is StepState.DONE and isinstance(work, SubtitlePlan):
-                lines += sync_text(work, looks=True) + quality_text(work, looks=True)
+                lines += sync_text(self.shifted(work), looks=True) + quality_text(work, looks=True)
                 lines += translate_text(work, looks=True) if load_settings().value.flag_ai_fell_back else []
         return lines
 
@@ -573,6 +585,7 @@ class Jobs(QObject):
         self._names = names
         self._now = now
         self._runner: JobRunner | None = None
+        self.shifted: Callable[[SubtitlePlan], SubtitlePlan] = lambda plan: plan  # as `JobProgress.shifted`
         self.clearing = False  # the app's files are being deleted: no job starts meanwhile (`Run.hold`)
         self._progress: JobProgress | None = None
         # What `view` gives until the next change: every progress tick of a remux is a change, and the drawer, the top
@@ -620,7 +633,7 @@ class Jobs(QObject):
             raise RuntimeError("a job is already running, or files are being cleared")
         job = self.store.load(job_id)
         stages, read = self._pipeline()
-        self._progress = JobProgress(job, name, datetime.now(), self._names, queued=queued)
+        self._progress = JobProgress(job, name, datetime.now(), self._names, queued=queued, shifted=self.shifted)
         self._view = None  # `started` is heard before `_changed`
         runner = JobRunner(self.store, stages, read, self)
         # Bound methods: the runner emits from the pool thread, and Qt queues each signal to this object's thread.
@@ -707,10 +720,14 @@ class Jobs(QObject):
         """The files of the finished job that need a look: a sync to accept, or a quality report with findings."""
         return self._progress.looks() if self._progress is not None else set()
 
+    def sync_files(self) -> list[Path]:
+        """The files of the finished job with a sync that needs a look, for Review sync."""
+        return self._progress.sync_files() if self._progress is not None else []
+
     @Slot(int, int)
     def accept_sync(self, position: int, number: int) -> None:
         """Take the sync of finished subtitle `number` of the job's step at `position` as it is."""
-        work = self._progress.subtitle_work(position) if self._progress is not None else None
+        work = self._progress.synced_work(position) if self._progress is not None else None
         if work is not None and accept_sync(work, number):
             self.sync_accepted()
 
@@ -723,7 +740,7 @@ class Jobs(QObject):
     def sync_file(self, position: int, number: int) -> str:
         """The synced subtitle of finished subtitle `number` of the job's step at `position`; empty where none is
         kept."""
-        work = self._progress.subtitle_work(position) if self._progress is not None else None
+        work = self._progress.synced_work(position) if self._progress is not None else None
         synced = synced_file(work, number) if work is not None else None
         return str(synced) if synced is not None else ""
 

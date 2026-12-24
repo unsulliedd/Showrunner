@@ -143,6 +143,8 @@ class WindowController(QObject):
         self.review_screen = ReviewScreen(workspace, parent=self)
         self.review_screen.written.connect(self.run.read_beside)
         self.review_screen.attach(self.run.queue)
+        self.review_screen.syncs.job_files = self.run.jobs.sync_files
+        self.review_screen.syncs.settled.connect(self.run.sync_accepted)
         self.run.queue.waiting_changed.connect(self._waiting_changed)
         self._waiting_changed()
         self._finished_lines = FinishedLines(workspace, lambda: self.review_screen.store(), parent=self)

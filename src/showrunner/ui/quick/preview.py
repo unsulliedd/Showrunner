@@ -261,17 +261,11 @@ def sync_found(report: SyncReport, short: bool = False) -> str:
     """What a sync step found, in words: how far it moved the subtitle or that it was already in time, and any doubt.
     `short` is the form for a narrow column, which says a result in parts by their count only."""
     separator = f" {tr('status.separator')} "
+    found = sync_moved(report, short)
+    if report.shifted:
+        found += separator + tr_plural("review.sync.shifts", report.shifted)
     if report.parts and short:
-        found = _parts(report, short=True)
         return found + separator + tr("subtitles.sync.found.short.review") if report.needs_review else found
-    if report.in_sync:
-        found = tr("subtitles.sync.found.in_sync", shift=f"{report.shift:.2f}")
-    elif report.parts:
-        found = _parts(report)
-    elif abs(report.scale - 1.0) > _STRETCH_SHOWN:
-        found = tr("subtitles.sync.found.stretched", offset=f"{report.offset:+.2f}", scale=f"{report.scale:.4f}")
-    else:
-        found = tr("subtitles.sync.found.moved", offset=f"{report.offset:+.2f}")
     if report.captioned:
         found += separator + tr_plural("subtitles.sync.found.captioned", report.captioned)
     if report.heard:
@@ -283,19 +277,40 @@ def sync_found(report: SyncReport, short: bool = False) -> str:
             tr("subtitles.sync.found.span", start=clock(start), end=clock(end)) for start, end in report.unchecked
         )
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.unchecked", stretches=spans)
-    unplaced = tr_plural("subtitles.sync.found.unplaced", report.unplaced) if report.unplaced else ""
-    pairs = _off_pairs(report)
-    if report.off_speech:
-        found += separator + tr("subtitles.sync.found.off_speech", stretches=_stretches(report.off_speech))
-        found += "".join(separator + reason for reason in (pairs, unplaced) if reason)
-    elif pairs or unplaced:
-        reason = separator.join(reason for reason in (pairs, unplaced) if reason)
-        found += separator + tr("subtitles.sync.found.review_because", reason=reason)
-    elif report.needs_review:
-        found += f" {tr('status.separator')} " + tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
+    if reason := sync_reason(report):
+        found += separator + reason
     if report.needs_review and report.accepted:
         found += f" {tr('status.separator')} " + tr("subtitles.sync.found.accepted")
     return found
+
+
+def sync_moved(report: SyncReport, short: bool = False) -> str:
+    """How far a sync moved the subtitle, or that it was already in time."""
+    if report.parts and short:
+        return _parts(report, short=True)
+    if report.in_sync:
+        return tr("subtitles.sync.found.in_sync", shift=f"{report.shift:.2f}")
+    if report.parts:
+        return _parts(report)
+    if abs(report.scale - 1.0) > _STRETCH_SHOWN:
+        return tr("subtitles.sync.found.stretched", offset=f"{report.offset:+.2f}", scale=f"{report.scale:.4f}")
+    return tr("subtitles.sync.found.moved", offset=f"{report.offset:+.2f}")
+
+
+def sync_reason(report: SyncReport) -> str:
+    """Why a sync needs review; empty where it does not."""
+    separator = f" {tr('status.separator')} "
+    unplaced = tr_plural("subtitles.sync.found.unplaced", report.unplaced) if report.unplaced else ""
+    pairs = _off_pairs(report)
+    if report.off_speech:
+        found = tr("subtitles.sync.found.off_speech", stretches=_stretches(report.off_speech))
+        return found + "".join(separator + reason for reason in (pairs, unplaced) if reason)
+    if pairs or unplaced:
+        reason = separator.join(reason for reason in (pairs, unplaced) if reason)
+        return tr("subtitles.sync.found.review_because", reason=reason)
+    if report.needs_review:
+        return tr("subtitles.sync.found.review", score=f"{report.score:.2f}")
+    return ""
 
 
 def _stretches(stretches: Sequence[tuple[float, float, float]]) -> str:

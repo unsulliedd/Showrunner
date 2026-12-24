@@ -41,9 +41,10 @@ from showrunner.app.profiles.store import ProfileStore
 from showrunner.app.rules import RULES
 from showrunner.app.settings.app_settings import load_settings
 from showrunner.core.media import MediaItem, SubtitleFile
-from showrunner.stages.subtitles import AiModels, FinishedSubtitle
+from showrunner.stages.subtitles import AiModels, FinishedSubtitle, SubtitlePlan
 from showrunner.stages.subtitles.edits import Decline, Edit
-from showrunner.stages.subtitles.plan import Round
+from showrunner.stages.subtitles.plan import Round, with_shifts
+from showrunner.stages.subtitles.shifts import Shift
 from showrunner.stages.tracks import TrackRule, TracksOptions
 from showrunner.tools.dependencies.detect import DependencyStatus, State
 from showrunner.ui.i18n.catalog import tr, tr_plural
@@ -525,9 +526,15 @@ class Workspace(QObject):
 
     def edits_of(
         self, video: Path, finished: FinishedSubtitle
-    ) -> tuple[tuple[Edit, ...], frozenset[Decline], tuple[Round, ...]]:
+    ) -> tuple[tuple[Edit, ...], frozenset[Decline], tuple[Round, ...], tuple[Shift, ...]]:
         held = self.batches.edits.of(subtitle_key(video, finished))
-        return held.edits, held.declines, held.rounds
+        return held.edits, held.declines, held.rounds, held.shifts
+
+    def shifted(self, plan: SubtitlePlan) -> SubtitlePlan:
+        """A plan made earlier with the stretches of its syncs shifted as they are now."""
+        edits = self.batches.edits
+        found = tuple(with_shifts(f, edits.of(subtitle_key(plan.video, f)).shifts) for f in plan.finished)
+        return replace(plan, finished=found) if found != plan.finished else plan
 
     def replan(self) -> None:
         """Show the choices at once, then plan the batch again in the background."""

@@ -7,7 +7,8 @@ import Showrunner
 // does not explain itself, a `tip` shown on hover. An entry with `enabled` false is drawn greyed and cannot be picked,
 // but stays hoverable so its tip says why; it still shows as chosen when it is the current value; one with a `get`
 // (a program's id) asks for that program when clicked. Left and Right move
-// the choice while a segment has focus, past greyed entries. `name` names the group for screen readers.
+// the choice while a segment has focus, past greyed entries. A `count` is said after the label in the change colour.
+// `name` names the group for screen readers.
 Rectangle {
     id: group
 
@@ -100,11 +101,33 @@ Rectangle {
                     text: segment.modelData.tip ?? ""
                 }
 
-                contentItem: UiText {
-                    text: segment.text
-                    horizontalAlignment: Text.AlignHCenter
-                    color: !segment.available ? Theme.faint : segment.chosen ? Theme.ink : Theme.muted
-                    font.weight: segment.chosen ? Font.DemiBold : Font.Normal
+                contentItem: Item {
+                    implicitWidth: said.implicitWidth
+                    implicitHeight: said.implicitHeight
+
+                    Row {
+                        id: said
+
+                        anchors.centerIn: parent
+                        spacing: Theme.space_sm
+
+                        UiText {
+                            // A label wider than its segment elides, as a name given by the user may be.
+                            width: Math.min(implicitWidth, segment.availableWidth - (count.visible ? count.width + said.spacing : 0))
+                            text: segment.text
+                            elide: Text.ElideRight
+                            color: !segment.available ? Theme.faint : segment.chosen ? Theme.ink : Theme.muted
+                            font.weight: segment.chosen ? Font.DemiBold : Font.Normal
+                        }
+
+                        UiText {
+                            id: count
+
+                            visible: text !== ""
+                            text: segment.modelData.count ?? ""
+                            color: Theme.change
+                        }
+                    }
                 }
             }
         }

@@ -32,6 +32,7 @@ from showrunner.stages.subtitles import (
     Step,
     StepKind,
     SubtitlePlan,
+    checks_speech,
     reads_captions,
     reads_speech,
     reads_words,
@@ -227,11 +228,17 @@ class ResultStore:
         return entry is not None and entry.made.partition("/")[0] == _digest(_made_of(plan.video, finished))
 
     def sync_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> SyncReport | None:
-        """What the finished subtitle's sync step found, once it has run; None before, or for one with no sync."""
-        for index, step in enumerate(finished.steps):
-            if step.kind is StepKind.SYNC:
-                return read_report(self.output(plan, finished, index), dict(step.settings))
-        return None
+        """What the finished subtitle's sync step found, with the checks as its shift step made them again; None before
+        it has run, or for one with no sync."""
+        settings = next((dict(step.settings) for step in finished.steps if step.kind is StepKind.SYNC), {})
+        found = (read_report(output, settings) for output in self._synced(plan, finished))
+        return next((report for report in found if report is not None), None)
+
+    def _synced(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> list[Path]:
+        """Where the finished subtitle's sync is kept: as shifted first, where it has a shift step."""
+        kinds = (StepKind.SHIFT, StepKind.SYNC)
+        at = [index for index, step in enumerate(finished.steps) if step.kind in kinds]
+        return [self.output(plan, finished, index) for index in reversed(at)]
 
     def sync_anchors(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Anchors | None:
         """The meaning anchors the finished subtitle's sync step made, once it has; None where it made none."""
@@ -241,16 +248,31 @@ class ResultStore:
         return None
 
     def synced(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> Path | None:
-        """The result of the finished subtitle's sync step, once it has run; None before, or for one with no sync."""
-        for index, step in enumerate(finished.steps):
-            if step.kind is StepKind.SYNC:
-                output = self.output(plan, finished, index)
-                return output if output.is_file() else None
-        return None
+        """The result of the finished subtitle's sync step, with its shifts once they are laid; None before it has run,
+        or for one with no sync."""
+        return next((output for output in self._synced(plan, finished) if output.is_file()), None)
 
     def accept_sync(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> bool:
         """Take the finished subtitle's sync as it is, kept with its result; False where it has not run."""
         return (output := self.synced(plan, finished)) is not None and accept(output)
+
+    def worked_against(self, plan: SubtitlePlan, rules: str = "") -> Path | None:
+        """Where the reference is kept as the steps work against it: read, cleaned, synced and its starts moved, as far
+        as the plan asks; None for the audio. `rules` as `reference` takes them."""
+        reference = plan.reference
+        if reference is None or (reference.track is None and reference.paired is None):
+            return None
+        if reads_speech(reference):
+            return self.starts(plan)
+        if reference.sync is not None:
+            return self.synced_reference(plan)
+        return self.cleaned(plan) if reference.clean is not None else self.reference(plan, rules)
+
+    def checked_on(self, plan: SubtitlePlan) -> Path | None:
+        """Where the speech map the plan's syncs are checked on is kept: the voice map where it is read, else the
+        energy map; None where they are not checked."""
+        reference = plan.reference
+        return self.speech(plan, voice=reference.voice) if reference is not None and checks_speech(reference) else None
 
     def translate_report(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> TranslateReport | None:
         """What the finished subtitle's translation did, or has done so far while it runs; None before it ran, or for

@@ -352,6 +352,13 @@ SIZES: dict[str, int] = {
     "rule_test_height": 220,  # its live test
     "cue_time_width": 96,  # the time of a line in the Lines panel and in the rule test
     "line_time_width": 84,  # a line's start or end in the lines table, "1:02:03.4"
+    "review_header_width": 860,  # the Review screen's lines side, for its switch beside the header's buttons
+    "sync_time_width": 150,  # a stretch of the Sync view: when, how many lines, how far off
+    "sync_lines_width": 90,
+    "sync_off_width": 190,
+    "sync_rest_width": 480,  # why it is off and its buttons, before the columns above give way
+    "sync_strip_label_width": 84,  # what each row of a stretch's strip is
+    "sync_strip_row": 20,
     "line_marks_width": 150,  # a line's quality: "Too fast to read", edited, accept and decline
     "cell_pad_x": 10,  # the room inside a cell of the lines table, left and right
     "cell_pad_y": 6,  # and above and below

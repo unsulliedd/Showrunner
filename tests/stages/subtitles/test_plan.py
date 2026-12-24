@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +31,9 @@ from showrunner.stages.subtitles import (
     choose_reference,
 )
 from showrunner.stages.subtitles import plan_subtitles as _plan
+from showrunner.stages.subtitles.edits import Anchor
 from showrunner.stages.subtitles.plan import glossary
+from showrunner.stages.subtitles.shifts import Shift
 from showrunner.stages.tracks import (
     FlagTest,
     KindTest,
@@ -697,3 +700,36 @@ def test_the_timing_step_is_last_on_every_finished_subtitle_and_only_where_the_r
     assert plan.finished[0].steps[-1].settings == (("gap", "0.1"), ("shortest", "1.2"))
     # Fix where there is room with every field empty asks for nothing.
     assert plan_subtitles(item, SubtitlesOptions(timing=TimingFix.FIX), ADD_TURKISH).finished == ()
+
+
+def test_a_translation_is_never_synced_so_no_shift_moves_its_marked_and_sent_back_lines(b: SimpleNamespace) -> None:
+    shift = Shift(100.0, 200.0, 1.2, False, ((110.0,),))
+    sent = (Anchor(110.0, 112.0, "Line"),)
+    tracks = TracksOptions(add_paired=[PairedFile.of(TURKISH), PairedFile.of(ENGLISH)])
+    items = [
+        episode(b, b.subtitle(2)),
+        episode(b, b.subtitle(2), paired=()),
+        episode(b, paired=(TURKISH, ENGLISH)),
+        episode(b, pgs(3), paired=(ENGLISH,)),
+    ]
+    seen = set()
+    for item, sync, lines, output, translate, kind in product(
+        items, SyncEngine, Lines, Output, Translate, (ReferenceKind.AUTOMATIC, ReferenceKind.AUDIO)
+    ):
+        options = SubtitlesOptions(
+            languages={"tr": Wanted.WANTED, "de": Wanted.WANTED},
+            translate=translate,
+            reference=Reference(kind),
+            cleanup=CLEAN,
+            sync=sync,
+            lines=lines,
+            timing=TimingFix.FIX,
+            timing_values={"shortest": "1.2"},
+            model="Sample 9B Instruct",
+            output=output,
+        )
+        for finished in plan_subtitles(item, options, tracks, edits_of=lambda *_: ((), (), (sent,), (shift,))).finished:
+            kinds = {step.kind for step in finished.steps}
+            assert not (kinds & {StepKind.TRANSLATE, StepKind.AGAIN} and kinds & {StepKind.SYNC, StepKind.SHIFT})
+            seen |= kinds
+    assert seen >= {StepKind.AGAIN, StepKind.SHIFT}

@@ -134,46 +134,42 @@ class LineActions:
 
     def mark(self, key: str, base: Sequence[Cue], index: int, marked: bool = True) -> bool:
         """Mark to translate again: the line as the steps made it, or every line an edit of it holds; or unmark."""
-        laid = self.laid(key, base).lines
-        if not 0 <= index < len(laid):
+        laid = self.laid(key, base)
+        if not 0 <= index < len(laid.lines):
             return False
-        return self.layer.mark(key, self._anchors(key, laid[index]), marked)
+        return self.layer.mark(key, _anchors(laid, laid.lines[index]), marked)
 
     def accept(self, key: str, base: Sequence[Cue], index: int) -> bool:
         """Accept a translated line as it is: it is kept anyway; its ✓ and ✕ go."""
-        laid = self.laid(key, base).lines
-        if not 0 <= index < len(laid):
+        laid = self.laid(key, base)
+        if not 0 <= index < len(laid.lines):
             return False
-        self.layer.accepted.setdefault(key, set()).update(self._anchors(key, laid[index]))
+        self.layer.accepted.setdefault(key, set()).update(_anchors(laid, laid.lines[index]))
         return True
 
     def accepted(self, key: str, base: Sequence[Cue]) -> list[int]:
         held = self.layer.accepted.get(key, set())
-        return [n for n, line in enumerate(self.laid(key, base).lines) if held & set(self._anchors(key, line))]
+        laid = self.laid(key, base)
+        return [n for n, line in enumerate(laid.lines) if held & set(_anchors(laid, line))]
 
     def marked(self, key: str, base: Sequence[Cue]) -> list[int]:
         """The laid lines marked to translate again, by index."""
         marks = self.layer.of(key).marks
-        laid = self.laid(key, base).lines
-        return [n for n, line in enumerate(laid) if marks & set(self._anchors(key, line))]
+        laid = self.laid(key, base)
+        return [n for n, line in enumerate(laid.lines) if marks & set(_anchors(laid, line))]
 
     def send_back(self, key: str, base: Sequence[Cue]) -> Round:
         """The marked lines as a round sent back to be translated again, or, with none marked, every line no edit
         changed; the marks go. Empty where there is nothing to send."""
-        laid = self.laid(key, base).lines
+        laid = self.laid(key, base)
         marks = self.layer.of(key).marks
         if marks:
-            lines = tuple(a for line in laid for a in self._anchors(key, line) if a in marks)
+            lines = tuple(a for line in laid.lines for a in _anchors(laid, line) if a in marks)
         else:
-            lines = tuple(line.anchor for line in laid if line.anchor is not None)
+            lines = tuple(line.anchor for line in laid.lines if line.anchor is not None)
         if lines:
             self.layer.send(key, lines)
         return lines
-
-    def _anchors(self, key: str, line: Laid) -> tuple[Anchor, ...]:
-        if line.edit is None:
-            return (line.anchor,) if line.anchor is not None else ()
-        return self.layer.of(key).edits[line.edit].anchors
 
     def undo(self, key: str) -> bool:
         return self.layer.undo(key)
@@ -218,6 +214,12 @@ class LineActions:
         held = self.layer.of(key).edits
         after: list[Edit] | None = lines.act(held, lay(base, held), first, last, change)
         return after is not None and self.layer.set_edits(key, after)
+
+
+def _anchors(laid: Layered, line: Laid) -> tuple[Anchor, ...]:
+    if line.edit is None:
+        return (line.anchor,) if line.anchor is not None else ()
+    return laid.edits[line.edit].anchors
 
 
 def _with_end(end: float, start: float, text: str) -> Change:

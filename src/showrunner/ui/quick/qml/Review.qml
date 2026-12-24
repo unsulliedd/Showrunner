@@ -5,7 +5,7 @@ import Showrunner
 
 // The Review screen: the place list on the left, in the library's column, and one file's finished subtitle on the
 // right: the header with its place actions, the quality strip, the filters, the edits that no longer fit, the lines,
-// and the keys. `app.review` builds all of it and carries out every action; this only draws and passes keys on.
+// and the keys; or, by the switch in the header, the syncs of the place that need review (SyncReview). `app.review` builds all of it and carries out every action; this only draws and passes keys on.
 Item {
     id: screen
 
@@ -22,6 +22,11 @@ Item {
     readonly property var head: view.head ?? ({})
     // A file that waits for approval: Approve and mux takes Save's place, and ⋯ holds Send back and Mux without it.
     readonly property bool waits: head.waits ?? false
+    readonly property var syncView: visible ? review.sync.view : ({})
+    readonly property bool syncing: syncView.mode === "sync"
+    readonly property var bar: syncView.bar ?? ({})
+    // The header has no room for the switch beside its buttons.
+    readonly property bool narrow: width - Theme.library_width < Theme.review_header_width
 
     onShownFileChanged: note = ""
     onSaveStateChanged: if (saveState === "unsaved") note = ""
@@ -43,13 +48,31 @@ Item {
         onActivated: screen.save(false)
     }
 
+    Shortcut {
+        sequence: "F7"
+        enabled: screen.visible
+        onActivated: {
+            lines.keepEdit()
+            screen.review.sync.next_stretch(true)
+        }
+    }
+
+    Shortcut {
+        sequence: "Shift+F7"
+        enabled: screen.visible
+        onActivated: {
+            lines.keepEdit()
+            screen.review.sync.next_stretch(false)
+        }
+    }
+
     objectName: "reviewScreen"
 
     Connections {
         target: screen.review
 
         function onLine_asked(line) {
-            lines.show(line)
+            lines.open(line)
         }
     }
 
@@ -69,7 +92,7 @@ Item {
                 spacing: Theme.space_xs
 
                 UiText {
-                    text: Strings.t("review.places")
+                    text: Strings.t(screen.syncing ? "review.sync.places" : "review.places")
                     color: Theme.faint
                     font.pixelSize: Theme.text_xs
                     font.weight: Font.DemiBold
@@ -119,7 +142,8 @@ Item {
 
                             UiText {
                                 text: parent.parent.modelData.count
-                                color: Theme.faint
+                                color: parent.parent.modelData.tone === "change" ? Theme.change
+                                     : parent.parent.modelData.tone === "add" ? Theme.add : Theme.faint
                                 font.pixelSize: Theme.text_xs
                             }
                         }
@@ -132,10 +156,31 @@ Item {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
+            SyncReview {
+                anchors.fill: parent
+                anchors.topMargin: Theme.space_lg
+                visible: screen.syncing
+                sync: screen.review.sync
+            }
+
             ColumnLayout {
                 anchors.fill: parent
                 anchors.topMargin: Theme.space_lg
                 spacing: Theme.space_md
+                visible: !screen.syncing
+
+                // The switch on a line of its own: in a narrow window, and where the place's first file has no lines
+                // of its own, so no header.
+                Segmented {
+                    Layout.alignment: Qt.AlignRight
+                    Layout.rightMargin: Theme.space_xl
+                    Layout.preferredHeight: Theme.row_md
+                    visible: (screen.narrow || screen.view.head === undefined) && model.length > 0
+                    name: Strings.t("review.mode")
+                    model: screen.syncView.switch ?? []
+                    current: screen.syncView.mode ?? ""
+                    onPicked: key => screen.review.sync.pick(key)
+                }
 
                 // The header: the file, its language and steps, and the place actions.
                 RowLayout {
@@ -215,6 +260,20 @@ Item {
                                     onClicked: screen.review.pick_subtitle(index)
                                 }
                             }
+                        }
+                    }
+
+                    Segmented {
+                        objectName: "linesSwitch"
+                        Layout.alignment: Qt.AlignTop
+                        Layout.preferredHeight: Theme.row_md
+                        visible: !screen.narrow && model.length > 0
+                        name: Strings.t("review.mode")
+                        model: screen.syncView.switch ?? []
+                        current: screen.syncView.mode ?? ""
+                        onPicked: key => {
+                            lines.keepEdit()
+                            screen.review.sync.pick(key)
                         }
                     }
 
@@ -519,6 +578,86 @@ Item {
                     color: Theme.change
                     font.pixelSize: Theme.text_sm
                     wrapMode: Text.WordWrap
+                }
+
+                // Where the sync has a stretch to go to, the bar says so in place of the line above.
+                Rectangle {
+                    objectName: "syncBar"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: Theme.space_xl
+                    Layout.rightMargin: Theme.space_xl
+                    visible: (screen.bar.text ?? "") !== ""
+                    implicitHeight: barRow.implicitHeight + 2 * Theme.space_sm
+                    radius: Theme.radius_md
+                    color: Theme.change_soft
+                    border.width: Theme.stroke
+                    border.color: Theme.change
+
+                    RowLayout {
+                        id: barRow
+
+                        anchors.left: parent.left
+                        anchors.right: parent.right
+                        anchors.leftMargin: Theme.space_lg
+                        anchors.rightMargin: Theme.space_lg
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: Theme.space_sm
+
+                        UiText {
+                            objectName: "syncBarText"
+                            Layout.fillWidth: true
+                            text: screen.bar.text ?? ""
+                            wrapMode: Text.WordWrap
+                        }
+
+                        ActionButton {
+                            objectName: "syncPrevious"
+                            kind: "ghost"
+                            size: Theme.row_sm
+                            enabled: screen.bar.previous ?? false
+                            text: Strings.t("review.sync.previous")
+                            onClicked: screen.review.sync.next_stretch(false)
+                        }
+
+                        ActionButton {
+                            objectName: "syncNext"
+                            kind: "ghost"
+                            size: Theme.row_sm
+                            enabled: screen.bar.next ?? false
+                            text: Strings.t("review.sync.next")
+                            onClicked: screen.review.sync.next_stretch(true)
+                        }
+
+                        // The tip hangs on a wrapper: a disabled button gets no hover.
+                        Item {
+                            visible: (screen.bar.action ?? "") !== ""
+                            implicitWidth: barShift.implicitWidth
+                            implicitHeight: barShift.implicitHeight
+
+                            HoverHandler {
+                                id: barHover
+                            }
+
+                            Tip {
+                                visible: barHover.hovered && text !== ""
+                                text: (screen.bar.locked ?? false) ? Strings.t("review.sync.locked_tip") : (screen.bar.tip ?? "")
+                            }
+
+                            ActionButton {
+                                id: barShift
+
+                                objectName: "syncBarShift"
+                                kind: "primary"
+                                size: Theme.row_sm
+                                enabled: (screen.bar.can ?? false) && !(screen.bar.locked ?? false)
+                                text: screen.bar.action ?? ""
+                                onClicked: {
+                                    lines.keepEdit()
+                                    screen.review.sync.shift_shown()
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // The engine doubted its result and the meaning pairs agree, so it is not marked.

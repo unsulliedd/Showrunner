@@ -70,7 +70,8 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        color: row.selected ? Theme.select : "transparent"
+        // A line of the stretch the sync's bar is on.
+        color: row.selected ? Theme.select : (row.modelData.tinted ?? false) ? Theme.change_soft : "transparent"
     }
 
     Rectangle {

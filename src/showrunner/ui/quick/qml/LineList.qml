@@ -98,6 +98,12 @@ FocusScope {
         }
     }
 
+    // The same near the top of the table, with the line before it, so what follows the line shows too.
+    function open(index) {
+        show(index)
+        list.positionViewAtIndex(Math.max(0, current - 1), ListView.Beginning)
+    }
+
     // The header: the columns' names, a line under them, and the dividers that size them, the table's only upright
     // lines.
     Item {

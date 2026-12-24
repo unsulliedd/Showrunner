@@ -2,8 +2,9 @@
 
 A finished subtitle is named by what it is made of (`ResultStore.subtitle_key`): the video, where it comes from, its
 language, its paired file or track. For each it holds the edits laid over the steps' last result, the cleanup changes
-declined, which its clean step reads, the translated lines marked to translate again, and the rounds of marked lines
-sent back, each an again step of its plan. The kept step results stay caches; nothing here points into them.
+declined, which its clean step reads, the translated lines marked to translate again, the rounds of marked lines sent
+back, each an again step of its plan, and the shifted stretches of its sync, which its shift step lays. The kept step
+results stay caches; nothing here points into them.
 
 Undo and redo hold every change of a subtitle's layer while the app runs, whichever view made it; Revert works on the
 layer itself, so it outlives them.
@@ -16,8 +17,9 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from showrunner.core.cue import Cue
-from showrunner.stages.subtitles.edits import Anchor, Decline, Edit
+from showrunner.stages.subtitles.edits import Anchor, Decline, Edit, MovedEdit
 from showrunner.stages.subtitles.plan import Round
+from showrunner.stages.subtitles.shifts import Shift
 
 
 @dataclass(frozen=True, slots=True)
@@ -26,9 +28,10 @@ class FileEdits:
     declines: frozenset[Decline] = frozenset()
     marks: frozenset[Anchor] = frozenset()  # lines as the steps made them, marked to translate again
     rounds: tuple[Round, ...] = ()  # the marked lines of each Send back, in order
+    shifts: tuple[Shift, ...] = ()  # the stretches of the sync shifted, in the order they were
 
     def __bool__(self) -> bool:
-        return bool(self.edits or self.declines or self.marks or self.rounds)
+        return bool(self.edits or self.declines or self.marks or self.rounds or self.shifts)
 
 
 @dataclass(slots=True)
@@ -111,13 +114,11 @@ class EditLayer:
         return [
             {
                 "subtitle": key,
-                "edits": [
-                    {"anchors": [_anchor_json(a) for a in edit.anchors], "lines": [_cue_json(c) for c in edit.lines]}
-                    for edit in held.edits
-                ],
+                "edits": [_edit_json(edit) for edit in held.edits],
                 "declines": [[d.rule, d.text] for d in sorted(held.declines)],
                 "marks": [_anchor_json(a) for a in sorted(held.marks, key=_anchor_json)],
                 "rounds": [[_anchor_json(a) for a in lines] for lines in held.rounds],
+                "shifts": [[s.start, s.end, s.by, s.pairs, s.runs] for s in held.shifts],
             }
             for key, held in sorted(self.files.items())
         ]
@@ -134,10 +135,11 @@ class EditLayer:
                 try:
                     anchors = tuple(Anchor(float(a[0]), float(a[1]), str(a[2])) for a in edit["anchors"])
                     lines = tuple(Cue(float(c[0]), float(c[1]), str(c[2]), str(c[3])) for c in edit["lines"])
+                    moved = float(edit.get("moved", 0.0))
                 except (IndexError, KeyError, TypeError, ValueError):
                     continue
                 if anchors:
-                    edits.append(Edit(anchors, lines))
+                    edits.append(MovedEdit(anchors, lines, moved) if moved else Edit(anchors, lines))
             declines = frozenset(
                 Decline(d[0], d[1])
                 for d in entry.get("declines") or ()
@@ -149,8 +151,25 @@ class EditLayer:
                 for r in entry.get("rounds") or ()
                 if isinstance(r, list) and (lines := tuple(a for a in map(_anchor, r) if a is not None))
             )
-            layer._put(key, FileEdits(tuple(edits), declines, marks, rounds))
+            shifts = tuple(found for s in entry.get("shifts") or () if (found := _shift(s)) is not None)
+            layer._put(key, FileEdits(tuple(edits), declines, marks, rounds, shifts))
         return layer
+
+
+def _edit_json(edit: Edit) -> dict[str, object]:
+    found: dict[str, object] = {
+        "anchors": [_anchor_json(a) for a in edit.anchors],
+        "lines": [_cue_json(c) for c in edit.lines],
+    }
+    return {**found, "moved": edit.moved} if isinstance(edit, MovedEdit) else found
+
+
+def _shift(data: Any) -> Shift | None:
+    try:
+        runs = tuple(tuple(float(start) for start in run) for run in data[4])
+        return Shift(float(data[0]), float(data[1]), float(data[2]), bool(data[3]), runs) if any(runs) else None
+    except (IndexError, KeyError, TypeError, ValueError):
+        return None
 
 
 def _anchor_json(anchor: Anchor) -> list[object]:

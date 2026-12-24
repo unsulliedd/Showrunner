@@ -267,6 +267,20 @@ Item {
                     }
 
                     ActionButton {
+                        objectName: "showSync"
+                        kind: "outline"
+                        size: Theme.row_sm
+                        text: Strings.t("preview.sync.show")
+                        Accessible.description: Strings.t("preview.sync.show_tip")
+                        onClicked: app.review.sync.open_file(card.file.path)
+
+                        Tip {
+                            visible: parent.hovered
+                            text: Strings.t("preview.sync.show_tip")
+                        }
+                    }
+
+                    ActionButton {
                         objectName: "openSync"
                         kind: "outline"
                         size: Theme.row_sm

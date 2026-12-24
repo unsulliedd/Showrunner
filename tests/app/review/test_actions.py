@@ -8,7 +8,8 @@ from showrunner.app.review.actions import LineActions, needing_look, next_needin
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles import FinishedSubtitle, Source, Step, StepKind, SubtitlePlan
-from showrunner.stages.subtitles.edits import Anchor
+from showrunner.stages.subtitles.edits import Anchor, Edit, MovedEdit
+from showrunner.stages.subtitles.shifts import follow, lay_shifts, make_shift
 
 BASE = [Cue(1.0, 2.0, "One."), Cue(2.1, 4.0, "Two words"), Cue(4.3, 6.0, "Three.")]
 
@@ -145,3 +146,78 @@ def test_a_mark_holds_the_line_as_the_steps_made_it_and_send_back_takes_the_mark
     assert not actions.undo("a")
     # With nothing marked, every line no edit changed goes.
     assert actions.send_back("a", BASE) == (Anchor(2.1, 4.0, "Two words"), Anchor(4.3, 6.0, "Three."))
+
+
+SYNCED = [Cue(10.0, 12.0, "One."), Cue(20.0, 22.0, "Two."), Cue(30.0, 32.0, "Three."), Cue(40.0, 42.0, "Four.")]
+RESPLIT = [Cue(13.7, 15.7, "One."), Cue(23.7, 25.7, "Two."), Cue(33.7, 35.7, "Three."), Cue(40.0, 42.0, "Four.")]
+
+
+def moved_before_a_re_split(actions: LineActions) -> None:
+    """The first three lines shifted 3 s later, and re-split 0.7 s further than that."""
+    held = actions.layer.of("a").edits
+    shift = make_shift(SYNCED, {0, 1, 2}, 5.0, 35.0, 3.0, False)
+    assert shift is not None
+    moved = follow(held, SYNCED, lay_shifts(SYNCED, []), lay_shifts(SYNCED, [shift]), resplit=True)
+    assert all(isinstance(edit, MovedEdit) for edit in moved)
+    actions.layer.set_edits("a", moved)
+
+
+def test_a_line_edited_before_its_shift_and_a_re_split_takes_every_further_action() -> None:
+    actions = LineActions(EditLayer())
+    actions.edit("a", SYNCED, 1, "Mine.")
+    moved_before_a_re_split(actions)
+    assert actions.edit("a", RESPLIT, 1, "Mine again.")
+    assert actions.unfit("a", RESPLIT) == []
+    (cue,) = [c for c in actions.laid("a", RESPLIT).cues if c.start == 23.7]
+    assert (cue.end, cue.text) == (25.7, "Mine again.")
+    assert actions.layer.of("a").edits == (Edit((Anchor.of(RESPLIT[1]),), (cue,)),)  # the first is not left behind
+    # The time, a merge with the next line, and a mark act on it too; the text as the steps made it drops the edit.
+    assert actions.end("a", RESPLIT, 1, later=True)
+    assert actions.laid("a", RESPLIT).cues[1].end == 25.8
+    assert actions.merge("a", RESPLIT, 1)
+    assert (len(actions.laid("a", RESPLIT).lines), actions.unfit("a", RESPLIT)) == (3, [])
+    actions.undo("a")
+    actions.undo("a")
+    assert actions.edit("a", RESPLIT, 1, "Two.")
+    assert actions.layer.of("a").edits == ()
+
+
+def test_an_edit_moved_before_a_re_split_joins_others_and_the_timing_fix_without_being_lost() -> None:
+    actions = LineActions(EditLayer())
+    actions.delete("a", SYNCED, 1)
+    actions.edit("a", SYNCED, 0, "Uno, and many more words than two seconds are enough to read out loud.")
+    moved_before_a_re_split(actions)
+    assert actions.fix_timing("a", RESPLIT) == 1
+    assert actions.unfit("a", RESPLIT) == []
+    assert actions.laid("a", RESPLIT).cues[0].end > 15.7
+    # The deleted line between the two merged goes into the new edit.
+    assert actions.merge("a", RESPLIT, 0)
+    assert actions.unfit("a", RESPLIT) == []
+    (edit,) = actions.layer.of("a").edits
+    assert edit.anchors == tuple(Anchor.of(cue) for cue in RESPLIT[:3])
+
+
+def test_a_mark_and_a_tick_on_a_moved_edit_name_the_line_as_the_steps_made_it() -> None:
+    actions = LineActions(EditLayer())
+    actions.edit("a", SYNCED, 1, "Mine.")
+    moved_before_a_re_split(actions)
+    assert actions.mark("a", RESPLIT, 1)
+    assert actions.layer.of("a").marks == {Anchor.of(RESPLIT[1])}
+    assert actions.accept("a", RESPLIT, 1)
+    assert actions.layer.accepted["a"] == {Anchor.of(RESPLIT[1])}
+    assert (actions.marked("a", RESPLIT), actions.accepted("a", RESPLIT)) == ([1], [1])
+    assert actions.revert_line("a", RESPLIT, 1)
+    assert actions.marked("a", RESPLIT) == [1]
+
+
+def test_a_second_edit_after_the_re_split_follows_the_shift_back() -> None:
+    actions = LineActions(EditLayer())
+    actions.edit("a", SYNCED, 1, "Mine.")
+    moved_before_a_re_split(actions)
+    actions.edit("a", RESPLIT, 1, "Mine again.")
+    shift = make_shift(SYNCED, {0, 1, 2}, 5.0, 35.0, 3.0, False)
+    assert shift is not None
+    held = actions.layer.of("a").edits
+    back = follow(held, SYNCED, lay_shifts(SYNCED, [shift]), lay_shifts(SYNCED, []), resplit=True)
+    actions.layer.set_edits("a", back)
+    assert [c.text for c in actions.laid("a", SYNCED).cues] == ["One.", "Mine again.", "Three.", "Four."]

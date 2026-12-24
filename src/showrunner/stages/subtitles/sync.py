@@ -21,11 +21,12 @@ from typing import TYPE_CHECKING
 
 from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
-from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, steady_runs, write_anchors
+from showrunner.stages.subtitles.anchors import Anchors, anchors, covers, read_anchors, steady_runs, write_anchors
 from showrunner.stages.subtitles.captions import onto_captions
 from showrunner.stages.subtitles.options import KEEP, SOUNDS
 from showrunner.stages.subtitles.parts import OFF_PAIRS, Laid, joined, lay, off_pairs, onto_voice
-from showrunner.stages.subtitles.plan import Step, StepKind
+from showrunner.stages.subtitles.plan import Step, StepKind, shifts_of
+from showrunner.stages.subtitles.shifts import Shift, lay_shifts
 from showrunner.stages.subtitles.sounds import sound_only, without_sounds
 from showrunner.stages.subtitles.starts import FRAME
 from showrunner.stages.subtitles.words import heard_sentences
@@ -119,6 +120,9 @@ class SyncFound:
     pairs_off: Stretches = ()
     pairs_off_kept: Stretches = ()
     unused: Parts = ()  # the parts the anchors showed and the step did not act on: one shift, or worse on the speech
+    # Of a shift step: the stretches the user shifted, and what the sync's own result read on the speech before.
+    shifted: int = 0
+    before: Stretches = ()
 
     @property
     def shift(self) -> float:
@@ -155,6 +159,10 @@ class SyncReport:
     unused: Parts = ()
     # The engine doubted its result, but the meaning pairs agree with it, so it is not marked.
     doubt_set_aside: bool = False
+    shifted: int = 0  # as `SyncFound.shifted`
+    # Every stretch read on the speech and every piece compared with the pairs, however little it is off.
+    read_speech: Stretches = ()
+    read_pairs: Stretches = ()
 
     @property
     def needs_look(self) -> bool:
@@ -193,10 +201,13 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
     beyond = _number(settings.get(OFF_SPEECH_BEYOND), OFF_SPEECH)
     in_sync = found.shift < in_sync_below
     parts = () if in_sync else found.parts
-    off = tuple(stretch for stretch in (found.kept if in_sync else found.moved) if abs(stretch[2]) > beyond)
-    # One stretch off is common in a right result, unless it is a whole part by itself.
+    read = found.kept if in_sync else found.moved
+    off = tuple(stretch for stretch in read if abs(stretch[2]) > beyond)
+    # One stretch off is common in a right result, unless it is a whole part by itself, or is what is left of several
+    # after the user shifted the others.
     whole = {(start, end) for start, end, _ in parts if end - start >= _WHOLE_PART}
-    off = off if len(off) >= _OFF_STRETCHES or any((start, end) in whole for start, end, _ in off) else ()
+    several = max(len(off), sum(abs(shift) > beyond for *_, shift in found.before)) >= _OFF_STRETCHES
+    off = off if several or any((start, end) in whole for start, end, _ in off) else ()
     unplaced = 0 if in_sync else found.unplaced
     # The meaning pairs judge the engine's result where they were compared with it, in place of the engine's own doubt;
     # a result in parts is neither's.
@@ -227,6 +238,9 @@ def judge(found: SyncFound, settings: Mapping[str, str]) -> SyncReport:
         off_pairs=pairs,
         unused=found.unused,
         doubt_set_aside=doubt and bool(compared) and not pairs,
+        shifted=found.shifted,
+        read_speech=read,
+        read_pairs=compared,
     )
 
 
@@ -520,9 +534,7 @@ def sync_runner(
         groups: list[list[tuple[int, float]]] = []
         if trusted is not None:
             # The stretch the pieces fit best, not the engine's: on a file of another cut alass takes 0.999 for none.
-            pairs = [(line, cue) for line, cue, _ in trusted.pairs]
-            starts = [cue.start for cue in original], [cue.start for cue in spoken]
-            groups = joined(steady_runs(pairs, *starts, trusted.scale)[0])
+            groups = _pieces(trusted, original, spoken)
             single = len(groups) > 1 and one_shift(adapter.name, settings)
             if len(groups) > 1:
                 laid = lay(original, groups, trusted.scale, spoken, lines)
@@ -600,6 +612,78 @@ def sync_runner(
     return run
 
 
+def _pieces(found: Anchors, original: Sequence[Cue], spoken: Sequence[Cue]) -> list[list[tuple[int, float]]]:
+    """The steady pairs of each piece of the anchors `found`, between the subtitle as the sync was given it and the
+    reference's `spoken` cues."""
+    pairs = [(line, cue) for line, cue, _ in found.pairs]
+    starts = [cue.start for cue in original], [cue.start for cue in spoken]
+    return joined(steady_runs(pairs, *starts, found.scale)[0])
+
+
+def shift_runner(work: StepWork, cancel: threading.Event | None) -> None:
+    """The shift step: the sync's result with the stretches the user shifted moved, and the sync's report with its
+    checks made again on the shifted lines, on the speech map and against the meaning pairs the sync was judged by. No
+    engine runs. Where a check cannot be made again, for want of its map or its reference, a shifted stretch is read
+    less its shift."""
+    if work.source is None:
+        raise ValueError("shifting needs the synced subtitle")
+    shifts = shifts_of(work.step)
+    cues = read_cues(work.source, work.language)
+    laid = lay_shifts(cues, shifts)
+    if any(laid.moves):
+        write_cues(work.output, laid.cues, like=work.source, language=work.language)
+    else:
+        shutil.copyfile(work.source, work.output)
+    found = _read(work.source)
+    if found is None:
+        _report_path(work.output).unlink(missing_ok=True)
+        return
+    applied = [shift for shift, held in zip(shifts, laid.laid, strict=True) if held]
+    # A subtitle found in sync is the step's result as it was given, and was checked as such.
+    unsynced = work.unsynced if work.unsynced is not None and work.unsynced.is_file() else None
+    in_sync = unsynced is not None and unsynced.read_bytes() == work.source.read_bytes()
+    speech = work.speech.read_bytes() if work.speech is not None and work.speech.is_file() else None
+    reference = (
+        read_cues(work.reference, work.reference_language)
+        if work.reference is not None and work.reference.is_file()
+        else None
+    )
+    found_holes = holes(reference, speech) if reference is not None and speech is not None else ()
+    before = found.kept if in_sync else found.moved
+    if speech is not None and before:
+        spans = windows(found.parts) if found.parts and not in_sync else None
+        read = stretches(laid.cues, speech, found_holes, spans=spans)
+    else:
+        read = _less(before, applied, pairs=False)
+    compared = found.pairs_off_kept if in_sync else found.pairs_off
+    anchored = read_anchors(anchors_path(work.source))
+    given = read_cues(unsynced, work.language) if unsynced is not None else []
+    if compared and anchored is not None and reference is not None and len(given) == len(cues):
+        groups = _pieces(anchored, given, without_sounds(reference))
+        left_out = hole_lines_at(given, anchored, found_holes)
+        compared = off_pairs(laid.cues, given, groups, anchored.scale, left_out)
+    else:
+        compared = _less(compared, applied, pairs=True)
+    _write(
+        work.output,
+        replace(
+            found,
+            moved=read,
+            kept=read,
+            pairs_off=compared,
+            pairs_off_kept=compared,
+            shifted=len(applied),
+            before=before if applied else (),
+        ),
+    )
+
+
+def _less(read: Stretches, shifts: Sequence[Shift], *, pairs: bool) -> Stretches:
+    """The stretches as read before, each less the shift made on it."""
+    by = {(shift.start, shift.end): shift.by for shift in shifts if shift.pairs is pairs}
+    return tuple((start, end, round(off - by.get((start, end), 0.0), 3)) for start, end, off in read)
+
+
 def _off(cues: Sequence[Cue], speech: bytes, found_holes: Holes) -> float:
     """How far, in all, the stretches of `cues` lie off the speech. A result in parts that lies further off than the
     engine's has a part wrong; on files whose truth is known the parts never lay further off."""
@@ -672,7 +756,7 @@ def accept(output: Path) -> bool:
 def _read(output: Path) -> SyncFound | None:
     try:
         found = json.loads(_report_path(output).read_text(encoding="utf-8"))
-        for name in ("moved", "kept", "parts", "pairs_off", "pairs_off_kept", "unused"):
+        for name in ("moved", "kept", "parts", "pairs_off", "pairs_off_kept", "unused", "before"):
             found[name] = tuple((float(start), float(end), float(value)) for start, end, value in found.get(name, ()))
         found["unchecked"] = tuple((float(start), float(end)) for start, end in found.get("unchecked", ()))
         return SyncFound(**found)

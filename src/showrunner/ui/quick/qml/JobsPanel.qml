@@ -85,6 +85,18 @@ Item {
             }
 
             ActionButton {
+                objectName: "reviewJobSync"
+                visible: (panel.job.review_sync || "") !== ""
+                text: panel.job.review_sync || ""
+                onClicked: app.review.sync.open_job()
+
+                Tip {
+                    visible: parent.hovered
+                    text: Strings.t("jobs.review_sync_tip")
+                }
+            }
+
+            ActionButton {
                 visible: panel.job.running === false
                 kind: "ghost"
                 text: Strings.t("jobs.clear")

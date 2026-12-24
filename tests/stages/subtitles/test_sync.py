@@ -5,6 +5,7 @@ the engine, and what the step found kept beside its result."""
 from __future__ import annotations
 
 import itertools
+import json
 import random
 import threading
 from dataclasses import replace
@@ -18,6 +19,8 @@ from showrunner.core.cue import Cue, read_cues, write_cues
 from showrunner.core.language import Language
 from showrunner.stages.subtitles import Step, StepKind, SyncEngine
 from showrunner.stages.subtitles.anchors import read_anchors
+from showrunner.stages.subtitles.plan import SHIFTS
+from showrunner.stages.subtitles.shifts import make_shift
 from showrunner.stages.subtitles.sync import (
     STRETCH,
     SyncFound,
@@ -29,6 +32,7 @@ from showrunner.stages.subtitles.sync import (
     place,
     read_report,
     settle,
+    shift_runner,
     stretches,
     sync_runner,
     thresholds,
@@ -748,3 +752,38 @@ def test_a_subtitle_kept_as_it_was_is_judged_by_its_own_distance_from_the_pairs(
     assert report.off_pairs == ((0.0, 90.0, 1.4),)
     assert report.needs_review
     assert not judge(replace(base, pairs_off_kept=((0.0, 90.0, 0.2),)), {}).needs_review
+
+
+def shift_work(given: StepWork, *stretches: tuple[float, float, float]) -> StepWork:
+    """The shift step after `given`'s sync, with the lines in each stretch of its pairs shifted as they ask."""
+    cues = read_cues(given.output)
+    shifts = [
+        make_shift(cues, {n for n, c in enumerate(cues) if start <= c.start + 0.75 < end}, start, end, by, True)
+        for start, end, by in stretches
+    ]
+    laid = json.dumps([[s.start, s.end, s.by, s.pairs, s.runs] for s in shifts if s is not None])
+    step = Step(StepKind.SHIFT, settings=((SHIFTS, laid),))
+    return replace(given, step=step, source=given.output, unsynced=given.source, output=given.output.parent / "s.srt")
+
+
+def test_shifted_stretches_are_compared_with_their_pairs_again(tmp_path: Path) -> None:
+    step = Step(StepKind.SYNC, engine=SyncEngine.ALASS, settings=(("splits", "off"),))
+    given = cut(tmp_path, step)
+    given.output.parent.mkdir(parents=True, exist_ok=True)
+    sync_runner({"alass": Alass(outcome(0.5, scale=1.0))}, lambda: Meaning(), "digest")(given, None)  # type: ignore[arg-type,dict-item]
+    found = read_report(given.output)
+    assert found is not None
+    shifted = shift_work(given, *found.off_pairs)
+    shift_runner(shifted, None)
+    report = read_report(shifted.output)
+    assert report is not None
+    assert (report.needs_review, report.off_pairs, report.shifted) == (False, (), 2)
+    assert all(abs(off) < 0.1 for *_, off in report.read_pairs)
+    # The sync's own report is as it was.
+    assert read_report(given.output) == found
+    # Without the reference a shifted stretch is read less its shift.
+    first = shift_work(given, found.off_pairs[0])
+    shift_runner(replace(first, reference=None), None)
+    report = read_report(first.output)
+    assert report is not None
+    assert [round(off, 2) for *_, off in report.off_pairs] == [-3.5]

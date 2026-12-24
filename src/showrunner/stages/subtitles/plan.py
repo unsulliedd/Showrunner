@@ -51,6 +51,7 @@ from showrunner.stages.subtitles.options import (
     Wanted,
 )
 from showrunner.stages.subtitles.prompt import DEFAULT_CONTEXT, DEFAULT_WINDOW
+from showrunner.stages.subtitles.shifts import Shift
 from showrunner.stages.subtitles.timing import OVERLAPS_KEY, Timing
 from showrunner.stages.tracks import (
     KindTest,
@@ -111,6 +112,8 @@ class StepKind(StrEnum):
     TRANSLATE = "translate"
     CLEAN = "clean"
     SYNC = "sync"
+    # The stretches the user shifted, moved in the sync's result; right after the sync, only in a file with any.
+    SHIFT = "shift"
     RESPLIT = "resplit"
     # The ends of the lines too short, too fast or overlapping moved where there is room; the last step of a finished
     # subtitle.
@@ -158,7 +161,7 @@ class Step:
     engine: SyncEngine = SyncEngine.AS_IT_IS  # SYNC
     # SYNC: the engine's own settings set on the place. TRANSLATE: the window size and context, from Settings. RESPLIT
     # with AI: the window size. CLEAN: the cleanup changes the user declined in this file (`DECLINES`). TIMING: the
-    # place's timing values that are set.
+    # place's timing values that are set. SHIFT: the shifts (`SHIFTS`).
     settings: tuple[tuple[str, str], ...] = ()
     # TRANSLATE, RESPLIT with AI: the model, the one chosen in Settings where the place chose none, so a result made by
     # another model is not reused. Empty where no model is known: none is chosen, or no server answers.
@@ -301,14 +304,18 @@ class SubtitlePlan:
 type KeptAs = Callable[[SubtitlePlan, FinishedSubtitle, Path], bool]
 # The lines of one Send back, each as the steps before it made it.
 type Round = tuple[Anchor, ...]
-# The user's work on a finished subtitle of a video: its edits, its declined cleanup changes and the lines sent back to
-# be translated again, by round.
-type EditsOf = Callable[[Path, FinishedSubtitle], tuple[tuple[Edit, ...], frozenset[Decline], tuple[Round, ...]]]
+# The user's work on a finished subtitle of a video: its edits, its declined cleanup changes, the lines sent back to
+# be translated again, by round, and the stretches of its sync shifted.
+type EditsOf = Callable[
+    [Path, FinishedSubtitle], tuple[tuple[Edit, ...], frozenset[Decline], tuple[Round, ...], tuple[Shift, ...]]
+]
 
 # The clean step's setting that holds the declined cleanup changes of one file.
 DECLINES = "declines"
 # The again step's setting that holds the lines it translates again.
 AGAIN_LINES = "lines"
+# The shift step's setting that holds the shifts it lays.
+SHIFTS = "shifts"
 
 
 def declined_step(step: Step, declines: Collection[Decline]) -> Step:
@@ -342,6 +349,28 @@ def again_lines(step: Step) -> Round:
         return ()
 
 
+def with_shifts(finished: FinishedSubtitle, shifts: Sequence[Shift]) -> FinishedSubtitle:
+    """The finished subtitle with `shifts` laid by a step right after its sync, in place of the ones it had. The sync
+    stays as it is, so its kept result is reused, and the steps after it run again."""
+    steps = tuple(step for step in finished.steps if step.kind is not StepKind.SHIFT)
+    at = next((n + 1 for n, step in enumerate(steps) if step.kind is StepKind.SYNC), None)
+    if shifts and at is not None:
+        found = json.dumps([[s.start, s.end, s.by, s.pairs, s.runs] for s in shifts])
+        steps = (*steps[:at], Step(StepKind.SHIFT, settings=((SHIFTS, found),)), *steps[at:])
+    return replace(finished, steps=steps) if steps != finished.steps else finished
+
+
+def shifts_of(step: Step) -> tuple[Shift, ...]:
+    value = dict(step.settings).get(SHIFTS)
+    try:
+        return tuple(
+            Shift(float(start), float(end), float(by), bool(pairs), tuple(tuple(map(float, run)) for run in runs))
+            for start, end, by, pairs, runs in (json.loads(value) if value else ())
+        )
+    except (TypeError, ValueError):
+        return ()
+
+
 def asks_approval(source: Source, approval: Approval) -> bool:
     """Whether a finished subtitle from `source` waits for the user where the place asks for `approval`."""
     return approval is Approval.EVERY or (approval is Approval.TRANSLATIONS and source is Source.TRANSLATION)
@@ -352,9 +381,11 @@ def with_edits(
     edits: tuple[Edit, ...],
     declines: Collection[Decline],
     rounds: Sequence[Round] = (),
+    shifts: Sequence[Shift] = (),
 ) -> FinishedSubtitle:
-    """The finished subtitle with the user's work: the edits laid over it, the declines in its clean step and one again
-    step per round sent back, last. A subtitle that is not a translation has nothing to translate again."""
+    """The finished subtitle with the user's work: the edits laid over it, the declines in its clean step, its shifts
+    after its sync and one again step per round sent back, last. A subtitle that is not a translation has nothing to
+    translate again."""
     steps = tuple(
         declined_step(s, declines) if s.kind is StepKind.CLEAN else s
         for s in finished.steps
@@ -363,7 +394,7 @@ def with_edits(
     translate = next((s for s in steps if s.kind is StepKind.TRANSLATE), None)
     if translate is not None:
         steps += tuple(again_step(translate, lines) for lines in rounds if lines)
-    return replace(finished, edits=edits, steps=steps)
+    return with_shifts(replace(finished, edits=edits, steps=steps), shifts)
 
 
 def plan_subtitles(
