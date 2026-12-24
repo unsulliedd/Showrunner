@@ -9,20 +9,22 @@ runs it again. Folders untouched for the keep time of the settings are removed.
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 import os
 import shutil
 import time
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from uuid import uuid4
 
 from showrunner.app.jobs.hashing import FileStamp, stamp
 from showrunner.app.jobs.written import WrittenRecord, record_at
 from showrunner.app.settings.app_settings import load_settings
-from showrunner.app.storage.files import write_json_atomic
+from showrunner.app.storage.files import Cleared, delete, entries, is_link, write_json_atomic
 from showrunner.app.storage.paths import written_path
 from showrunner.core.cue import read_cues, write_cues
 from showrunner.stages.subtitles import (
@@ -60,6 +62,13 @@ from showrunner.tools.dependencies.specs import SILERO_MODEL, SPEECH_MODEL
 _log = logging.getLogger(__name__)
 
 _RECORD = ".json"
+# Inside the results folder: where a dropped folder goes before it is deleted. Emptied with the rest by Storage, and by
+# `prune` once it is old.
+_DROPPED = ".dropped"
+_RETRY_SECONDS = 0.2
+
+# Each folder's results, with the stamps of what each was made from.
+type Records = dict[Path, list[tuple[Path, set[FileStamp]]]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,7 +139,8 @@ class ResultStore:
             same = reads_as_original(self.final(plan, finished), path, finished.language)
         if same and before is not None:
             self.written.add(path, before, made)
-        return same
+        # A result that is its own original gives nothing to write, so the app's earlier file stays as it is.
+        return same or (self._own(plan, finished, path) and self._is_original(plan, finished))
 
     def own_earlier(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
         """Whether the file at `path` is the app's own, so the subtitle as now laid may take its place: still as the
@@ -164,6 +174,48 @@ class ResultStore:
             return
         if self.written.own(path) is None or self._own(plan, finished, path):
             self.enter(plan, finished, finished.edits, path)
+
+    def redoes(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
+        """Whether the file at `path` can be made and written again: still as the app wrote it from this subtitle, or,
+        with no entry in the record, reading as one of its kept results. Never a paired file worked on in place, nor a
+        numbered file with no entry: both are the user's."""
+        if finished.paired is not None and finished.paired.path == path:
+            return False
+        if self.written.get(path) is not None:
+            return self._own(plan, finished, path)
+        return self._kept_as(plan, finished, path) is not None
+
+    def mark_again(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> bool:
+        """Mark the file at `path` to be made and written again, entering it first where it was written before the
+        record existed; False, and no mark, where it is not the app's any more."""
+        if self.written.get(path) is None:
+            before = _stamp_of(path)  # taken before the file is read, so a change made meanwhile no longer matches it
+            made = self._kept_as(plan, finished, path)
+            if before is None or made is None:
+                return False
+            self.written.add(path, before, made.relative_to(self.root).as_posix())
+        if not self.redoes(plan, finished, path):
+            return False
+        self.written.mark_again([path])
+        return True
+
+    def _kept_as(self, plan: SubtitlePlan, finished: FinishedSubtitle, path: Path) -> Path | None:
+        """The kept result of this subtitle, by any steps, that the file at `path` reads as; None too for a numbered
+        file, and for one that reads as the paired file itself, which the app never writes beside it."""
+        if not path.is_file() or numbered_of(path, plan.video) is not None:
+            return None
+        if finished.paired is not None and reads_as_original(finished.paired.path, path, finished.language):
+            return None
+        kept = entries(self.root / _digest(_made_of(plan.video, finished)))
+        results = (result for result in kept if result.suffix == f".{finished.format}")
+        return next((result for result in results if reads_as_original(result, path, finished.language)), None)
+
+    def _is_original(self, plan: SubtitlePlan, finished: FinishedSubtitle) -> bool:
+        """Whether the subtitle as laid reads as the paired file it was made of."""
+        if finished.paired is None:
+            return False
+        layered = self.laid(plan, finished, finished.edits)
+        return layered is not None and reads_as_cues(finished.paired.path, layered.cues, finished.language)
 
     def _made(self, plan: SubtitlePlan, finished: FinishedSubtitle, edits: Sequence[Edit]) -> str:
         return self.edited(plan, finished, edits).relative_to(self.root).as_posix()
@@ -310,6 +362,89 @@ class ResultStore:
                 return read_heard_report(self.output(plan, finished, index))
         return None
 
+    def of_plan(self, plan: SubtitlePlan, rules: str = "", model: str = "") -> set[Path]:
+        """The folders the plan's results are kept in, made or not: those of its finished subtitles, whatever their
+        steps, and those of its reference and of what is read from the video for it. `rules` and `model` name a
+        reference read by OCR and the captions, as `reference` and `captions` take them."""
+        every = (*plan.finished, *plan.written_earlier, *plan.left_out, *plan.cannot)
+        folders = {self.root / _digest(_made_of(plan.video, finished)) for finished in every}
+        if plan.reference is None:
+            return folders
+        maps = (self.speech(plan), self.speech(plan, voice=True))
+        paths = [self.reference(plan, rules), self.synced_reference(plan), self.cleaned(plan), self.starts(plan), *maps]
+        paths += [self.captions(plan, found, model) for found in maps]
+        paths += [self.words(plan, found, whole) for found in (*maps, None) for whole in (True, False)]
+        return folders | {path.parent for path in paths}
+
+    def records(self) -> Records:
+        """What every kept result was made from, by its folder; none where the results folder is a link."""
+        if is_link(self.root):
+            return {}
+        return {f: _recorded(f) for f in entries(self.root) if f.name != _DROPPED and not is_link(f) and f.is_dir()}
+
+    def of_stamps(self, records: Records, stamps: Collection[FileStamp], folders: Collection[Path] = ()) -> set[Path]:
+        """The folders of `records` whose results were made from the files with these stamps or from the results in
+        `folders`, by any settings, and those made from these in turn, until nothing new is found; those of `folders`
+        that exist are among them."""
+        found = {folder for folder in folders if folder in records}
+        known, new = set(stamps), set(found)
+        while True:
+            known |= {made for folder in new for output, _ in records[folder] if (made := _seen(output)) is not None}
+            new = {
+                folder
+                for folder, held in records.items()
+                if folder not in found and any(not known.isdisjoint(inputs) for _, inputs in held)
+            }
+            if not new:
+                return found
+            found |= new
+
+    def drop(self, folders: Iterable[Path]) -> Cleared:
+        """Delete result folders. Each is first moved out from under its name, so one that cannot be deleted whole
+        never leaves half a result a later run would take up; one in use stays whole and is counted."""
+        cleared = Cleared()
+        if is_link(self.root):
+            return cleared
+        aside = self.root / _DROPPED
+        if is_link(aside):  # nothing is moved out of the results folder
+            delete(aside, cleared)
+        left = [folder for folder in folders if folder.parent == self.root]
+        for last in (False, True):  # a view can be reading one for a moment
+            held = []
+            for folder in left:
+                target = aside / uuid4().hex
+                try:
+                    aside.mkdir(exist_ok=True)
+                    folder.rename(target)
+                except FileNotFoundError:
+                    continue
+                except OSError as error:
+                    held.append(folder)
+                    _log.warning("Could not drop %s: %s", folder, error)
+                    continue
+                delete(target, cleared)
+            left = held
+            if not left:
+                break
+            if not last:
+                time.sleep(_RETRY_SECONDS)
+        cleared.in_use += len(left)
+        with contextlib.suppress(OSError):
+            aside.rmdir()  # stays where a file in it is still in use
+        return cleared
+
+    def complete(self, plan: SubtitlePlan, rules: str = "") -> bool:
+        """Whether the result of every step of the plan is still there, so running it again makes no line anew. What a
+        run can end without (the maps, the captions and the words) is not asked for."""
+        made = [self.output(plan, finished, n) for finished in plan.finished for n in range(len(finished.steps))]
+        reference = plan.reference
+        if reference is not None and reference.track is not None:
+            made.append(self.reference(plan, rules))
+            made += [self.cleaned(plan)] if reference.clean is not None else []
+            made += [self.synced_reference(plan)] if reference.sync is not None else []
+            made += [self.starts(plan)] if reads_speech(reference) else []
+        return all(path.is_file() for path in made)
+
     def kept(self, output: Path, inputs: Sequence[Path]) -> bool:
         """Whether `output` is there and was made from `inputs` as they are now."""
         try:
@@ -326,16 +461,16 @@ class ResultStore:
         """Record what `output`, just written, was made from. Written last, so a result cut short is never reused."""
         write_json_atomic(output.parent / (output.name + _RECORD), _stamps(inputs))
 
-    def prune(self, now: float | None = None) -> None:
-        """Remove the folders no run has written or reused for the keep time (0: none), and the entries of the written
-        subtitles gone or changed since."""
+    def prune(self, now: float | None = None, needed: Collection[Path] = ()) -> None:
+        """Remove the folders no run has written or reused for the keep time (0: none), but for those `needed`, and the
+        entries of the written subtitles gone or changed since."""
         self.written.prune()
         days = load_settings().value.keep_days
         if days == 0:
             return
         limit = (time.time() if now is None else now) - days * 86400
         try:
-            folders = [entry for entry in self.root.iterdir() if entry.is_dir()]
+            folders = [entry for entry in self.root.iterdir() if entry.is_dir() and entry not in needed]
         except OSError:
             return
         for folder in folders:
@@ -405,6 +540,27 @@ def _stamp_of(path: Path) -> FileStamp | None:
     except OSError:
         _log.warning("The subtitle %s cannot be read, so it is not recorded as written", path)
         return None
+
+
+def _seen(path: Path) -> FileStamp | None:
+    try:
+        return stamp(path)
+    except OSError:
+        return None
+
+
+def _recorded(folder: Path) -> list[tuple[Path, set[FileStamp]]]:
+    """The results in `folder` that have a record beside them, each with the stamps of what it was made from."""
+    found = []
+    for record in folder.glob(f"*{_RECORD}"):
+        output = record.with_name(record.name.removesuffix(_RECORD))
+        try:
+            if output.is_file():
+                held = json.loads(record.read_text(encoding="utf-8"))
+                found.append((output, {FileStamp(**inputs) for inputs in held}))
+        except (OSError, ValueError, TypeError):
+            continue  # no record, or a damaged one: it names nothing
+    return found
 
 
 def _stamps(inputs: Sequence[Path]) -> list[dict[str, object]]:

@@ -5,7 +5,8 @@ import Showrunner
 
 // A question with a yes and a no, over a dimmed window. Escape answers no; `danger` colours the yes for a delete.
 // An empty `yes` leaves the no alone, for something only said. `tick` adds a tick box that the question's owner keeps:
-// `ticked` is drawn from it, and a click says `tickFlipped`.
+// `ticked` is drawn from it, and a click says `tickFlipped`. While its answer is looked for, `progress` (0 to 1) draws a
+// bar and `ready` false holds the yes back; `warn` colours a text that says why it is held.
 Popup {
     id: popup
 
@@ -13,10 +14,14 @@ Popup {
     property string text: ""
     property string yes: ""
     property string no: Strings.t("common.cancel")
+    property string noKind: "ghost"
     property bool danger: false
     property bool answered: false
     property string tick: ""
     property bool ticked: false
+    property bool ready: true
+    property bool warn: false
+    property real progress: -1
 
     signal accepted()
     signal rejected()
@@ -29,7 +34,7 @@ Popup {
     focus: true
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     onAboutToShow: answered = false
-    onOpened: (yesButton.visible ? yesButton : noButton).forceActiveFocus()
+    onOpened: (yesButton.visible && yesButton.enabled ? yesButton : noButton).forceActiveFocus()
     // Escape closes the popup without a button; that is a no.
     onClosed: if (!answered) rejected()
 
@@ -69,9 +74,18 @@ Popup {
 
         UiText {
             Layout.fillWidth: true
+            objectName: "confirmText"
             text: popup.text
+            color: popup.warn ? Theme.change : Theme.ink
             wrapMode: Text.WordWrap
             elide: Text.ElideNone
+        }
+
+        ProgressLine {
+            objectName: "confirmProgress"
+            Layout.fillWidth: true
+            visible: popup.progress >= 0
+            value: popup.progress
         }
 
         RowLayout {
@@ -101,7 +115,7 @@ Popup {
             ActionButton {
                 id: noButton
 
-                kind: "ghost"
+                kind: popup.noKind
                 text: popup.no
                 onClicked: popup.answer(false)
             }
@@ -111,6 +125,7 @@ Popup {
 
                 objectName: "confirmYes"
                 visible: popup.yes !== ""
+                enabled: popup.ready
                 kind: popup.danger ? "danger" : "primary"
                 text: popup.yes
                 onClicked: popup.answer(true)

@@ -181,8 +181,9 @@ def test_the_menu_and_the_palette_offer_exclude_or_include(
         "open",
         "show",
         "review",
-        "discard",
         "keep",
+        "discard",
+        "fresh",
         "exclude",
         "queue",
         "remove",
@@ -194,8 +195,9 @@ def test_the_menu_and_the_palette_offer_exclude_or_include(
         ("open", "Open"),
         ("show", "Show in folder"),
         ("review", "Open in Review"),
-        ("discard", "Discard changes"),
         ("keep", "Keep these files as they are"),
+        ("discard", "Discard changes"),
+        ("fresh", "Work again from scratch…"),
         ("include", "Include"),
         ("queue", "Add to queue"),
         ("remove", "Remove from list"),
@@ -234,7 +236,7 @@ def test_the_right_click_menu_and_the_header_exclude_and_the_row_shows_the_mark(
     menu = _named(window, "libraryMenu")
     _click(window, _row(root, season), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
-    entry = _evaluate(menu, "itemAt(5)")
+    entry = _evaluate(menu, "itemAt(6)")
     assert (entry.property("text"), entry.property("enabled")) == ("Exclude", True)
     _click(window, entry)
     qtbot.waitUntil(lambda: controller.place_excluded)
@@ -289,7 +291,7 @@ def test_an_episode_s_menu_opens_its_file_or_its_folder(
     # A season shows the folder that holds its files; its menu is grouped, each group after the first marked.
     actions = controller.place_actions
     assert [a["key"] for a in actions][:2] == ["open", "show"]
-    assert [a["key"] for a in actions if a.get("group")] == ["discard", "queue", "remove"]
+    assert [a["key"] for a in actions if a.get("group")] == ["keep", "exclude", "queue", "remove"]
     controller.place_action("show")
     folder = Path(path_of(library, 2)).parent
     assert [Path(str(p)) for p in shown] == [folder]

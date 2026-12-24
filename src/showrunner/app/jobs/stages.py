@@ -47,7 +47,7 @@ from showrunner.stages.subtitles.beside import (
 )
 from showrunner.stages.subtitles.captions import CaptionsError, CaptionsRunner, captions_runner
 from showrunner.stages.subtitles.clean import clean_runner
-from showrunner.stages.subtitles.plan import AUDIO, CHANNELS, EditsOf
+from showrunner.stages.subtitles.plan import AUDIO, CHANNELS, EditsOf, KeptAs
 from showrunner.stages.subtitles.quality import FASTEST, SHORTEST, check
 from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.quality import report_path as quality_path
@@ -158,6 +158,8 @@ MISSED = "missed"
 # kind or `reference_phase` for the reference. The plan leaves out work no engine can do, so this is said
 # only when an engine went missing between the plan and the run.
 NOT_AVAILABLE = "not-available"
+# The message of a subtitle step made again whose subtitle file is no longer beside the video: "source-gone: <name>".
+SOURCE_GONE = "source-gone"
 APPROVAL = StepKind.APPROVAL.value
 # The engines that need no program, by the kind of work they do; an engine registers here. The pipeline adds the ones
 # that need a program it found (`reading_runners`), and its stages plan only the work these can do, so a missing engine
@@ -374,10 +376,12 @@ def subtitle_plan(
     ai: AiModels | None = None,
     results: ResultStore | None = None,
     edits: EditsOf | None = None,
+    again: KeptAs | None = None,
 ) -> SubtitlePlan:
     """The file's subtitle plan; with `results`, a new file an earlier run wrote is checked against the kept result, so
     one that changed is planned again under the next free number. `edits` gives each finished subtitle the user's
-    work, which makes it a planned change until it is written."""
+    work, which makes it a planned change until it is written. `again` says which files to write again in place of the
+    marks `results` holds."""
     return plan_subtitles(
         item,
         profile.for_stage("subtitles"),
@@ -390,7 +394,7 @@ def subtitle_plan(
         kept_as=results.reads_as if results is not None else None,
         edits_of=edits,
         own_earlier=results.own_earlier if results is not None else None,
-        again=results.marked_again if results is not None else None,
+        again=again or (results.marked_again if results is not None else None),
     )
 
 
@@ -649,6 +653,11 @@ class SubtitlesStage:
             return StagePlan(self.id, PlanState.CHANGES, result, writes=True, needs_remux=bool(result.into_video))
         return StagePlan(self.id, PlanState.REFUSED if result.cannot else PlanState.UNCHANGED, result)
 
+    def plan_again(self, item: MediaItem, profile: Profile, again: KeptAs) -> SubtitlePlan:
+        """The file's subtitle work with the files `again` names written again, marked or not."""
+        given = (self.available, self.cleanup, self.models, self.syncs, self.ai, self.results, self.edits)
+        return subtitle_plan(item, profile, *given, again)
+
     def apply(
         self, plan: StagePlan, cancel: threading.Event | None, progress: StepProgress | None = None
     ) -> StepResult:
@@ -659,7 +668,7 @@ class SubtitlesStage:
             raise TypeError(f"not a subtitle plan: {type(work).__name__}")
         store = self.results
         # The app's own files to be replaced, as they are now: one the user changes from here on stays. Asked before
-        # the results that tell them are pruned or made again.
+        # the results that tell them are made again.
         own = {
             finished.target: stamp(finished.target)
             for finished in work.finished
@@ -668,7 +677,6 @@ class SubtitlesStage:
             and finished.target.is_file()
             and store.own_earlier(work, finished, finished.target)
         }
-        store.prune()
         phases = subtitle_phases(work)
         # The steps of each phase, so a phase reports how far through its own steps it is.
         steps_in: Counter[str] = Counter(step.kind.value for finished in work.finished for step in finished.steps)
@@ -724,7 +732,7 @@ class SubtitlesStage:
         voice: Path | None = None
         language = work.reference.track.language if work.reference and work.reference.track else None
         if work.reference is not None and (step := work.reference.step) is not None:
-            reference = store.reference(work, self._ocr_rules(language) if step.kind is StepKind.OCR else "")
+            reference = store.reference(work, self._reading_rules(work))
             track = work.reference.track
             given = StepWork(step, work.video, None, None, track.language if track else None, track, reference)
             if failed := run(given, [work.video], reference_phase(step)):
@@ -865,6 +873,7 @@ class SubtitlesStage:
             # A new file beside a subtitle that came out as it went in (already in sync, nothing to clean) would only
             # copy it: no change was asked for, so no file is written. A replacement of it is left as it is anyway.
             if finished.paired is not None and reads_as_original(result, finished.paired.path, finished.language):
+                store.written.unmark(finished.target)
                 continue
             try:
                 # The kept result the plan compared with can be pruned, so a rerun of the same work comes here with a
@@ -873,6 +882,7 @@ class SubtitlesStage:
                     held := written_before(result, finished.target, work.video, finished.language)
                 ):
                     store.enter_found(work, finished, held)
+                    store.written.unmark(finished.target)
                     continue
                 unchanged = (
                     finished.target in own
@@ -897,6 +907,23 @@ class SubtitlesStage:
         report("beside", 1.0)
         return StepResult(True, detail=count["reused"])
 
+    def folders(self, work: SubtitlePlan) -> set[Path]:
+        """The folders of the kept results of the plan, with the programs and rules as they are now."""
+        track = work.reference.track if work.reference is not None else None
+        model = model_stamp(self.tesseract, track.language) if self.tesseract is not None and track is not None else ""
+        return self.results.of_plan(work, self._reading_rules(work), model)
+
+    def complete(self, work: SubtitlePlan) -> bool:
+        """Whether every result of the plan is still kept."""
+        return self.results.complete(work, self._reading_rules(work))
+
+    def _reading_rules(self, work: SubtitlePlan) -> str:
+        """`_ocr_rules` for a plan whose reference is read by OCR; empty for one read as text."""
+        reference = work.reference
+        if reference is None or reference.track is None or reference.step is None:
+            return ""
+        return self._ocr_rules(reference.track.language) if reference.step.kind is StepKind.OCR else ""
+
     def _ocr_rules(self, language: Language | None) -> str:
         """The fingerprint of how a reference in `language` is read by OCR: the way the pictures are read, the model
         Tesseract reads them with and the OCR fixes."""
@@ -907,8 +934,13 @@ class SubtitlesStage:
 
     def resume(self, plan: StagePlan, before: FileStamp, cancel: threading.Event | None) -> Resumed:
         # The kept results tell what is done, so running the step again repeats only what was not; a subtitle already
-        # written beside the video reads as its result and is left as it is.
-        return Resumed(Recovery.REDO)
+        # written beside the video reads as its result and is left as it is. The step never writes the video, so one
+        # that changed is another file than the one planned.
+        try:
+            unchanged = not isinstance(plan.plan, SubtitlePlan) or stamp(plan.plan.video) == before
+        except OSError:
+            unchanged = False
+        return Resumed(Recovery.REDO if unchanged else Recovery.STALE)
 
 
 def keep_quality(

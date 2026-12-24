@@ -16,6 +16,7 @@ from PySide6.QtCore import Property, QObject, Signal, Slot
 
 from showrunner.app.jobs import approval
 from showrunner.app.jobs.approval import Waiting
+from showrunner.app.jobs.fresh import holding
 from showrunner.app.jobs.queue import RUNNABLE, ItemState, can_retry, item_state, next_item, place
 from showrunner.app.jobs.results import ResultStore
 from showrunner.app.jobs.run import JobResult
@@ -138,6 +139,10 @@ class Queue(QObject):
         """Start what waited while files were cleared."""
         self._run_approved()
         self._next()
+
+    def holding(self, paths: Iterable[Path]) -> Path | None:
+        """The first of `paths` that an unfinished item holds."""
+        return holding(self._items, paths, self._running)
 
     def forget_gone(self) -> None:
         """Items whose records Storage cleared leave the list."""

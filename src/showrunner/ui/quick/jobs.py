@@ -20,7 +20,15 @@ from typing import Any
 from PySide6.QtCore import Property, QObject, QTimer, Signal, Slot
 
 from showrunner.app.jobs.run import JobResult, Read, StepRecord
-from showrunner.app.jobs.stages import APPROVAL, MISSED, NOT_AVAILABLE, SUBTITLE_PHASES, Stage, subtitle_phases
+from showrunner.app.jobs.stages import (
+    APPROVAL,
+    MISSED,
+    NOT_AVAILABLE,
+    SOURCE_GONE,
+    SUBTITLE_PHASES,
+    Stage,
+    subtitle_phases,
+)
 from showrunner.app.jobs.store import FINAL, JobStore, JobSummary, StepState, StoredJob, UnresumableJobError
 from showrunner.app.jobs.worker import JobRunner
 from showrunner.app.settings.app_settings import load_settings
@@ -208,6 +216,8 @@ def reason_text(message: str) -> str:
     kind, _, detail = message.partition(": ")
     if kind == NOT_AVAILABLE and detail in SUBTITLE_PHASES:
         return tr("jobs.failure.not_available", step=tr(f"jobs.phase.{detail}"))
+    if kind == SOURCE_GONE:
+        return tr("jobs.failure.source_gone", name=detail)
     if kind in _BESIDE_FAILURES:
         return tr(f"jobs.failure.{kind}", detail=detail)
     if kind == NOT_TRANSLATED:
@@ -563,7 +573,7 @@ class Jobs(QObject):
         self._names = names
         self._now = now
         self._runner: JobRunner | None = None
-        self.clearing = False  # Storage is deleting the app's files: no job starts meanwhile
+        self.clearing = False  # the app's files are being deleted: no job starts meanwhile (`Run.hold`)
         self._progress: JobProgress | None = None
         # What `view` gives until the next change: every progress tick of a remux is a change, and the drawer, the top
         # bar, the status bar and the queue each read the view, which holds a row per file.

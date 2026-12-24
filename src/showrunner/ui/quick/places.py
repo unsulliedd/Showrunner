@@ -21,6 +21,7 @@ from showrunner.tools.shell import show_in_folder
 from showrunner.ui.i18n.catalog import tr, tr_plural
 from showrunner.ui.quick.facts import heading
 from showrunner.ui.quick.folders import Folders
+from showrunner.ui.quick.fresh import Fresh
 from showrunner.ui.quick.preview import accept_sync, subtitle_work, synced_file
 from showrunner.ui.quick.run import Run
 from showrunner.ui.quick.workspace import Workspace
@@ -75,11 +76,14 @@ class Places(QObject):
     review_asked = Signal(str)  # Open in Review was chosen: the screen opens on the place's file, or its first
     revert_asked = Signal()  # the profile pill's Revert was chosen: the window asks its question
 
-    def __init__(self, workspace: Workspace, run: Run, folders: Folders, parent: QObject | None = None) -> None:
+    def __init__(
+        self, workspace: Workspace, run: Run, folders: Folders, fresh: Fresh, parent: QObject | None = None
+    ) -> None:
         super().__init__(parent)
         self._workspace = workspace
         self._run = run
         self._folders = folders
+        self._fresh = fresh
 
     # Profile of the selected batch
 
@@ -185,6 +189,11 @@ class Places(QObject):
             opening.append({"key": "review", "text": tr("review.open"), "enabled": True})
         changes: list[dict[str, Any]] = [
             {"key": "discard", "text": tr("workspace.discard"), "enabled": self.can_discard},
+            {"key": "fresh", "text": tr("workspace.fresh"), "enabled": self.can_work_again},
+        ]
+        if key is not None and key.parent is not None:
+            changes.insert(0, {"key": "keep", "text": tr("workspace.keep"), "enabled": self.can_keep})
+        exclusion: list[dict[str, Any]] = [
             {
                 "key": "include" if excluded else "exclude",
                 "text": tr("workspace.include" if excluded else "workspace.exclude"),
@@ -192,8 +201,6 @@ class Places(QObject):
                 "enabled": key is not None and not self._workspace.locked,
             },
         ]
-        if key is not None and key.parent is not None:
-            changes.insert(1, {"key": "keep", "text": tr("workspace.keep"), "enabled": self.can_keep})
         queue = [{"key": "queue", "text": tr("queue.add"), "enabled": self._run.can_queue}]
         library: list[dict[str, Any]] = []
         if key is not None:
@@ -225,7 +232,7 @@ class Places(QObject):
                     "enabled": self._folders.can_change_library,
                 }
             )
-        return _grouped(opening, changes, queue, library)
+        return _grouped(opening, changes, exclusion, queue, library)
 
     def _place_is_file(self) -> bool:
         key = self._workspace.key
@@ -243,6 +250,8 @@ class Places(QObject):
     def place_action(self, key: str) -> None:
         if key == "discard":
             self.ask_discard()
+        elif key == "fresh":
+            self._fresh.ask()
         elif key == "keep":
             self.keep_place()
         elif key in ("exclude", "include"):
@@ -382,6 +391,10 @@ class Places(QObject):
         workspace.refresh()
         workspace.save_soon()
         workspace.batch_changed.emit()
+
+    @property
+    def can_work_again(self) -> bool:
+        return self._fresh.available
 
     # Discard changes
 

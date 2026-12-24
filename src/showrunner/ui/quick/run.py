@@ -171,6 +171,7 @@ class Run(QObject):
             and workspace.statuses is not None
             and workspace.rules_known
             and self._applying is None
+            and not self.jobs.clearing  # it would be planned from results half gone
             and not workspace.locked
         )
 
@@ -290,6 +291,13 @@ class Run(QObject):
         else:
             self._set_apply_message(message)
         self._on_lock_changed()
+
+    def hold(self, on: bool) -> None:
+        """While on, no job starts, as the app deletes files a job works with; the queue goes on once it is off."""
+        self.jobs.clearing = on
+        self._on_lock_changed()
+        if not on:
+            self.queue.resume()
 
     def _on_lock_changed(self) -> None:
         self._workspace.batch_changed.emit()

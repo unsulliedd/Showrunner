@@ -382,12 +382,13 @@ def test_the_library_menu_lists_remove_and_close_with_tips_and_remove_takes_the_
     menu = _named(window, "libraryMenu")
     _click(window, _row(root, controller.tree.row_id(index)), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
-    entries = {_evaluate(menu, f"itemAt({i})").property("text"): _evaluate(menu, f"itemAt({i})") for i in range(9)}
+    entries = {_evaluate(menu, f"itemAt({i})").property("text"): _evaluate(menu, f"itemAt({i})") for i in range(10)}
     assert list(entries) == [
         "Open",
         "Show in folder",
         "Open in Review",
         "Discard changes",
+        "Work again from scratch…",
         "Exclude",
         "Add to queue",
         "Remove from list",
@@ -419,12 +420,12 @@ def test_the_library_menu_keeps_its_rows_when_the_place_s_actions_change_while_i
     index = row(controller, other, "Another Show - S01E01.mkv", up=2)
     _click(window, _row(root, controller.tree.row_id(index)), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
-    queue, remove = _evaluate(menu, "itemAt(5)"), _evaluate(menu, "itemAt(6)")
+    queue, remove = _evaluate(menu, "itemAt(6)"), _evaluate(menu, "itemAt(7)")
     assert (queue.property("text"), queue.property("available")) == ("Add to queue", False)
     # The programs are checked and the rules read now: the place can be queued.
     controller.workspace.statuses, controller.workspace.rules_known = program_statuses(), True
     controller.workspace.batch_changed.emit()
-    assert _evaluate(menu, "itemAt(5)") is queue
+    assert _evaluate(menu, "itemAt(6)") is queue
     assert queue.property("available") is True
     drawn(window, qtbot)
     _click(window, remove)

@@ -43,30 +43,10 @@ SettingsPage {
         }
     }
 
-    Rectangle {
+    Notice {
         objectName: "storageNotice"
-        readonly property string tone: page.storage.notice.tone || ""
-
         Layout.fillWidth: true
-        visible: tone !== ""
-        implicitHeight: said.implicitHeight + 2 * Theme.space_md
-        radius: Theme.radius_md
-        color: tone === "add" ? Theme.add_soft : tone === "drop" ? Theme.drop_soft : Theme.change_soft
-        border.width: Theme.stroke
-        border.color: tone === "add" ? Theme.add : tone === "drop" ? Theme.drop : Theme.change
-
-        UiText {
-            id: said
-
-            objectName: "storageNoticeText"
-            x: Theme.space_lg
-            y: Theme.space_md
-            width: parent.width - 2 * Theme.space_lg
-            text: page.storage.notice.text || ""
-            color: parent.tone === "add" ? Theme.add : parent.tone === "drop" ? Theme.drop : Theme.change
-            wrapMode: Text.Wrap
-            elide: Text.ElideNone
-        }
+        notice: page.storage.notice
     }
 
     // Holds the place of a size until it is measured.

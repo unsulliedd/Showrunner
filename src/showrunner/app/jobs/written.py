@@ -67,6 +67,14 @@ class WrittenRecord:
                 entries[key] = replace(entries[key], again=True)
             self._save()
 
+    def unmark(self, path: Path) -> None:
+        """Take the mark off a file whose work was done and gave nothing to write."""
+        with self._lock:
+            entries, key = self._loaded(), _key(path)
+            if key in entries and entries[key].again:
+                entries[key] = replace(entries[key], again=False)
+                self._save()
+
     def prune(self) -> None:
         """Drop the entries of files gone or changed since, by size and modification time alone. Those on a drive that
         is not there now are kept."""

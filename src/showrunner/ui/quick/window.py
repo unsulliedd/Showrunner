@@ -6,6 +6,7 @@ forwards every property and slot QML uses to the part that owns it. The parts:
 - `Workspace`: the open place, its live plan and what the workspace views show of it; every other part reads it.
 - `Run`: Preview's run, Apply, the queue hand-off and reading written files again.
 - `Folders`: reading folders, the filter, Home, Recent, Close folder and Remove from list.
+- `Fresh`: Work again from scratch, its question and its notice.
 - `Places`: the profile pill, the library row's menu, keep, exclude and Discard changes.
 - `Choices`: track choices and rules; `Templates`: the Names place and Tokens panel.
 - `FoundPrograms`: the programs found and MKVToolNix's languages; `CommandPalette`; `Sizes`.
@@ -39,6 +40,7 @@ from showrunner.ui.quick.cleanup_editor import CleanupEditor
 from showrunner.ui.quick.commands import CommandPalette
 from showrunner.ui.quick.folders import Folders
 from showrunner.ui.quick.found import FoundPrograms, check_shown
+from showrunner.ui.quick.fresh import Fresh
 from showrunner.ui.quick.jobs import Jobs
 from showrunner.ui.quick.languages import LanguagePicker
 from showrunner.ui.quick.library import LibraryTree
@@ -166,7 +168,8 @@ class WindowController(QObject):
         )
         workspace.place_left.connect(self._rule_editor.close)  # as does the rule being written
         self.folders = Folders(workspace, self.run, loader=loader, clock=clock, parent=self)
-        self.places = Places(workspace, self.run, self.folders, parent=self)
+        self._fresh = Fresh(workspace, self.run, self.results_gone, parent=self)
+        self.places = Places(workspace, self.run, self.folders, self._fresh, parent=self)
         self.places.review_asked.connect(lambda path: self.review_screen.open(path, -1))
         for source, names in (
             (workspace, ("batch_changed", "plans_changed", "planning_changed", "apply_changed", "loading_changed")),
@@ -245,10 +248,18 @@ class WindowController(QObject):
         """Cancel a running job as the window closes and wait for its program to stop. The mux stage removes its
         partial file and leaves the original untouched; an Apply's job is offered to resume at the next start, and a
         queue item waits in the queue, stopped part way."""
+        self._fresh.stop()
         self.run.queue.stop()
         if self.run.jobs.busy:
             self.run.jobs.cancel()
             QThreadPool.globalInstance().waitForDone(STOP_WAIT_MS)
+
+    def results_gone(self) -> None:
+        """Kept results were deleted: the views forget what was read from them, and every place is planned again."""
+        self.workspace.replan()
+        self.workspace.sweep_soon()
+        self.review_screen.refresh()
+        self.jobs.judge_again()
 
     def stop_server(self) -> None:
         """Stop the llama.cpp server the app started, as the window closes, unasked; one anyone else started keeps
@@ -287,6 +298,11 @@ class WindowController(QObject):
     def jobs(self) -> Jobs:
         """The job of this window and the offer of unfinished ones; the drawer's Jobs tab reads it."""
         return self.run.jobs
+
+    @Property(QObject, constant=True)
+    def fresh(self) -> Fresh:
+        """Work again from scratch: its question and its notice."""
+        return self._fresh
 
     @Property(QObject, constant=True)
     def queue(self) -> Queue:
@@ -392,6 +408,7 @@ class WindowController(QObject):
     kept_text = _property(str, "places", "kept_text", batch_changed)
     field_marks = _property("QVariantMap", "places", "field_marks", batch_changed)
     place_excluded = _property(bool, "places", "place_excluded", batch_changed)
+    can_work_again = _property(bool, "places", "can_work_again", batch_changed)
     can_discard = _property(bool, "places", "can_discard", batch_changed)
     discard_question = _property("QVariantMap", "places", "discard_question", batch_changed)
     switch_profile = _slot("places", "switch_profile", str)

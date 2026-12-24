@@ -42,13 +42,15 @@ def test_nothing_to_discard_on_a_place_that_follows_its_parent(
     controller: WindowController, library: Library, qtbot: QtBot
 ) -> None:
     open_season(controller, library, qtbot)
+    qtbot.waitUntil(lambda: controller.workspace.rules_known)
     assert not controller.can_discard
     assert [(a["key"], a["text"], a["enabled"]) for a in controller.place_actions] == [
         ("open", "Open", True),
         ("show", "Show in folder", True),
         ("review", "Open in Review", True),
-        ("discard", "Discard changes", False),
         ("keep", "Keep these files as they are", False),
+        ("discard", "Discard changes", False),
+        ("fresh", "Work again from scratch…", True),
         ("exclude", "Exclude", True),
         ("queue", "Add to queue", True),
         ("remove", "Remove from list", True),
@@ -170,7 +172,7 @@ def test_a_right_click_on_a_row_opens_its_menu_and_discard_asks_before_it_clears
     _click(window, _row(root, season), Qt.MouseButton.RightButton)
     qtbot.waitUntil(lambda: bool(menu.property("visible")))
     assert controller.batch["title"] == "Season 1"
-    entry = _evaluate(menu, "itemAt(3)")
+    entry = _evaluate(menu, "itemAt(4)")
     assert (entry.property("text"), entry.property("enabled")) == ("Discard changes", True)
     popup = _named(window, "discardPopup")
     _click(window, entry)

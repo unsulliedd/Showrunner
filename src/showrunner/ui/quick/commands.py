@@ -83,6 +83,7 @@ class CommandPalette(QObject):
                 edited and not places.profile_read_only,
             ),
             Entry("action", "discard", tr("palette.action.discard"), workspace.batch["title"], places.can_discard),
+            Entry("action", "fresh", tr("workspace.fresh"), workspace.batch["title"], places.can_work_again),
             Entry(
                 "action",
                 "include" if places.place_excluded else "exclude",
@@ -143,6 +144,7 @@ class CommandPalette(QObject):
                 "home": folders.go_home,
                 "save_profile": places.save_profile,
                 "discard": places.ask_discard,
+                "fresh": lambda: places.place_action("fresh"),
                 "exclude": lambda: places.exclude_place(True),
                 "include": lambda: places.exclude_place(False),
                 "drawer": lambda: self.palette_asked.emit("drawer", ""),

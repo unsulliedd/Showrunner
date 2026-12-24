@@ -130,6 +130,7 @@ def test_keep_these_files_as_they_are_cancels_what_comes_from_above_and_discard_
         "show",
         "review",
         "discard",
+        "fresh",
         "exclude",
         "queue",
         "remove",
@@ -139,7 +140,7 @@ def test_keep_these_files_as_they_are_cancels_what_comes_from_above_and_discard_
     every = controller.change_count
     assert every > 0
     keep = next(a for a in controller.place_actions if a["key"] == "keep")
-    assert keep == {"key": "keep", "text": "Keep these files as they are", "enabled": True}
+    assert (keep["text"], keep["enabled"]) == ("Keep these files as they are", True)
     controller.place_action("keep")
     qtbot.waitUntil(lambda: not controller.planning)
     assert controller.change_count == 0

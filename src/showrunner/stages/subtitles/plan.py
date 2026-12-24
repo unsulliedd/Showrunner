@@ -342,6 +342,11 @@ def again_lines(step: Step) -> Round:
         return ()
 
 
+def asks_approval(source: Source, approval: Approval) -> bool:
+    """Whether a finished subtitle from `source` waits for the user where the place asks for `approval`."""
+    return approval is Approval.EVERY or (approval is Approval.TRANSLATIONS and source is Source.TRANSLATION)
+
+
 def with_edits(
     finished: FinishedSubtitle,
     edits: tuple[Edit, ...],
@@ -515,7 +520,7 @@ def plan_subtitles(
                 StepKind.TRANSLATE, names, rules, settings=windowing, model=model, names=glossary(item, options)
             )
             steps = (translate, *_clean(chosen, rule_sets, language), *fixes)
-            waits = every or options.approval is Approval.TRANSLATIONS
+            waits = asks_approval(Source.TRANSLATION, options.approval)
             name = options.ai_track_name.strip() if always else ""
             translation = FinishedSubtitle(
                 Source.TRANSLATION,
@@ -570,11 +575,15 @@ def plan_subtitles(
                 # writes nothing.
                 made = SubtitlePlan(video, reference=reference)
                 there = (finished.target, *numbered_copies(finished.target, (s.path for s in item.subtitles), video))
-                same = next((p for p in there if kept_as(made, finished, p)), None)
+                # A numbered copy to be written again, where the plain name is the user's.
+                marked = next((p for p in there[1:] if again is not None and again(made, finished, p)), None)
+                same = None if marked else next((p for p in there if kept_as(made, finished, p)), None)
                 if same is not None:
                     finished = replace(finished, target=same)
                 else:
-                    own = next((p for p in there if own_earlier is not None and own_earlier(made, finished, p)), None)
+                    own = marked or next(
+                        (p for p in there if own_earlier is not None and own_earlier(made, finished, p)), None
+                    )
                     names = (finished.target.with_name(numbered_name(finished.target.name, n)) for n in count(2))
                     target = own or next(p for p in names if str(p).casefold() not in taken)
                     finished = replace(finished, target=target, overwrites=own is not None)

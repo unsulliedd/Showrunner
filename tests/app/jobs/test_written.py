@@ -156,6 +156,7 @@ def test_a_file_changed_on_disk_is_the_users_and_its_entry_goes_at_the_next_prun
     assert texts(done.written) == ["by hand, and longer"]
     assert texts(tmp_path / NUMBERED) == ["Merhaba!"]
     assert not done.bin.exists()
+    done.results.prune()  # as every run does at its start
     assert list(entries()) == [str(tmp_path / NUMBERED).casefold()]
 
 

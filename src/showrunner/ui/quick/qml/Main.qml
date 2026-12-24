@@ -256,6 +256,32 @@ ApplicationWindow {
         onAccepted: app.discard_changes()
     }
 
+    // Work again from scratch: opened at once, its text follows what is found while it shows.
+    ConfirmPopup {
+        id: fresh
+
+        objectName: "freshPopup"
+        heading: app.fresh.question.title || ""
+        text: app.fresh.question.text || ""
+        yes: app.fresh.question.yes || ""
+        no: app.fresh.question.no || Strings.t("common.cancel")
+        noKind: yes === "" ? "outline" : "ghost"
+        ready: app.fresh.question.ready === true
+        warn: app.fresh.question.warn === true
+        progress: app.fresh.question.progress ?? -1
+        danger: true
+        onAccepted: app.fresh.answer(true)
+        onRejected: app.fresh.answer(false)
+    }
+
+    Connections {
+        target: app.fresh
+
+        function onAsked() {
+            fresh.open()
+        }
+    }
+
     // The download of llama.cpp's model, asked over whichever page asked for it (the AI models page, the Subtitles tab,
     // Preview); or why it cannot begin. Opened by Python's question, answered back to it.
     ConfirmPopup {

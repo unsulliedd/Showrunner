@@ -120,6 +120,25 @@ Panel {
             }
 
             ActionButton {
+                objectName: "freshBatch"
+                Layout.alignment: Qt.AlignTop
+                visible: workspace.place === "preview"
+                kind: "ghost"
+                text: Strings.t("workspace.fresh")
+                Accessible.description: Strings.t("workspace.fresh_help")
+                enabled: app.can_work_again
+                onClicked: app.place_action("fresh")
+            }
+
+            HelpTip {
+                objectName: "freshTip"
+                Layout.alignment: Qt.AlignTop
+                Layout.topMargin: (Theme.row_md - Theme.help_chip) / 2
+                visible: workspace.place === "preview"
+                topic: "fresh"
+            }
+
+            ActionButton {
                 objectName: "excludeBatch"
                 Layout.alignment: Qt.AlignTop
                 kind: app.place_excluded ? "outline" : "ghost"
@@ -201,6 +220,15 @@ Panel {
                 objectName: "keepTip"
                 topic: "keep"
             }
+        }
+
+        Notice {
+            objectName: "freshNotice"
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.space_lg + Theme.space_sm
+            Layout.rightMargin: Theme.space_lg
+            Layout.topMargin: Theme.space_md
+            notice: app.fresh.notice
         }
 
         Item {

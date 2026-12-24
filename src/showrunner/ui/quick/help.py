@@ -12,6 +12,7 @@ HELP_TOPICS: tuple[str, ...] = (
     "replace_values",
     "separators",
     "discard",
+    "fresh",
     "names",
     "language",
     "keep",

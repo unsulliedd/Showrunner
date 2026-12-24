@@ -239,10 +239,7 @@ class Storage(QObject):
 
     def _hold(self, on: bool) -> None:
         """While on, no job starts; the queue goes on once it is off."""
-        self._window.jobs.clearing = on
-        self._window.apply_changed.emit()
-        if not on:
-            self._window.queue.resume()
+        self._window.run.hold(on)
         self.changed.emit()
 
     def _remove(self, model: AppModel) -> None:
@@ -270,13 +267,10 @@ class Storage(QObject):
 
     def _show_cleared(self, kind: usage.Kind) -> None:
         """The views forget what was read from what is gone."""
-        window = self._window
         if kind is usage.Kind.RESULTS:
-            window.workspace.replan()
-            window.review_screen.refresh()
-            window.jobs.judge_again()
+            self._window.results_gone()
         elif kind is usage.Kind.JOBS:
-            window.queue.forget_gone()
+            self._window.queue.forget_gone()
 
     def _report(self, cleared: usage.Cleared, what: str) -> None:
         if cleared.in_use:
