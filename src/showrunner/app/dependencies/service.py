@@ -27,6 +27,8 @@ from showrunner.tools.silero import SileroError, SileroVad
 from showrunner.tools.silero import load as load_silero
 from showrunner.tools.speech import SpeechError
 from showrunner.tools.speech import libraries as speech_libraries
+from showrunner.tools.turkish import TurkishError
+from showrunner.tools.turkish import library as turkish_library
 
 _log = logging.getLogger(__name__)
 
@@ -88,19 +90,21 @@ def bundle(spec: DependencySpec) -> DependencyStatus:
         return replace(found, state=State.BROKEN, detail=problem)
     try:
         _check_bundle(spec.id, folder)
-    except (SileroError, MeaningError, SpeechError) as error:
+    except (SileroError, MeaningError, SpeechError, TurkishError) as error:
         return replace(found, state=State.BROKEN, detail=str(error))
     return found
 
 
 def _check_bundle(spec_id: str, folder: Path) -> None:
     """Raises where the bundle does not run. Silero is loaded whole: small, and kept for the jobs. The meaning model
-    costs about 400 MB opened, and the speech-to-text model more, so only their libraries are imported here; a job
-    opens one when it needs it."""
+    costs about 400 MB opened, and the speech-to-text model more, so only their libraries are imported here, as the
+    Turkish word analysis is; a job opens one when it needs it."""
     if spec_id == "meaning":
         meaning_libraries(folder)
     elif spec_id == "speech":
         speech_libraries(folder)
+    elif spec_id == "turkish":
+        turkish_library(folder)
     else:
         load_silero(folder)
 
@@ -214,6 +218,14 @@ def meaning_from(statuses: dict[str, DependencyStatus]) -> Path | None:
 def speech_from(statuses: dict[str, DependencyStatus]) -> Path | None:
     """The folder of the speech-to-text model's bundle where it was found; None where it is missing or does not run."""
     status = statuses.get("speech")
+    if status is None or status.state is not State.FOUND or status.path is None:
+        return None
+    return status.path.parent
+
+
+def turkish_from(statuses: dict[str, DependencyStatus]) -> Path | None:
+    """The folder of the Turkish word analysis where it was found; None where it is missing or does not run."""
+    status = statuses.get("turkish")
     if status is None or status.state is not State.FOUND or status.path is None:
         return None
     return status.path.parent

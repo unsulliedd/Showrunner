@@ -6,6 +6,8 @@ re-split.
 
 With the meaning model, where it opens and covers both languages, the timing pairs the subtitle's pieces with the
 reference cues that say the same thing (see `resplit`); without it the timing lays the words by length and time alone.
+By timing, a Turkish subtitle is cut between its phrases (see `phrases`), by the word analysis where its bundle opens
+and by word lists otherwise. With AI it is not: the prompt asks each cue to hold what its own reference cue says.
 
 What the AI way did is kept beside the result, written again after each window, so Jobs shows how far it is and the
 views read which windows went by timing. Model input, not UI text: the prompt stays in English.
@@ -20,6 +22,7 @@ import threading
 import unicodedata
 from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from itertools import accumulate
 from pathlib import Path
 from typing import TYPE_CHECKING, ClassVar
@@ -30,8 +33,9 @@ from showrunner.stages.subtitles.anchors import Embed
 from showrunner.stages.subtitles.heard import started
 from showrunner.stages.subtitles.heard import write_report as write_heard_report
 from showrunner.stages.subtitles.options import KEEP, SOUNDS, Lines
+from showrunner.stages.subtitles.phrases import holds
 from showrunner.stages.subtitles.prompt import RETRY_TEMPERATURE, TEMPERATURE, numbered
-from showrunner.stages.subtitles.resplit import Layout, Tuning, by_timing, plain_words, unmarked, wordless
+from showrunner.stages.subtitles.resplit import Layout, Phrases, Tuning, by_timing, plain_words, unmarked, wordless
 from showrunner.stages.subtitles.sync import uses_meaning
 from showrunner.stages.subtitles.timing import Timing
 from showrunner.stages.subtitles.translate import window_settings
@@ -40,6 +44,7 @@ from showrunner.stages.subtitles.words import read_heard
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.tools.ai import AiError, Backend, ChatAnswer, ChatRequest, ErrorKind, Message, Role
 from showrunner.tools.meaning import MeaningError, MeaningModel
+from showrunner.tools.turkish import TurkishError, TurkishWords
 
 if TYPE_CHECKING:
     import numpy as np
@@ -90,9 +95,18 @@ class ResplitReport:
         return self.done >= self.windows
 
 
-def resplit_runner(backend: Callable[[], Backend], meaning: Callable[[], MeaningModel] | None = None) -> Runner:
+def by_phrases(way: Lines, language: Language | None) -> bool:
+    """Whether a re-split of a subtitle in `language` cuts it between its phrases."""
+    return way is Lines.BY_TIMING and language is not None and language.alpha3 == "tur"
+
+
+def resplit_runner(
+    backend: Callable[[], Backend],
+    meaning: Callable[[], MeaningModel] | None = None,
+    turkish: Callable[[], TurkishWords] | None = None,
+) -> Runner:
     """The runner of the re-split step. `backend` is asked at each run with AI, so the backend chosen then is used.
-    `meaning` opens the meaning model where its bundle was found."""
+    `meaning` opens the meaning model where its bundle was found, and `turkish` the Turkish word analysis."""
 
     def run(work: StepWork, cancel: threading.Event | None) -> None:
         if work.source is None or work.reference is None:
@@ -109,7 +123,8 @@ def resplit_runner(backend: Callable[[], Backend], meaning: Callable[[], Meaning
             begun = started(reference, heard.words, [wordless(cue.text) for cue in reference])
             reference = list(begun.cues)
             moved = frozenset(reference[index].start for index in begun.moved)
-        layout = by_timing(lines, reference, Tuning.read(settings), keep_sounds, embed)
+        phrases = _phrases(turkish) if by_phrases(work.step.way, work.language) else None
+        layout = by_timing(lines, reference, Tuning.read(settings), keep_sounds, embed, phrases)
         if work.step.way is Lines.WITH_AI and layout.slots():
             layout = _with_ai(layout, work, _UntilGone(backend()), cancel)
         voice = work.speech.read_bytes() if work.speech is not None else None
@@ -135,6 +150,15 @@ def _embed(meaning: Callable[[], MeaningModel], cancel: threading.Event | None) 
         return opened.vectors(texts, cancel)
 
     return embed
+
+
+def _phrases(turkish: Callable[[], TurkishWords] | None) -> Phrases:
+    """How tightly the words of a Turkish sentence hold together: by the word analysis, or by word lists where it is
+    not installed or does not open."""
+    try:
+        return partial(holds, analyse=turkish().morphemes) if turkish is not None else holds
+    except TurkishError:
+        return holds
 
 
 def _with_ai(layout: Layout, work: StepWork, backend: Backend, cancel: threading.Event | None) -> Layout:

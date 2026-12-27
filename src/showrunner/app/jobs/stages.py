@@ -53,8 +53,8 @@ from showrunner.stages.subtitles.quality import read_report as read_quality
 from showrunner.stages.subtitles.quality import report_path as quality_path
 from showrunner.stages.subtitles.quality import write_report as write_quality
 from showrunner.stages.subtitles.read import keep_runner, ocr_runner, read_runner
+from showrunner.stages.subtitles.resplit_ai import by_phrases, resplit_runner
 from showrunner.stages.subtitles.resplit_ai import read_report as read_resplit
-from showrunner.stages.subtitles.resplit_ai import resplit_runner
 from showrunner.stages.subtitles.starts import starts_runner
 from showrunner.stages.subtitles.sync import MEANING_FAILED, holes, settle, shift_runner, sync_runner, uses_meaning
 from showrunner.stages.subtitles.sync import read_report as read_sync
@@ -64,6 +64,7 @@ from showrunner.stages.subtitles.words import WordsRunner, words_runner
 from showrunner.stages.subtitles.work import Runner, StepWork
 from showrunner.stages.tracks import PlanRefused, plan_tracks
 from showrunner.tools.cleanit import OCR_EXTRA, OCR_SET, RuleBook, RuleSet
+from showrunner.tools.dependencies.install import BUNDLE_RECORD
 from showrunner.tools.dependencies.specs import MEANING_MODEL
 from showrunner.tools.meaning import MeaningModel
 from showrunner.tools.meaning import load as load_meaning
@@ -75,6 +76,8 @@ from showrunner.tools.silero import SileroVad
 from showrunner.tools.speech import SpeechModel
 from showrunner.tools.speech import load as load_speech
 from showrunner.tools.sync import ENGINES, SyncAdapter
+from showrunner.tools.turkish import TurkishWords
+from showrunner.tools.turkish import load as load_turkish
 
 StepProgress = Callable[[float], None]  # the fraction of the step done, from 0 to 1
 # The sync engines that can run, each with whether it can work against the audio; sorted, so it can be part of a stamp.
@@ -331,17 +334,37 @@ def speech_opener(folder: Path) -> Callable[[], SpeechModel]:
     return model
 
 
+def turkish_opener(folder: Path) -> Callable[[], TurkishWords]:
+    """The Turkish word analysis of the bundle in `folder`, opened on first call and held by the runner, so it is let go
+    with the job's stages; a failure to open is raised again at every call."""
+    opened: list[TurkishWords] = []
+    lock = threading.Lock()
+
+    def words() -> TurkishWords:
+        with lock:
+            if not opened:
+                opened.append(load_turkish(folder))
+            return opened[0]
+
+    return words
+
+
 def sync_runners(
-    ffmpeg: Path | None, programs: Mapping[str, Path] | None = None, meaning: Path | None = None
+    ffmpeg: Path | None,
+    programs: Mapping[str, Path] | None = None,
+    meaning: Path | None = None,
+    turkish: Path | None = None,
 ) -> tuple[dict[StepKind, Runner], SyncSupport]:
     """The sync engines that can run and the support they give the plans: one runner for the step, which picks the
     engine the step names. `programs` are the executables found, by dependency id. An engine whose library or program
     is missing is left out, and one that reads the audio through ffmpeg cannot listen without it, so only a subtitle
     reference can be synced with it. `meaning` is the folder of the meaning model's bundle where it was found: the
     runner then pairs lines by meaning first, and a re-split runner pairs its pieces with the reference's cues, the
-    model opened once for both."""
+    model opened once for both. `turkish` is the folder of the Turkish word analysis, by which a re-split runner cuts
+    Turkish lines."""
     opener = meaning_opener(meaning) if meaning is not None else None
-    resplit = {StepKind.RESPLIT: resplit_runner(lambda: AI.backend, opener)} if opener is not None else {}
+    words = turkish_opener(turkish) if turkish is not None else None
+    resplit = {StepKind.RESPLIT: resplit_runner(lambda: AI.backend, opener, words)} if opener or words else {}
     adapters: dict[str, SyncAdapter] = {
         name: found for name, engine in ENGINES.items() if (found := engine.found(ffmpeg, programs or {})) is not None
     }
@@ -574,6 +597,9 @@ class SubtitlesStage:
     # Hears the words said in the video; None without ffmpeg or the speech-to-text model. Its presence is in
     # `available`.
     speech: WordsRunner | None = field(default=None, repr=False, compare=False)
+    # The file that stands for the Turkish word analysis where its bundle was found: a re-split that cuts by phrases is
+    # made again when it comes or goes.
+    turkish: Path | None = field(default=None, repr=False, compare=False)
     # Part of the stamp of a preview, unlike the runners themselves: what can run decides the plan.
     available: tuple[StepKind, ...] = field(init=False)
 
@@ -843,6 +869,12 @@ class SubtitlesStage:
                     and uses_meaning(finished.language, language)
                 ):
                     inputs.append(self.meaning)
+                if (
+                    step.kind is StepKind.RESPLIT
+                    and self.turkish is not None
+                    and by_phrases(step.way, finished.language)
+                ):
+                    inputs.append(self.turkish)
                 given = StepWork(
                     step,
                     work.video,
@@ -1002,6 +1034,7 @@ def pipeline(
     silero: SileroVad | None = None,
     meaning: Path | None = None,
     speech: Path | None = None,
+    turkish: Path | None = None,
 ) -> tuple[Stage, ...]:
     """The stages in the order they run. A stage whose program is missing is left out, so its features are off
     and nothing else; a new stage is one more entry here. On a file Mux remuxes it writes the header as well and
@@ -1015,14 +1048,17 @@ def pipeline(
     the plans the user's work on each finished subtitle. `silero` is the loaded voice detector, whose map the syncs'
     holes and checks read on any track; without it they read the energy map of a centre channel. `meaning` is the folder
     of the meaning model's bundle, with which the syncs pair lines by meaning first. `speech` is the folder of the
-    speech-to-text model's bundle, with which the words said in a video are heard."""
+    speech-to-text model's bundle, with which the words said in a video are heard. `turkish` is the folder of the
+    Turkish word analysis, by which a re-split cuts Turkish lines between their phrases; without it, word lists tell
+    them."""
     results = results or _results()
     cleanup = cleanup or CleanupSets(RULES.book().sets)
     models = ocr_languages(tesseract) if runners is None else None
-    sync, syncs = sync_runners(ffmpeg, sync_programs, meaning) if runners is None else ({}, None)
+    sync, syncs = sync_runners(ffmpeg, sync_programs, meaning, turkish) if runners is None else ({}, None)
     reading = reading_runners(programs.mkvextract, tesseract)
     engines = {**RUNNERS, **reading, **sync, **starts_runners(ffmpeg, silero)} if runners is None else runners
     model = meaning / MEANING_MODEL.name if meaning is not None and runners is None else None
+    analysis = turkish / BUNDLE_RECORD if turkish is not None and runners is None else None
     reader = (
         captions_runner(ffmpeg, tesseract) if ffmpeg is not None and tesseract is not None and runners is None else None
     )
@@ -1043,6 +1079,7 @@ def pipeline(
         meaning=model,
         captions=reader,
         speech=hears,
+        turkish=analysis,
     )
     stages: list[Stage] = [TracksStage(), subtitles]
     if programs.mkvmerge is not None:
