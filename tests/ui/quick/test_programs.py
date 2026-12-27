@@ -67,7 +67,7 @@ def test_every_program_sits_in_exactly_one_group_in_the_order_of_the_page() -> N
         "video": ("mkvtoolnix", "ffmpeg", "libmpv"),
         "ocr": ("tesseract",),
         "sync": ("alass", "lapse"),
-        "speech": ("silero", "meaning", "speech"),
+        "speech": ("silero", "meaning", "speech", "turkish"),
         "ai": ("ollama", "llama_cpp"),
     }
 
@@ -351,3 +351,17 @@ def test_the_speech_row_names_whisper_and_its_libraries(
     assert not found["downloadable"]
     # Every system it is pinned for has its wheel of CTranslate2, tokenizers and the model's four files.
     assert all(len(files) == 6 for _, files in spec.source.files)
+
+
+def test_the_turkish_row_names_its_library(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = SPEC_BY_ID["turkish"]
+    monkeypatch.setattr(programs_module, "system_tag", lambda: "cp314-win_amd64")
+    missing = row(spec, DependencyStatus(spec.id, State.MISSING), False)
+    assert (missing["name"], missing["downloadable"], missing["locatable"]) == ("Turkish word analysis", True, False)
+    assert missing["unlocks"] == (
+        "Turns on: telling the phrases of Turkish lines by grammar rather than by word lists, so re-split by timing "
+        "cuts them better"
+    )
+    record = Path("tools") / "turkish" / "bundle.json"
+    found = row(spec, DependencyStatus(spec.id, State.FOUND, record, Location.TOOLS, ""), False)
+    assert found["details"] == ["zeyrek 1.1.0 · Installed by Showrunner", str(record.parent)]

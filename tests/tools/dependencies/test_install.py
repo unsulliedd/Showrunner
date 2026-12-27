@@ -520,3 +520,18 @@ def test_the_silero_pins_cover_both_systems_and_every_supported_python() -> None
             assert wheel.url.startswith("https://files.pythonhosted.org/")
             assert model.url.startswith("https://raw.githubusercontent.com/snakers4/silero-vad/")
             assert len(wheel.sha256) == len(model.sha256) == 64
+
+
+def test_the_turkish_pins_are_one_wheel_for_all_and_one_for_the_system() -> None:
+    source = SPEC_BY_ID["turkish"].source
+    assert isinstance(source, PinnedFiles)
+    tags = dict(source.files)
+    for python in ("cp312", "cp313", "cp314"):
+        for system, built_for in (("win_amd64", "win_amd64"), ("manylinux_2_28_x86_64", "manylinux")):
+            words, core = tags[f"{python}-{system}"]
+            assert words.name == f"zeyrek-{source.runtime}-py3-none-any.whl"
+            assert core.name.startswith(f"zeyrek_rs-{source.runtime}-cp311-abi3-{built_for}")
+            for file in (words, core):
+                assert file.url.startswith("https://files.pythonhosted.org/")
+                assert file.url.endswith("/" + file.name)
+                assert len(file.sha256) == 64

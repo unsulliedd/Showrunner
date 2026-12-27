@@ -21,6 +21,12 @@ paired with the reference cue, or two, that says the same thing, keeping both in
 more. So a piece no longer slides onto a cue the translation has no line for, such as an aside or a song line left out,
 nor shifts the lines after it a cue late.
 
+A translation whose sentences run in another order, Turkish above all, has no good place to cut where the reference
+does: "Let's get out | of here." is "Buradan gidelim.", and a word on each cue tears it. With `Phrases`, which says how
+tightly each word holds to the one before it, a cut inside a sentence costs by that, so it falls between two phrases,
+and a line may be said over up to `_CHAIN` cues of one sentence of the reference as a whole, shown from the first's
+start to the last's end, where no good cut lies between. The rows of a line are cut the same way.
+
 A line ends with its last cue, and then where it is heard: with a voice map, at the end of its voice where that comes
 soon after, and not over a run of cues the translation left without words, such as a song; with or without one, held
 over a short pause inside a sentence the next line goes on with.
@@ -34,7 +40,7 @@ import math
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
 from itertools import accumulate, pairwise
 
@@ -50,7 +56,7 @@ from showrunner.tools.sync import Setting, SettingKind
 # The pull towards punctuation each choice of its setting gives, as a factor on what a cut there saves.
 PULLS = {"weak": 0.5, "normal": 1.0, "strong": 1.5}
 # Raised when the same files and settings give another re-split, so a kept result made the old way is not reused.
-REVISION = 12
+REVISION = 13
 # Measured on real files, for the ends: a line within this of the next is chained to it, as a disc's cues are (0.12 s
 # apart), and its end stays; a voice that stops within `REACH` after a line's end is the line's own, one that goes on
 # longer is another's or a song; a gap of at most `SHORT_GAP` inside a sentence is a pause, which the line is held over;
@@ -76,11 +82,33 @@ _SENTENCES = 0.5  # each sentence more or fewer than the reference cue ends
 # A word laid on a cue other than the one its piece is paired with by meaning: a third of a cut inside a sentence, so a
 # pair moves words where length and time leave the choice close, and a wrong pair is outvoted.
 _PAIRED = 1.0
+# The costs of `Phrases`, set on invented Turkish sentences and not yet on real files. A cut inside a sentence costs its
+# price times this much where its word does not hold to the one before it, and this much more where it holds fully.
+_LOOSE, _TIGHT = 0.2, 3.0
+# A line said over a chain of the reference's cues as a whole: what each cue after the first costs, more than a cut
+# between two phrases and less than one inside a phrase, so a line is shown whole only where no good cut lies in it; the
+# most cues; the longest pause between two; and the longest time the line may stay on screen.
+_CHAINED_CUE = 4.0
+_CHAIN = 3
+_CHAIN_PAUSE = 1.0
+_CHAIN_LENGTH = 7.0
+# A sentence without an end for this many words, as in a subtitle without punctuation, is read line by line.
+_LONGEST_SENTENCE = 30
+# The rows of a line cut by phrases: a character past the longest line, how uneven the rows are (squared), and a first
+# row longer than the second. A word alone on the second row holds at least this tightly. A text that fits one row stays
+# on it where every cut tears a phrase: the word after it holds more tightly than `_TORN`.
+_OVER, _UNEVEN, _TOP_HEAVY = 4.0, 0.6, 0.1
+_ALONE = 0.85
+_TORN = 0.45
 # The prefix of the timing's settings, which re-split with AI starts from and so uses too, and of the AI way's own.
 TIMING, AI = "timing", "ai"
 # The AI way's own setting: the reference cues the model sees at a time; empty is translation's window in Settings.
 AI_WINDOW = "window"
 _AI_WINDOW_RANGE = (2, 200)
+
+# How tightly each word of a sentence, given without markup, holds to the one before it, from 0 (a good place to cut) to
+# 1 (never cut there). See `phrases`.
+type Phrases = Callable[[Sequence[str]], Sequence[float]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -160,6 +188,8 @@ _CLOSING = "\"'»”’)]"  # noqa: RUF001
 # The marks a speaker's line opens with: a hyphen, or an en or em dash as many translations use.
 _DASHES = ("-", "–", "—")  # noqa: RUF001
 _SENTENCE_ENDS = (".", "!", "?", "…")
+# The marks of a line that is sung: a song goes line by line, whatever its punctuation.
+_NOTES = ("♪", "♫")
 # The marks of a sentence trailing off or taken up again, which end none.
 _ELLIPSIS = ("...", "…")
 _LETTERS = re.compile(r"[^\W\d_]+")
@@ -187,6 +217,8 @@ class Unit:
     # A cue left empty: the line before it is said over it, so the cue before may take its time. A cue with words: the
     # line of its first word is said over the cue before, so it may take that cue's time where that cue is empty.
     joined: bool = False
+    # A cue without words that the line before it is said over as a whole, so it ends with this cue (`_CHAIN`).
+    chained: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -197,6 +229,8 @@ class Layout:
     units: tuple[Unit, ...]
     reference: tuple[Cue, ...]  # the reference's cues with a length, by time
     tuning: Tuning = Tuning()
+    # Per word, how tightly it holds to the one before (`Phrases`); empty where that is not known.
+    held: tuple[float, ...] = ()
 
     def slots(self) -> list[Cue]:
         """The reference cues given words, in order, each with its words: what the AI way redistributes."""
@@ -245,7 +279,7 @@ class Layout:
         found: list[Cue] = []
         own: list[float | None] = []  # per cue found, a slot's end before any lent time; None for a kept line
         into_run: list[bool] = []  # per cue found, whether it took the time of an empty cue that more empty cues follow
-        worded = {unit.slot for unit in self.units if unit.slot is not None and unit.count}
+        worded = {unit.slot for unit in self.units if unit.slot is not None and (unit.count or unit.chained)}
         extends = False  # the last cue found is a slot's, which the next slot of its line may lengthen
         lent: float | None = None  # the start empty slots leave to the next slot of their line
         for index, unit in enumerate(self.units):
@@ -254,6 +288,8 @@ class Layout:
                 own.append(None)
                 into_run.append(False)
                 extends, lent = False, None
+            elif unit.count == 0 and unit.chained:
+                found[-1], own[-1] = replace(found[-1], end=unit.end), unit.end
             elif unit.count == 0:
                 if unit.joined and extends:
                     found[-1] = replace(found[-1], end=max(found[-1].end, unit.end))
@@ -264,12 +300,12 @@ class Layout:
                 else:
                     lent, extends = None, False
             else:
-                words = _joined(self.words[unit.first : unit.first + unit.count])
+                last = unit.first + unit.count
+                words = _joined(self.words[unit.first : last])
                 lines = self.reference[unit.slot].text.count("\n") + 1
                 start = min(unit.start, lent) if lent is not None and unit.joined else unit.start
-                found.append(
-                    Cue(start, unit.end, self.carry[unit.first] + _lines(words, lines, self.tuning), unit.style)
-                )
+                text = _lines(words, lines, self.tuning, self.held[unit.first : last])
+                found.append(Cue(start, unit.end, self.carry[unit.first] + text, unit.style))
                 own.append(unit.end)
                 into_run.append(False)
                 extends, lent = True, None
@@ -348,12 +384,15 @@ def by_timing(
     tuning: Tuning = Tuning(),
     keep_sounds: bool = True,
     embed: Embed | None = None,
+    phrases: Phrases | None = None,
 ) -> Layout:
     """The words of `lines` laid onto the cues of `reference` (see the module's description). Unless `keep_sounds`, the
     reference's sound descriptions take no words and a line that is only one keeps its own timing. With `embed`, the
-    meaning model's vectors of texts, the pieces of the words are paired with the cues that say the same thing."""
+    meaning model's vectors of texts, the pieces of the words are paired with the cues that say the same thing. With
+    `phrases`, a sentence is cut between its phrases, and a line may be said over a chain of cues as a whole."""
     spoken = reference if keep_sounds else without_sounds(reference)
     refs = tuple(sorted((cue for cue in spoken if cue.end > cue.start), key=lambda cue: (cue.start, cue.end)))
+    held = _held(lines, phrases) if phrases is not None else ()
     words: list[str] = []
     carry: list[str] = []
     units: list[Unit] = []
@@ -369,7 +408,7 @@ def by_timing(
         # its own timing rather than taking a cue it is not said over.
         span = (max(span[0], floor), span[1]) if span is not None and span[1] >= floor else None
         if span is None:
-            units += _laid(run, words, refs, tuning, embed)
+            units += _laid(run, words, refs, tuning, embed, held)
             run = []
             units.append(Unit(line.start, line.end, len(words), len(tokens), None, line.style, line.text))
             words += [word for word, _ in tokens]
@@ -381,8 +420,25 @@ def by_timing(
         words += [word for word, _ in tokens]
         carry += [mark for _, mark in tokens]
         floor = given = span[1]
-    units += _laid(run, words, refs, tuning, embed)
-    return Layout(tuple(words), tuple(carry), tuple(units), refs, tuning)
+    units += _laid(run, words, refs, tuning, embed, held)
+    return Layout(tuple(words), tuple(carry), tuple(units), refs, tuning, held)
+
+
+def _held(lines: Sequence[Cue], phrases: Phrases) -> tuple[float, ...]:
+    """How tightly every word of the lines holds to the one before it, sentence by sentence."""
+    found: list[float] = []
+    sentence: list[str] = []
+    for line in lines:
+        if len(sentence) >= _LONGEST_SENTENCE:
+            found += phrases(sentence)
+            sentence = []
+        for word, _ in _tokens(line.text):
+            plain = " ".join(plain_words(word))
+            if sentence and (_ended(sentence[-1]) or plain.startswith(_DASHES)):
+                found += phrases(sentence)
+                sentence = []
+            sentence.append(plain)
+    return (*found, *(phrases(sentence) if sentence else ()))
 
 
 @dataclass(frozen=True, slots=True)
@@ -397,7 +453,12 @@ class _Said:
 
 
 def _laid(
-    run: Sequence[_Said], words: Sequence[str], refs: Sequence[Cue], tuning: Tuning, embed: Embed | None = None
+    run: Sequence[_Said],
+    words: Sequence[str],
+    refs: Sequence[Cue],
+    tuning: Tuning,
+    embed: Embed | None = None,
+    held: Sequence[float] = (),
 ) -> list[Unit]:
     """`_align`, with the reference cues of no words expecting none. A first pass takes them as any other cue: one it
     gives whole sentences of a line timed at it stays so, as the translation has words for it. With `embed`, both
@@ -407,13 +468,13 @@ def _laid(
     pairs = _pairs(run, words, refs, embed) if embed is not None else None
     quiet = {cue for cue in range(run[0].low, run[-1].high + 1) if wordless(refs[cue].text)}
     if quiet:
-        first = _align(run, words, refs, tuning, frozenset(), pairs)
+        first = _align(run, words, refs, tuning, frozenset(), pairs, held)
         quiet -= {
             unit.slot
             for unit in first
             if unit.slot in quiet and unit.count and _own_sentences(unit, words) and _timed_at(unit, run, tuning)
         }
-    return _align(run, words, refs, tuning, frozenset(quiet), pairs)
+    return _align(run, words, refs, tuning, frozenset(quiet), pairs, held)
 
 
 def _pairs(
@@ -467,10 +528,12 @@ def _align(
     tuning: Tuning,
     quiet: frozenset[int],
     pairs: Sequence[Sequence[tuple[int, int]]] | None = None,
+    held: Sequence[float] = (),
 ) -> list[Unit]:
     """The words of `run` laid onto every reference cue from its first line's first to its last line's last, one unit
     per cue in order, by the cheapest way of cutting them (the costs above). The cues in `quiet` expect no words. With
-    `pairs` (see `_pairs`), each pair a word is laid outside of costs `_PAIRED`."""
+    `pairs` (see `_pairs`), each pair a word is laid outside of costs `_PAIRED`. With `held`, how tightly each word of
+    the subtitle holds to the one before, a cut costs by it, and a line may take a chain of cues (`_chain`)."""
     first, cues = run[0].first, range(run[0].low, run[-1].high + 1)
     plain, times, opens, breaks, reach = [], [], [], [], []
     for said in run:
@@ -499,22 +562,31 @@ def _align(
     before = [0, *accumulate(len(word) + 1 for word in plain)]
     stops = [0, *accumulate(_ended(word) for word in plain)]
     lengths = [len(" ".join(plain_words(refs[cue].text))) for cue in cues]
-    held = [0 if cue in quiet else length for cue, length in zip(cues, lengths, strict=True)]
-    ratio = before[-1] / max(1, sum(length + 1 for length in held))
+    asked = [0 if cue in quiet else length for cue, length in zip(cues, lengths, strict=True)]
+    ratio = before[-1] / max(1, sum(length + 1 for length in asked))
     pull = PULLS[tuning.punctuation]
     cut = [_cut_cost(plain, index, opens[index], breaks[index], pull) if index else 0.0 for index in range(count)]
     # Never dearer than without the reference's ellipsis: a weak pull saves less at a sentence end than a line break.
     shared = [
         min(cost, _cut_cost(plain, at, opens[at], breaks[at], pull, True)) if at else 0.0 for at, cost in enumerate(cut)
     ]
+    if held:
+        # A cut that saves its whole price, as at a sentence end, stays free, and one between two lines of the subtitle
+        # keeps its price: its translator cut there.
+        tight = held[first : first + count]
+        weight = [1.0 if own else _LOOSE + _TIGHT * by for own, by in zip(opens, tight, strict=True)]
+        cut = [cost * by if cost > 0 else cost for cost, by in zip(cut, weight, strict=True)]
+        shared = [cost * by if cost > 0 else cost for cost, by in zip(shared, weight, strict=True)]
     # The fewest and most words placed after each cue: the words later cues cannot take, and those earlier ones can.
     least = list(accumulate(reversed(low), min, initial=count))[-2::-1]
     most = list(accumulate(high, max))
-    costs: list[dict[int, tuple[float, int]]] = []  # per cue: words placed after it -> the cheapest cost, and from
-    previous: dict[int, tuple[float, int]] = {0: (0.0, 0)}
+    # Per cue: words placed after it -> the cheapest cost, from how many words, and the cues before it in its line.
+    costs: list[dict[int, tuple[float, int, int]]] = []
+    nothing = {0: (0.0, 0, 0)}
+    previous = nothing
     for cue, ref in enumerate(refs[cue] for cue in cues):
         silent = cues[cue] in quiet
-        expected = ratio * held[cue]
+        expected = ratio * asked[cue]
         # By the cue's own text even where it expects nothing, so words there stay dear but possible.
         spread = math.sqrt(_SPREAD * max(lengths[cue], 1))
         ends = not silent and _ends_sentence(ref.text)
@@ -531,17 +603,18 @@ def _align(
                 for at in range(low[cue], high[cue])
             ),
         ]
-        found: dict[int, tuple[float, int]] = {}
+        found: dict[int, tuple[float, int, int]] = {}
+        chain = _chain(refs, cues.start, cues[cue], quiet) if held else 0
         for end in range(least[cue], most[cue] + 1):
             options = []
             if end in previous:
-                options.append((previous[end][0] + empty, end))
+                options.append((previous[end][0] + empty, end, 0))
+            # Where the cue trails off, a cut after it at an ellipsis is the reference's own: the next cue's words pay
+            # for that cut, so the difference is given back here.
+            after = shared if trails else cut
+            closing = _LATE if ends and end < count and after[end] > 0 else 0.0
+            closing += after[end] - cut[end] if end < count else 0.0
             if low[cue] < end <= high[cue]:
-                # Where the cue trails off, a cut after it at an ellipsis is the reference's own: the next cue's words
-                # pay for that cut, so the difference is given back here.
-                after = shared if trails else cut
-                closing = _LATE if ends and end < count and after[end] > 0 else 0.0
-                closing += after[end] - cut[end] if end < count else 0.0
                 for start in range(low[cue], end):
                     if start not in previous:
                         continue
@@ -550,22 +623,49 @@ def _align(
                     cost = ((size - expected) / spread) ** 2 / 2 + _TIME * timing + closing + cut[start]
                     cost += _SENTENCES * abs(stops[end] - stops[start] - said)
                     cost += _PAIRED * (away[end - low[cue]] - away[start - low[cue]])
-                    options.append((previous[start][0] + cost, start))
+                    options.append((previous[start][0] + cost, start, 0))
+            for others in range(1, chain + 1):
+                # The line on this cue and the `others` before it as on one: a sentence at most, and two full rows.
+                head = cue - others
+                earlier = costs[head - 1] if head else nothing
+                lowest, highest = min(low[head : cue + 1]), max(high[head : cue + 1])
+                if not lowest < end <= highest:
+                    continue
+                wanted = ratio * sum(asked[head : cue + 1])
+                wide = _SPREAD * max(sum(lengths[head : cue + 1]), 1)
+                shown = Cue(refs[cues[head]].start, ref.end, "")
+                late = 0.0  # as `off` and `away`, on the whole chain
+                for start in range(end - 1, lowest - 1, -1):
+                    size = before[end] - before[start] - 1
+                    if size > 2 * tuning.longest_line or (start < end - 1 and _parted(plain, start + 1)):
+                        break
+                    late += _TIME * _apart(times[start], shown) * (len(plain[start]) + 1) / max(1.0, wanted)
+                    if pairs:
+                        late += _PAIRED * sum(b < cues[head] or a > cues[cue] for a, b in pairs[start])
+                    if start not in earlier:
+                        continue
+                    cost = (size - wanted) ** 2 / wide / 2 + late + closing + cut[start] + _CHAINED_CUE * others
+                    cost += _SENTENCES * abs(stops[end] - stops[start] - said)
+                    options.append((earlier[start][0] + cost, start, others))
             if options:
                 found[end] = min(options)
         costs.append(found)
         previous = found
-    units, end = [], count
-    for cue in reversed(range(len(cues))):
-        start = costs[cue][end][1]
-        units.append((cue, start, end - start))
-        end = start
+    units, end, cue = [], count, len(cues) - 1
+    while cue >= 0:
+        _, start, others = costs[cue][end]
+        units += [(at, end, 0, True) for at in range(cue, cue - others, -1)]
+        cue -= others
+        units.append((cue, start, end - start, False))
+        end, cue = start, cue - 1
     lines = [said.line for said in run for _ in range(said.count)]
     found = []
-    for cue, start, size in reversed(units):
+    for cue, start, size, chained in reversed(units):
         ref = refs[cues[cue]]
         # A cue of no words lends no time either way: a line's end or start is its worded cues', not a mumble's.
-        if size:
+        if chained:
+            joined = True
+        elif size:
             joined = (
                 cue > 0
                 and cues[cue - 1] not in quiet
@@ -573,10 +673,37 @@ def _align(
             )
         else:
             joined = start > 0 and cues[cue] not in quiet and _said_over(lines[start - 1], ref, tuning.smallest_overlap)
-        found.append(
-            Unit(ref.start, ref.end, first + start, size, cues[cue], lines[min(start, count - 1)].style, joined=joined)
-        )
+        style = lines[min(start, count - 1)].style
+        found.append(Unit(ref.start, ref.end, first + start, size, cues[cue], style, joined=joined, chained=chained))
     return found
+
+
+def _chain(refs: Sequence[Cue], first: int, last: int, quiet: frozenset[int]) -> int:
+    """How many cues before `last`, from `first` on, a line said over it may be said over too, as a whole: those of one
+    sentence of one speaker, a short pause apart at most, none without words or sung."""
+    if last in quiet or not _chainable(refs[last].text):
+        return 0
+    for at in range(last - 1, max(first, last - _CHAIN + 1) - 1, -1):
+        before, after = refs[at], refs[at + 1]
+        if (
+            at in quiet
+            or not _chainable(before.text)
+            or _ends_sentence(before.text)
+            or " ".join(plain_words(after.text)).startswith(_DASHES)
+            or after.start - before.end > _CHAIN_PAUSE
+            or refs[last].end - before.start > _CHAIN_LENGTH
+        ):
+            return last - 1 - at
+    return last - max(first, last - _CHAIN + 1)
+
+
+def _chainable(text: str) -> bool:
+    return not wordless(text) and not any(note in text for note in _NOTES)
+
+
+def _parted(plain: Sequence[str], at: int) -> bool:
+    """Whether a sentence or a speaker ends before word `at`."""
+    return _ended(plain[at - 1]) or plain[at].startswith(_DASHES)
 
 
 def _cut_cost(plain: Sequence[str], at: int, opens: bool, breaks: bool, pull: float, shared: bool = False) -> float:
@@ -741,9 +868,10 @@ def _tokens(text: str) -> list[tuple[str, str]]:
     return found
 
 
-def _lines(words: Sequence[str], wanted: int, tuning: Tuning) -> str:
+def _lines(words: Sequence[str], wanted: int, tuning: Tuning, held: Sequence[float] = ()) -> str:
     """The words on the lines of a reference cue that has `wanted`: one line per speaker where the text starts with a
-    speaker's dash, else two balanced lines for a long text on a cue of two, else one."""
+    speaker's dash, else two balanced lines for a long text on a cue of two, else one. With `held`, how tightly each
+    word holds to the one before, the lines are cut between two phrases, as near the middle as those allow."""
     plain = [" ".join(plain_words(word)) for word in words]
     # A dash opens a speaker's line where the text starts with one or a sentence ends before it: the text can start
     # mid-sentence, the first speaker's dash left on the cue before.
@@ -760,5 +888,17 @@ def _lines(words: Sequence[str], wanted: int, tuning: Tuning) -> str:
     if len(words) < 2 or not (length > tuning.longest_line or (wanted > 1 and length > tuning.two_lines_from)):
         return " ".join(words)
     before = [0, *accumulate(len(word) + 1 for word in plain)]
-    at = min(range(1, len(words)), key=lambda cut: abs(before[cut] - (length + 1 - before[cut])))
+    if not held:
+        at = min(range(1, len(words)), key=lambda cut: abs(before[cut] - (length + 1 - before[cut])))
+    else:
+        tight = [*held[:-1], max(held[-1], _ALONE)]
+
+        def cost(cut: int) -> float:
+            top, bottom = before[cut] - 1, length - before[cut]
+            over = _OVER * max(0, top - tuning.longest_line, bottom - tuning.longest_line)
+            return over + tight[cut] + _UNEVEN * ((top - bottom) / length) ** 2 + (_TOP_HEAVY if top > bottom else 0.0)
+
+        at = min(range(1, len(words)), key=cost)
+        if length <= tuning.longest_line and tight[at] > _TORN:
+            return " ".join(words)
     return " ".join(words[:at]) + "\n" + " ".join(words[at:])

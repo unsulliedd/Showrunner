@@ -24,6 +24,7 @@ class Feature(StrEnum):
     VOICE_DETECTION = "voice_detection"
     MEANING_ANCHORS = "meaning_anchors"
     SPEECH_TO_TEXT = "speech_to_text"
+    TURKISH_PHRASES = "turkish_phrases"
 
 
 class Archive(StrEnum):
@@ -292,6 +293,34 @@ SPEECH_FILES = PinnedFiles(
     ),
 )
 
+# zeyrek 1.1.0 (MIT and Apache-2.0), the Turkish word analysis, with its compiled core: one wheel for every system and
+# one per system for every Python from 3.11.
+_ZEYREK = PinnedFile(
+    f"{_WHEELS}54/ca/1d1d906d8846d2330bfb4933592f41de154fcc2a9ccea53016b95638c6f5/zeyrek-1.1.0-py3-none-any.whl",
+    "zeyrek-1.1.0-py3-none-any.whl",
+    22_409_807,
+    "ebd78a86102da0b71cf4ed0bb671ccda38099a251106151db09ae5790bb2cbfd",
+)
+_ZEYREK_CORE = {
+    "win_amd64": PinnedFile(
+        f"{_WHEELS}42/26/d6e634724724760a592f0104d7bc4efbf248b2ae57577db2f9d8d995b426/"
+        "zeyrek_rs-1.1.0-cp311-abi3-win_amd64.whl",
+        "zeyrek_rs-1.1.0-cp311-abi3-win_amd64.whl",
+        1_717_687,
+        "b869cb29740816b05cecde8e710fd785db38c2ad8db11b3f7bc11e5b096102c6",
+    ),
+    "manylinux_2_28_x86_64": PinnedFile(
+        f"{_WHEELS}66/1f/ab8e48f7221087ffb7687d4f61846f17c6c1b19469f658cc9d4d4b2af410/"
+        "zeyrek_rs-1.1.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        "zeyrek_rs-1.1.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl",
+        1_831_130,
+        "dc7032f9618e46d343a140d4de17a1d0c199c68c1c5e3f47926d09fa58f36e58",
+    ),
+}
+TURKISH_FILES = PinnedFiles(
+    "", "1.1.0", tuple((tag, (_ZEYREK, _ZEYREK_CORE[tag.split("-", 1)[1]])) for tag in _ONNXRUNTIME)
+)
+
 SPECS: tuple[DependencySpec, ...] = (
     DependencySpec(
         id="mkvtoolnix",
@@ -439,6 +468,17 @@ SPECS: tuple[DependencySpec, ...] = (
         official_url="https://huggingface.co/Systran/faster-whisper-small",
         source=SPEECH_FILES,
         features=(Feature.SPEECH_TO_TEXT,),
+    ),
+    DependencySpec(
+        id="turkish",
+        # The bundle holds libraries only, so the record written last into its folder stands for it.
+        executables=("bundle.json",),
+        version_args=None,
+        version_pattern=None,
+        min_version=None,
+        official_url="https://github.com/obulat/zeyrek",
+        source=TURKISH_FILES,
+        features=(Feature.TURKISH_PHRASES,),
     ),
 )
 

@@ -48,7 +48,7 @@ GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("video", ("mkvtoolnix", "ffmpeg", "libmpv")),
     ("ocr", ("tesseract",)),
     ("sync", ("alass", "lapse")),
-    ("speech", ("silero", "meaning", "speech")),
+    ("speech", ("silero", "meaning", "speech", "turkish")),
     ("ai", ("ollama", "llama_cpp")),
 )
 # Counted as found in a group's heading: installed, whether or not its server runs.

@@ -9,11 +9,13 @@ import random
 import re
 from collections.abc import Sequence
 from itertools import pairwise
+from typing import Any
 
 import numpy as np
 import pytest
 
 from showrunner.core.cue import Cue
+from showrunner.stages.subtitles.phrases import holds
 from showrunner.stages.subtitles.resplit import (
     HOLD,
     PULLS,
@@ -25,7 +27,7 @@ from showrunner.stages.subtitles.resplit import (
     wordless,
 )
 from showrunner.stages.subtitles.starts import FRAME
-from showrunner.stages.subtitles.timing import Timing
+from showrunner.stages.subtitles.timing import Timing, fix, fixed
 
 
 def meant(texts: Sequence[str]) -> np.ndarray:
@@ -680,3 +682,182 @@ def test_a_pause_heard_longer_than_the_short_gap_is_not_held_whatever_the_gap(ga
     layout = by_timing([Cue(0.0, 2.0, SENTENCE_LINES[0]), Cue(4.1, 5.6, SENTENCE_LINES[1])], reference)
     result = layout.cues(heard((0.0, 2.0), (4.1, 5.6)), Timing(gap=gap))
     assert result[0].end == pytest.approx(2.0 + HOLD)
+
+
+# Turkish lines cut between their phrases, told by the word lists.
+
+
+def cut(lines: list[Cue], reference: list[Cue], **more: Any) -> list[Cue]:
+    return by_timing(lines, reference, phrases=holds, **more).cues()
+
+
+def test_a_line_no_cut_fits_goes_over_both_cues_as_a_whole() -> None:
+    reference = [Cue(1.0, 2.6, "Now let's get out"), Cue(2.7, 3.7, "of here.")]
+    line = Cue(1.0, 3.7, "Şimdi burdan gidelim.")
+    assert [cue.text for cue in by_timing([line], reference).cues()] == ["Şimdi burdan", "gidelim."]
+    assert cut([line], reference) == [line]
+
+
+def test_a_long_line_is_cut_where_its_clause_ends_not_where_the_reference_line_does() -> None:
+    reference = [
+        Cue(1.0, 3.5, "If you don't bring the money by tomorrow,"),
+        Cue(3.6, 6.2, "you'll never see your wife again."),
+    ]
+    line = Cue(1.0, 6.2, "Eğer yarına kadar parayı getirmezsen karını bir daha göremezsin.")
+    assert [cue.text for cue in cut([line], reference)] == [
+        "Eğer yarına kadar parayı getirmezsen",
+        "karını bir daha göremezsin.",
+    ]
+
+
+# One sentence said over three cues, a pause after it, then another line.
+_THREE = [Cue(1.0, 2.0, "I came here"), Cue(2.1, 3.0, "just to"), Cue(3.1, 4.4, "talk to you."), Cue(9.0, 10.0, "Go.")]
+_TALK = [Cue(1.0, 4.4, "Sadece seninle konuşmak istiyorum."), Cue(9.0, 10.0, "Git.")]
+
+
+def test_a_line_over_three_cues_stays_until_the_last_one_ends_with_or_without_a_voice_map() -> None:
+    silent, spoken = bytes(400), bytes([*[0] * 31, *[1] * 110, *[0] * 259])
+    assert cut(_TALK, _THREE) == _TALK
+    for voice in (silent, spoken):
+        first, _ = by_timing(_TALK, _THREE, phrases=holds).cues(voice)
+        assert (first.start, first.text) == (1.0, _TALK[0].text)
+        assert first.end >= 4.4
+
+
+def test_the_timing_fix_after_it_keeps_the_words_and_the_starts() -> None:
+    result = cut(_TALK, _THREE)
+    after = fixed(result, fix(result, Timing(shortest=1.2, fastest=20.0, cut_back=True)))
+    assert [(cue.start, cue.text) for cue in after] == [(cue.start, cue.text) for cue in result]
+    assert after[1].end == pytest.approx(10.2)
+
+
+@pytest.mark.parametrize(
+    "reference",
+    [
+        [Cue(1.0, 2.6, "Now let's go."), Cue(2.7, 3.7, "Out of here.")],  # two sentences
+        [Cue(1.0, 2.6, "Now let's get out"), Cue(4.0, 5.0, "of here.")],  # a pause between
+        [Cue(1.0, 5.0, "Now let's get out"), Cue(5.1, 9.0, "of here.")],  # too long on screen
+        [Cue(1.0, 2.6, "Now let's get out"), Cue(2.7, 3.7, "- Of here?")],  # another speaker
+        [Cue(1.0, 2.6, "♪ Now let's get out"), Cue(2.7, 3.7, "of here ♪")],  # sung
+        [Cue(1.0, 2.6, "Now let's get out"), Cue(2.7, 3.7, "Hmm mhm")],  # no words
+    ],
+)
+def test_only_cues_of_one_spoken_sentence_close_together_make_a_chain(reference: list[Cue]) -> None:
+    line = Cue(reference[0].start, reference[-1].end, "Şimdi burdan gidelim.")
+    layout = by_timing([line], reference, phrases=holds)
+    assert not any(unit.chained for unit in layout.units)
+    assert words(layout.cues()) == words([line])
+
+
+def test_two_lines_of_the_subtitle_keep_their_own_cues() -> None:
+    reference = [Cue(1.0, 2.6, "I went to the station"), Cue(2.7, 4.6, "but you were not there.")]
+    lines = [Cue(1.0, 2.6, "İstasyona gittim"), Cue(2.7, 4.6, "ama sen orada yoktun.")]
+    assert cut(lines, reference) == lines
+
+
+def test_a_line_over_a_chain_holds_one_sentence() -> None:
+    reference = [Cue(1.0, 2.6, "Wait, let's get out"), Cue(2.7, 3.7, "of here.")]
+    line = Cue(1.0, 3.7, "Bekle. Burdan gidelim.")
+    layout = by_timing([line], reference, phrases=holds)
+    assert not any(unit.chained for unit in layout.units)
+
+
+def test_an_italic_line_over_a_chain_keeps_its_markup() -> None:
+    reference = [Cue(0.0, 2.0, "Once upon"), Cue(2.0, 4.0, "a time.")]
+    line = Cue(0.0, 4.0, r"{\an8}{\i1}Bir varmış bir yokmuş{\i0}")
+    assert cut([line], reference) == [line]
+
+
+def test_the_rows_of_a_line_are_cut_between_phrases() -> None:
+    reference = [Cue(0.0, 5.0, "I did all I could\nto save the old harbour, you know.")]
+    line = Cue(0.0, 5.0, "Eski limanı kurtarmak için siz de bunun bir parçası olabilirsiniz.")
+    assert by_timing([line], reference).cues()[0].text == (
+        "Eski limanı kurtarmak için siz de\nbunun bir parçası olabilirsiniz."
+    )
+    assert cut([line], reference)[0].text == "Eski limanı kurtarmak için\nsiz de bunun bir parçası olabilirsiniz."
+
+
+def test_a_text_that_fits_one_row_stays_on_it_where_a_break_would_tear_it() -> None:
+    reference = [Cue(0.0, 3.0, "You can turn\noff the TV.")]
+    line = Cue(0.0, 3.0, "Televizyonu kapatabilirsin.")
+    assert "\n" in by_timing([line], reference).cues()[0].text
+    assert cut([line], reference) == [line]
+
+
+def test_the_pairs_by_meaning_still_place_a_line_cut_by_phrases() -> None:
+    lines, reference = list(_SAID), list(_ASIDE)
+    paired = by_timing(lines, reference, embed=meant, phrases=holds).cues()
+    assert [cue.text for cue in paired] == [
+        "Sen w1 olmalısın.",
+        "Hakkında w2 çok şey duydum.",
+        "Hiç w3 saygı duymuyorsun.",
+    ]
+
+
+def test_a_subtitle_without_punctuation_is_read_in_pieces_and_loses_no_word() -> None:
+    longest = 0
+
+    def told(sentence: Sequence[str]) -> list[float]:
+        nonlocal longest
+        longest = max(longest, len(sentence))
+        return holds(sentence)
+
+    reference = [Cue(2.0 * n, 2.0 * n + 1.9, f"line {n} goes on") for n in range(200)]
+    lines = [Cue(4.0 * n, 4.0 * n + 3.9, "sana bir şey söylemem gerek ama") for n in range(100)]
+    layout = by_timing(lines, reference, phrases=told)
+    assert words(layout.cues()) == words(lines)
+    assert len(layout.held) == len(layout.words)
+    assert longest < 40
+
+
+def test_random_turkish_lines_keep_every_word_once_and_in_order() -> None:
+    some = random.Random(7)
+    said = [
+        "gidelim.",
+        "burdan,",
+        "ve",
+        "ama",
+        "-",
+        "-Evet?",
+        "♪",
+        "ne...",
+        "...mi?",
+        "{\\i1}adam{\\i0}",
+        "gördüğünde",
+        "öldürdüğü",
+        "için",
+        "bir",
+        "mı?",
+        "5-6",
+    ]
+    heard = [
+        "let's",
+        "get",
+        "out",
+        "of",
+        "here.",
+        "No...",
+        "...wait,",
+        "-",
+        "-Yes?",
+        "♪",
+        "hmm",
+        "mhm",
+        "[laughs]",
+        "man!",
+    ]
+    for _ in range(200):
+        reference, lines, at = [], [], 0.0
+        for _ in range(some.randint(1, 8)):
+            end = at + some.uniform(0.3, 4.0)
+            reference.append(Cue(at, end, " ".join(some.choices(heard, k=some.randint(1, 8)))))
+            at = end + some.choice([0.0, 0.1, 2.0])
+        start = some.uniform(0.0, 2.0)
+        while start < at:
+            end = start + some.uniform(0.5, 6.0)
+            lines.append(Cue(start, end, " ".join(some.choices(said, k=some.randint(1, 12)))))
+            start = end
+        voice = bytes(some.choices([0, 1], k=round(at / FRAME) + 9))
+        for result in (cut(lines, reference), by_timing(lines, reference, phrases=holds).cues(voice)):
+            assert words(result) == words(lines)
+            assert all(cue.end > cue.start for cue in result)

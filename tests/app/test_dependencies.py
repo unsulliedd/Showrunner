@@ -19,6 +19,7 @@ from showrunner.tools.dependencies.detect import DependencyStatus, State, file_n
 from showrunner.tools.dependencies.install import Asset, DownloadPlan
 from showrunner.tools.dependencies.specs import SPEC_BY_ID
 from showrunner.tools.silero import SileroError
+from showrunner.tools.turkish import TurkishError
 
 
 @pytest.fixture(autouse=True)
@@ -209,3 +210,29 @@ def test_silero_that_does_not_load_is_broken_and_hands_on_no_detector(
     assert (status.state, status.detail) == (State.BROKEN, "onnxruntime does not load: DLL load failed")
     assert service.silero_from({"silero": status}) is None
     assert service.silero_from({}) is None
+
+
+def test_the_turkish_word_analysis_is_found_by_its_record_and_only_imported(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec, tag = SPEC_BY_ID["turkish"], "cp314-win_amd64"
+    monkeypatch.setattr(install_module, "system_tag", lambda: tag)
+    assert service.check(spec).state is State.MISSING
+    folder = tools_dir() / "turkish"
+    folder.mkdir(parents=True)
+    files = {file.name: file.sha256 for file in dict(spec.source.files)[tag]}  # type: ignore[union-attr]
+    (folder / "bundle.json").write_text(json.dumps({"tag": tag, "version": "", "files": files}), encoding="utf-8")
+    imported: list[Path] = []
+    monkeypatch.setattr(service, "turkish_library", imported.append)
+    found = service.check(spec)
+    assert (found.state, imported) == (State.FOUND, [folder])
+    assert service.turkish_from({"turkish": found}) == folder
+
+    def fails(path: Path) -> None:
+        raise TurkishError("zeyrek does not load: no module")
+
+    monkeypatch.setattr(service, "turkish_library", fails)
+    broken = service.check(spec)
+    assert (broken.state, broken.detail) == (State.BROKEN, "zeyrek does not load: no module")
+    assert service.turkish_from({"turkish": broken}) is None
+    assert service.turkish_from({}) is None

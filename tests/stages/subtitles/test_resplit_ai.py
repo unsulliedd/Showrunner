@@ -24,6 +24,7 @@ from showrunner.stages.subtitles.work import StepWork
 from showrunner.tools.ai import AiError, ErrorKind
 from showrunner.tools.meaning import MeaningError
 from showrunner.tools.process import ProcessCancelledError
+from showrunner.tools.turkish import TurkishError, TurkishWords
 
 ENGLISH, TURKISH = Language("eng"), Language("tur")
 
@@ -52,13 +53,14 @@ def texts(path: Path) -> list[str]:
 
 
 def test_by_timing_needs_no_model_and_splits_each_line_over_its_cues(files: tuple[Path, Path], tmp_path: Path) -> None:
+    write_cues(files[1], [Cue(4.0 * n, 4.0 * n + 4, f"bir{n} iki{n}. üç{n} dört{n}.") for n in range(3)])
     given = work(files, tmp_path, Lines.BY_TIMING)
 
     def no_backend() -> Any:
         raise AssertionError("by timing asks no model")
 
     resplit_runner(no_backend)(given, None)
-    assert texts(given.output) == [f"{a}{n} {b}{n}" for n in range(3) for a, b in (("bir", "iki"), ("üç", "dört"))]
+    assert texts(given.output) == [f"{a}{n} {b}{n}." for n in range(3) for a, b in (("bir", "iki"), ("üç", "dört"))]
     assert [cue.start for cue in read_cues(given.output, TURKISH)] == [2.0 * n for n in range(6)]
     assert read_report(given.output) is None
 
@@ -228,7 +230,8 @@ def test_a_model_that_does_not_open_leaves_the_timing_as_without_it(aside: tuple
     def broken() -> Any:
         raise MeaningError("the model does not open")
 
-    given = work(aside, tmp_path, Lines.BY_TIMING)
+    # Azerbaijani, which the model covers: Turkish is cut between its phrases, and so right here without the model too.
+    given = replace(work(aside, tmp_path, Lines.BY_TIMING), language=Language("aze"))
     resplit_runner(lambda: None, broken)(given, None)  # type: ignore[arg-type]
     assert texts(given.output) == _BY_LENGTH
 
@@ -240,3 +243,46 @@ def test_a_language_the_model_does_not_cover_is_not_paired(aside: tuple[Path, Pa
     given = replace(work(aside, tmp_path, Lines.BY_TIMING), language=Language("haw"))
     resplit_runner(lambda: None, unasked)(given, None)  # type: ignore[arg-type]
     assert texts(given.output) == _BY_LENGTH
+
+
+@pytest.fixture
+def torn(tmp_path: Path) -> tuple[Path, Path]:
+    """One Turkish line over an English sentence of two cues, whose words fall in another order."""
+    reference, subtitle = tmp_path / "reference.srt", tmp_path / "synced.tr.srt"
+    write_cues(reference, [Cue(1.0, 2.6, "Now let's get out"), Cue(2.7, 3.7, "of here.")])
+    write_cues(subtitle, [Cue(1.0, 3.7, "Şimdi burdan gidelim.")])
+    return reference, subtitle
+
+
+def test_a_turkish_line_is_cut_by_phrases_with_or_without_the_word_analysis(
+    torn: tuple[Path, Path], tmp_path: Path
+) -> None:
+    asked: list[str] = []
+
+    class Analyser:
+        def disambiguate(self, text: str) -> list[Any]:
+            asked.append(text)
+            return []
+
+    def broken() -> TurkishWords:
+        raise TurkishError("zeyrek does not load")
+
+    given = work(torn, tmp_path, Lines.BY_TIMING)
+    for turkish in (None, broken, lambda: TurkishWords(Analyser())):
+        resplit_runner(lambda: None, None, turkish)(given, None)  # type: ignore[arg-type]
+        assert read_cues(given.output, TURKISH) == [Cue(1.0, 3.7, "Şimdi burdan gidelim.")]
+    assert asked == ["Şimdi burdan gidelim."]
+
+
+def test_a_line_in_another_language_is_cut_as_before_and_with_ai_a_turkish_one_too(
+    torn: tuple[Path, Path], tmp_path: Path, splitter: Any
+) -> None:
+    def unasked() -> TurkishWords:
+        raise AssertionError("the analysis is for a Turkish re-split by timing")
+
+    given = replace(work(torn, tmp_path, Lines.BY_TIMING), language=Language("aze"))
+    resplit_runner(lambda: None, None, unasked)(given, None)  # type: ignore[arg-type]
+    assert texts(given.output) == ["Şimdi burdan", "gidelim."]
+    backend = splitter()
+    resplit_runner(lambda: backend, None, unasked)(work(torn, tmp_path), None)
+    assert "Turkish: Şimdi burdan\n" in backend.asked[0].messages[0].content
